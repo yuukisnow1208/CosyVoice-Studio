@@ -1,0 +1,387 @@
+// Cloud IPC layer: the eight channels from contract.ts plus the testable
+// service behind them. No Electron API is touched at import time — everything
+// lives inside registerCloudIpc() so the unit tests can load this file in a
+// plain Node process (esbuild marks `electron` external).
+import * as path from 'node:path';
+import type { BrowserWindow } from 'electron';
+import type {
+  AliModel,
+  AliParams,
+  CloudPrefs,
+  CloudProvider,
+  CloudStartAck,
+  CloudTestRequest,
+  CloudTestResult,
+  CloudTtsEvent,
+  CloudTtsMetrics,
+  CloudTtsRequest,
+  PolishRequest,
+  PolishResult,
+  VolcParams,
+} from './contract';
+import { ALI_SAMPLE_RATES, CLOUD_MAX_CHARS, VOLC_SAMPLE_RATES } from './contract';
+import type { SynthOutcome, TtsSink } from './core';
+import { CloudError } from './core';
+import { aliSynthesize, aliTest, aliWsUrl } from './aliyun';
+import { deepseekTest, polish as deepseekPolish } from './deepseek';
+import { sanitizeForEngine } from './markup';
+import { createSecretStore, electronCipher } from './secrets';
+import { volcSynthesize, volcTest } from './volc';
+
+/** Every connectivity test gets this long before its AbortSignal fires. */
+const TEST_TIMEOUT_MS = 30_000;
+const TEST_TIMEOUT_MESSAGE = '连接测试超时，请检查网络后重试';
+const EMPTY_AFTER_SANITIZE = '去掉不支持的标记后没有可合成的文字';
+const GENERIC_SYNTH_MESSAGE = '云端合成失败';
+
+export interface CloudServiceDeps {
+  store: ReturnType<typeof createSecretStore>;
+  send: (event: CloudTtsEvent) => void;
+}
+
+export interface CloudService {
+  test(req: CloudTestRequest): Promise<CloudTestResult>;
+  polish(req: PolishRequest): Promise<PolishResult>;
+  cancelPolish(id: string): { ok: boolean };
+  ttsStart(req: unknown): CloudStartAck;
+  ttsCancel(id: string): { ok: boolean };
+}
+
+// ---------------------------------------------------------------- helpers
+
+function providerName(id: CloudProvider): string {
+  if (id === 'deepseek') return 'DeepSeek';
+  if (id === 'volc') return '火山引擎';
+  return '百炼';
+}
+
+function noKeyMessage(id: CloudProvider): string {
+  return `还没有填写 ${providerName(id)} API Key`;
+}
+
+function badRequest(message: string): CloudStartAck {
+  return { ok: false, code: 'bad_request', message };
+}
+
+async function withTimeout<T>(
+  ms: number,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<{ value: T; timedOut: boolean }> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, ms);
+  try {
+    return { value: await run(controller.signal), timedOut };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface RunningJob {
+  jobId: string;
+  controller: AbortController;
+}
+
+// ---------------------------------------------------------------- service
+
+export function createCloudService(deps: CloudServiceDeps): CloudService {
+  const { store, send } = deps;
+
+  /** Only one cloud synthesis may run at a time; starting another cancels it. */
+  let currentJob: RunningJob | null = null;
+  /** One AbortController per polish reqId; ai:polishCancel aborts the entry. */
+  const polishJobs = new Map<string, AbortController>();
+
+  // -------------------------------------------------------------- tests
+
+  async function test(req: CloudTestRequest): Promise<CloudTestResult> {
+    const raw = req as { provider?: unknown } | null | undefined;
+    const provider = raw?.provider;
+    if (provider !== 'deepseek' && provider !== 'volc' && provider !== 'ali') {
+      return { ok: false, code: 'bad_request', message: '测试项不对' };
+    }
+
+    const apiKey = store.get(provider);
+    if (!apiKey) return { ok: false, code: 'no_key', message: noKeyMessage(provider) };
+
+    try {
+      const { value, timedOut } = await withTimeout(TEST_TIMEOUT_MS, async (signal) => {
+        if (provider === 'deepseek') {
+          return deepseekTest({ apiKey, signal });
+        }
+        if (provider === 'volc') {
+          const voiceId = typeof (raw as { voiceId?: unknown }).voiceId === 'string'
+            ? ((raw as { voiceId: string }).voiceId)
+            : '';
+          if (!voiceId.trim()) {
+            return { ok: false, code: 'bad_request', message: '音色 ID 不对' } as CloudTestResult;
+          }
+          return volcTest({ apiKey, voiceId, signal });
+        }
+
+        const ali = raw as { model?: unknown; voice?: unknown };
+        const model = ali.model;
+        const voice = ali.voice;
+        if (typeof model !== 'string' || !model || typeof voice !== 'string' || !voice.trim()) {
+          return { ok: false, code: 'bad_request', message: '测试参数不对' } as CloudTestResult;
+        }
+        const url = aliWsUrl(store.prefs());
+        return aliTest({ apiKey, url, model: model as AliModel, voice, signal });
+      });
+      if (timedOut && !value.ok) {
+        return { ok: false, code: 'timeout', message: TEST_TIMEOUT_MESSAGE };
+      }
+      return value;
+    } catch (error) {
+      if (error instanceof CloudError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      return { ok: false, code: 'server', message: '连接测试失败，请稍后再试' };
+    }
+  }
+
+  // -------------------------------------------------------------- polish
+
+  async function runPolish(req: PolishRequest): Promise<PolishResult> {
+    const apiKey = store.get('deepseek');
+    if (!apiKey) return { ok: false, code: 'no_key', message: noKeyMessage('deepseek') };
+
+    const reqId = String((req as { reqId?: unknown } | null | undefined)?.reqId ?? '');
+    const previous = polishJobs.get(reqId);
+    if (previous) previous.abort();
+
+    const controller = new AbortController();
+    polishJobs.set(reqId, controller);
+    try {
+      return await deepseekPolish({
+        apiKey,
+        model: store.prefs().deepseekModel,
+        req,
+        signal: controller.signal,
+      });
+    } finally {
+      if (polishJobs.get(reqId) === controller) polishJobs.delete(reqId);
+    }
+  }
+
+  function cancelPolish(id: string): { ok: boolean } {
+    const controller = polishJobs.get(id);
+    if (!controller) return { ok: false };
+    controller.abort();
+    return { ok: true };
+  }
+
+  // -------------------------------------------------------------- TTS
+
+  async function runJob(job: RunningJob, request: CloudTtsRequest, apiKey: string): Promise<void> {
+    const startedAt = Date.now();
+    let sampleRate = request.params.sampleRate;
+    let firstChunkAt = 0;
+    let bytes = 0;
+    /** Odd trailing byte waiting for the next PCM chunk. */
+    let carry: number | null = null;
+
+    try {
+      const sanitized = sanitizeForEngine(request.text, request.engine, {
+        volcClosedSet:
+          request.engine === 'volc' && (request.params as VolcParams).fidelityBoost === true,
+        ssml: (request.params as VolcParams | AliParams).ssml === true,
+      });
+      if (!sanitized.text.trim()) {
+        send({
+          jobId: job.jobId,
+          type: 'error',
+          code: 'bad_request',
+          message: EMPTY_AFTER_SANITIZE,
+        });
+        return;
+      }
+
+      const sink: TtsSink = {
+        start(info) {
+          sampleRate = info.sampleRate;
+          send({
+            jobId: job.jobId,
+            type: 'start',
+            sampleRate: info.sampleRate,
+            segments: info.segments,
+            ignoredTags: sanitized.ignored,
+          });
+        },
+        chunk(pcm) {
+          let buf: Uint8Array;
+          if (carry !== null) {
+            buf = new Uint8Array(1 + pcm.length);
+            buf[0] = carry;
+            buf.set(pcm, 1);
+            carry = null;
+          } else {
+            buf = pcm;
+          }
+          if (buf.length === 0) return;
+
+          // 16-bit mono PCM: a chunk must contain whole samples. Carry a lone
+          // trailing byte into the next chunk; a byte left at the very end is
+          // half a sample and is dropped.
+          if (buf.length % 2 === 1) {
+            carry = buf[buf.length - 1];
+            buf = buf.subarray(0, buf.length - 1);
+          }
+          if (buf.length === 0) return;
+
+          if (!firstChunkAt) firstChunkAt = Date.now();
+          bytes += buf.length;
+          send({ jobId: job.jobId, type: 'chunk', pcm: new Uint8Array(buf) });
+        },
+        progress(done, total) {
+          send({ jobId: job.jobId, type: 'progress', done, total });
+        },
+      };
+
+      let outcome: SynthOutcome;
+      if (request.engine === 'volc') {
+        outcome = await volcSynthesize({
+          apiKey,
+          text: sanitized.text,
+          params: request.params,
+          sink,
+          signal: job.controller.signal,
+        });
+      } else {
+        outcome = await aliSynthesize({
+          apiKey,
+          text: sanitized.text,
+          params: request.params,
+          sink,
+          signal: job.controller.signal,
+          url: aliWsUrl(store.prefs()),
+        });
+      }
+
+      const metrics: CloudTtsMetrics = {
+        firstMs: firstChunkAt ? firstChunkAt - startedAt : 0,
+        totalMs: Date.now() - startedAt,
+        durationSec: bytes / 2 / sampleRate,
+        chars: request.text.length,
+      };
+      if (outcome.requestId) metrics.requestId = outcome.requestId;
+      send({ jobId: job.jobId, type: 'done', metrics });
+    } catch (error) {
+      if (error instanceof CloudError) {
+        send({ jobId: job.jobId, type: 'error', code: error.code, message: error.message });
+      } else {
+        // Never surface a raw TypeError (or anything else) to the renderer: it
+        // may echo request internals.
+        send({ jobId: job.jobId, type: 'error', code: 'server', message: GENERIC_SYNTH_MESSAGE });
+      }
+    } finally {
+      if (currentJob === job) currentJob = null;
+    }
+  }
+
+  function ttsStart(req: unknown): CloudStartAck {
+    if (!req || typeof req !== 'object' || Array.isArray(req)) return badRequest('请求格式不对');
+    const raw = req as Record<string, unknown>;
+
+    const engine = raw.engine;
+    if (engine !== 'volc' && engine !== 'ali') return badRequest('不支持的合成引擎');
+
+    const jobId = raw.jobId;
+    if (typeof jobId !== 'string' || jobId.length === 0 || jobId.length > 64) {
+      return badRequest('任务 ID 格式不对');
+    }
+
+    const text = raw.text;
+    if (typeof text !== 'string' || text.length === 0) return badRequest('没有可合成的文字');
+    if (text.length > CLOUD_MAX_CHARS) return badRequest(`云端单次最多 ${CLOUD_MAX_CHARS} 字`);
+
+    const params = raw.params;
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      return badRequest('合成参数不对');
+    }
+    const p = params as Record<string, unknown>;
+    const voice = engine === 'volc' ? p.voiceId : p.voice;
+    if (typeof voice !== 'string' || voice.trim() === '') return badRequest('音色 ID 格式不对');
+
+    const rates: readonly number[] = engine === 'volc' ? VOLC_SAMPLE_RATES : ALI_SAMPLE_RATES;
+    if (typeof p.sampleRate !== 'number' || !rates.includes(p.sampleRate)) {
+      return badRequest('采样率不支持');
+    }
+
+    const apiKey = store.get(engine as CloudProvider);
+    if (!apiKey) return { ok: false, code: 'no_key', message: noKeyMessage(engine) };
+
+    const request = { jobId, engine, text, params: p } as unknown as CloudTtsRequest;
+    const previous = currentJob;
+    if (previous) previous.controller.abort();
+
+    const job: RunningJob = { jobId, controller: new AbortController() };
+    currentJob = job;
+    // The ack returns immediately; the work streams as tts:cloudEvent events.
+    void runJob(job, request, apiKey);
+    return { ok: true };
+  }
+
+  function ttsCancel(id: string): { ok: boolean } {
+    if (!currentJob || currentJob.jobId !== id) return { ok: false };
+    currentJob.controller.abort();
+    return { ok: true };
+  }
+
+  return { test, polish: runPolish, cancelPolish, ttsStart, ttsCancel };
+}
+
+// ---------------------------------------------------------------- Electron wiring
+
+/**
+ * Register the eight contract channels. The store is created lazily on the
+ * first IPC call (therefore after app 'ready', when safeStorage is usable).
+ */
+export function registerCloudIpc(getWin: () => BrowserWindow | null): void {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { ipcMain } = require('electron') as typeof import('electron');
+
+  let store: ReturnType<typeof createSecretStore> | null = null;
+  let service: CloudService | null = null;
+
+  const getStore = (): ReturnType<typeof createSecretStore> => {
+    if (!store) {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { app } = require('electron') as typeof import('electron');
+      store = createSecretStore({
+        file: path.join(app.getPath('userData'), 'cloud.json'),
+        cipher: electronCipher(),
+      });
+    }
+    return store;
+  };
+
+  const getService = (): CloudService => {
+    if (!service) {
+      service = createCloudService({
+        store: getStore(),
+        send: (event) => {
+          const window = getWin();
+          if (window && !window.isDestroyed()) {
+            window.webContents.send('tts:cloudEvent', event);
+          }
+        },
+      });
+    }
+    return service;
+  };
+
+  ipcMain.handle('cloud:config', () => getStore().config());
+  ipcMain.handle('cloud:setSecret', (_e, id: CloudProvider, value: string | null) =>
+    getStore().set(id, value),
+  );
+  ipcMain.handle('cloud:setPrefs', (_e, patch: Partial<CloudPrefs>) => getStore().setPrefs(patch));
+  ipcMain.handle('cloud:test', (_e, req: CloudTestRequest) => getService().test(req));
+  ipcMain.handle('ai:polish', (_e, req: PolishRequest) => getService().polish(req));
+  ipcMain.handle('ai:polishCancel', (_e, reqId: string) => getService().cancelPolish(reqId));
+  ipcMain.handle('tts:cloudStart', (_e, req: unknown) => getService().ttsStart(req));
+  ipcMain.handle('tts:cloudCancel', (_e, jobId: string) => getService().ttsCancel(jobId));
+}

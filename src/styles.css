@@ -1855,3 +1855,189 @@
   .setup-row { grid-template-columns: 18px 64px minmax(0, 1fr); }
 }
 
+
+/* ---- cloud ---- */
+/* engine picker lives beside the primary action, not in place of it */
+.synth-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: none; }
+.synth-head-actions > .cs-dd .cs-dd-btn { height: 40px; }
+.synth-head-actions .cs-dd-label { max-width: 280px; }
+.synth-key-link {
+  display: inline-flex; align-items: center; height: 16px; line-height: 16px;
+  padding: 0 2px; margin-left: 4px; font-size: 12px; font-weight: 600;
+  vertical-align: baseline;
+}
+
+/* expression: instruction + inline tag vocabulary */
+.cloud-tag-row { align-items: flex-start; margin-top: 10px; }
+.cloud-tag-row .synth-chip-label { padding-top: 7px; }
+.cloud-tags { flex: 1; min-width: 0; }
+.cloud-tags .cloud-more {
+  height: 32px; padding: 0 8px; font-size: 12px; font-weight: 600;
+  color: var(--md-primary); background: none;
+}
+.cloud-note {
+  margin-top: 10px; font-size: 12px; line-height: 16px;
+  color: var(--md-on-surface-variant);
+}
+
+/* cloud parameter card: switch grid + multi-line rule editors */
+.cloud-switches {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px;
+  margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--md-outline-variant);
+}
+.cloud-switches .synth-adv-switch {
+  margin-top: 0; padding-top: 0; border-top: none; min-height: 46px;
+}
+.cloud-rules {
+  min-height: 64px; padding: 10px 12px; resize: vertical;
+  font-size: 13px; line-height: 20px;
+}
+
+/* cloud voice card: model, search, filters, custom id */
+.cloud-model { margin-bottom: 12px; }
+.cloud-model .cs-dd { display: flex; }
+.cloud-model .cs-dd-btn { width: 100%; justify-content: space-between; }
+.cloud-hint {
+  margin-top: 6px; font-size: 12px; line-height: 16px;
+  color: var(--md-on-surface-variant);
+}
+.cloud-hint.bad { color: var(--md-error); }
+.cloud-ws-error { margin-top: 2px; }
+.cloud-search { width: 100%; margin-bottom: 10px; }
+.cloud-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.cloud-filter { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cloud-filter > span {
+  flex: none; font-size: 12px; line-height: 16px;
+  color: var(--md-on-surface-variant);
+}
+.cloud-filter .cs-dd-btn { height: 32px; padding: 0 10px 0 12px; font-size: 13px; }
+.cloud-filter .cs-dd-label { max-width: 92px; }
+.cloud-custom { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--md-outline-variant); }
+.cloud-custom .cs-tonal { height: 40px; flex: none; }
+
+/* settings · cloud service */
+.cloud-cards { display: flex; flex-direction: column; gap: 12px; }
+.cloud-link { height: 32px; font-size: 13px; }
+.cloud-key-row { flex-wrap: wrap; gap: 12px; }
+.cloud-key-row .set-row-ctl { flex-wrap: wrap; justify-content: flex-end; }
+.cloud-key-input { flex: 1; min-width: 220px; height: 40px; }
+.cloud-key-row .cs-text { height: 32px; padding: 0 8px; font-size: 13px; }
+.cloud-test {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 0 20px 14px; font-size: 12px; line-height: 16px;
+}
+.cloud-test.ok { color: var(--md-success); }
+.cloud-test.bad { color: var(--md-error); }
+.cloud-test em { font-style: normal; opacity: 0.85; }
+.cloud-ws-input { width: 260px; height: 40px; }
+.cloud-foot {
+  margin-top: 10px; padding: 0 4px; font-size: 12px; line-height: 18px;
+  color: var(--md-on-surface-variant);
+}
+.cloud-warn { margin-top: 4px; color: var(--md-warning); }
+
+@media (max-width: 760px) {
+  .synth-head-actions { flex-wrap: wrap; }
+  .cloud-switches { grid-template-columns: 1fr; }
+  .cloud-ws-input { width: 100%; }
+}
+
+/* ---- polish ---- */
+/* AI 润色: the button rides in the text card head, the panel under the textarea */
+.polish-btn { flex: none; }
+.synth-card-head .polish-btn { padding: 0 12px; }
+
+.polish-panel {
+  margin-top: 12px; padding: 16px;
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  background: var(--md-surface-container-low);
+  display: flex; flex-direction: column; gap: 12px;
+}
+.polish-panel-undo {
+  padding: 8px 12px; flex-direction: row; align-items: center; justify-content: space-between;
+}
+.polish-undo {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  font-size: 13px; line-height: 20px; color: var(--md-on-surface-variant);
+}
+.polish-panel-undo .polish-undo { flex: 1; }
+.polish-undo .cs-text { height: 28px; font-size: 12px; }
+
+.polish-opts { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.polish-opt {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; line-height: 20px; color: var(--md-on-surface);
+}
+.polish-opt > span { color: var(--md-on-surface-variant); }
+.polish-opt .cs-dd-btn { height: 32px; padding: 0 10px 0 12px; font-size: 13px; min-width: 96px; }
+.polish-extra { flex: 1 1 220px; min-width: 180px; height: 36px; }
+.polish-target { margin: -4px 0 0; font-size: 12px; line-height: 18px; color: var(--md-on-surface-variant); }
+.polish-target + .polish-target { margin-top: -6px; }
+.polish-desktop-only { margin: 0; font-size: 13px; line-height: 20px; color: var(--md-on-surface-variant); }
+.polish-loading { margin: 0; font-size: 13px; line-height: 20px; color: var(--md-on-surface-variant); }
+
+.polish-nokey { display: flex; flex-direction: column; gap: 8px; }
+.polish-nokey > p { margin: 0; font-size: 12px; line-height: 18px; color: var(--md-on-surface-variant); }
+.polish-key-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.polish-key { flex: 1 1 220px; min-width: 180px; height: 36px; }
+.polish-key-row .cs-tonal.sm, .polish-key-row .cs-text.sm { flex: none; }
+.polish-key-error { margin: 0; font-size: 12px; line-height: 18px; color: var(--md-error); }
+
+.polish-running { display: flex; flex-direction: column; gap: 8px; }
+.polish-running > span {
+  font-size: 12px; line-height: 16px; color: var(--md-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.polish-error {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+  font-size: 13px; line-height: 20px; color: var(--md-error);
+}
+.polish-error > span { flex: 1 1 200px; min-width: 0; }
+
+.polish-done { display: flex; flex-direction: column; gap: 12px; }
+.polish-preview {
+  margin: 0; max-height: 320px; overflow: auto; padding: 14px 16px;
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  background: var(--md-surface-container-lowest); color: var(--md-on-surface);
+  font-size: 14px; line-height: 24px;
+  white-space: pre-wrap; word-break: break-word;
+}
+.polish-tag {
+  padding: 1px 6px; border-radius: var(--shape-r);
+  font-weight: 600;
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+}
+/* sound marks are the only tag kind that gets a soft container tint (chip rule);
+   control stays neutral and pair gets a hairline because it wraps words */
+.polish-tag-sound { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.polish-tag-pair { background: var(--md-surface-container-highest); box-shadow: inset 0 0 0 1px var(--md-outline-variant); }
+
+.polish-notes {
+  margin: 0; padding-left: 18px;
+  font-size: 12px; line-height: 18px; color: var(--md-on-surface-variant);
+}
+.polish-notes li + li { margin-top: 2px; }
+
+.polish-sugs {
+  display: flex; flex-direction: column; gap: 8px;
+  padding-top: 12px; border-top: 1px solid var(--md-outline-variant);
+}
+.polish-sug-head { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--md-on-surface-variant); }
+.polish-sug-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.polish-sug-chips .chip { cursor: default; }
+.polish-instruction { margin: 0; font-size: 13px; line-height: 20px; color: var(--md-on-surface); }
+.polish-sug-check {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; line-height: 20px; color: var(--md-on-surface); cursor: pointer;
+}
+.polish-sug-check input { width: 16px; height: 16px; accent-color: var(--md-primary); }
+
+.polish-warns { display: flex; flex-direction: column; gap: 4px; }
+.polish-warn { margin: 0; font-size: 12px; line-height: 18px; color: var(--md-warning); }
+
+.polish-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 760px) {
+  .polish-extra, .polish-key { flex-basis: 100%; }
+}

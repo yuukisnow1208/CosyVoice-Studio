@@ -20,6 +20,10 @@
 | --- | --- |
 | <img src="docs/s-clone.png" width="420" /> | <img src="docs/s-stream.png" width="420" /> |
 
+| 云端合成 | AI 润色 |
+| --- | --- |
+| <img src="docs/s-cloud-volc.png" width="420" /> | <img src="docs/s-polish.png" width="420" /> |
+
 </div>
 
 ---
@@ -30,6 +34,8 @@
 - **🗣️ 语音合成** — 19 个预置音色（普通话、方言、外语、情绪风格），支持语速/情感/音量/风格等细粒度控制，插入呼吸、笑声等副语言标签
 - **⏯️ 流式输出** — 逐句边生成边播放，长文本无需等待
 - **🕑 合成历史** — 完整保留每次合成，支持回放、筛选与导出
+- **🪄 AI 润色** — 一键让 DeepSeek 标出该强调、笑、叹气、换气、停顿的位置，并使用当前引擎能识别的标记；预览满意后「采用」，采用后还能「撤销」，只需一个 DeepSeek API Key
+- **☁️ 云端合成（可选）** — 接入火山引擎豆包 Seed-TTS 3.0（500+ 音色）与阿里云百炼 Qwen-Audio-TTS（160+ 音色、4 个模型）；语速、音量、音调、采样率、语气指令、SSML、发音规则等参数齐全，支持边生成边播放、合成历史与 WAV 下载。只需填写 API Key，未配置时本地引擎照常使用
 - **🌐 局域网 API 服务** — 一键对外开放 OpenAI 风格接口，其他设备/应用可远程调用，支持 API Key 鉴权
 - **🎨 Material 3 界面** — 浅色 / 深色主题，全键盘可达，中文原生体验
 - **⚙️ 双推理引擎** — NVIDIA 显卡走 CUDA 加速，无显卡走 OpenVINO，均可在线下载
@@ -65,6 +71,26 @@
 2. **合成工作台**：写好文本、调节语气流速、插入 `[breath]` `[laughter]` 等标签，`Ctrl+Enter` 立即合成
 3. **克隆工作台**：三步入库 —— 提供 3~30 秒清晰人声 → 核对样本文本 → 命名入库
 4. **合成服务**：打开「对外合成接口」，局域网内的其他设备即可通过 HTTP API 调用你的音色
+5. **AI 润色**：在 **合成工作台** 写好文本，点「AI 润色」；AI 会按当前引擎的标记规则标出重音、笑声、叹气、停顿，预览后点「采用」即可，随时可「撤销」
+6. **云端合成**：到 **设置 → 云端服务** 粘贴对应厂商的 API Key → 「保存」→「测试连接」；回到合成页把「合成引擎」切换到「火山豆包 Seed-TTS 3.0」或「阿里云百炼 Qwen-TTS」即可
+
+## ☁️ 云端服务与 API Key
+
+云端功能是可选的：不填 Key 时应用完全走本地引擎，本地合成与已有音色照常使用。配置好后，**AI 润色** 与 **云端合成** 只在调用对应厂商时联网。
+
+| 服务 | 用来做什么 | 获取 Key |
+| --- | --- | --- |
+| DeepSeek | AI 润色 | [platform.deepseek.com](https://platform.deepseek.com/api_keys) |
+| 火山引擎 豆包语音 | 云端合成 · Seed-TTS 3.0 | [火山引擎控制台](https://console.volcengine.com/speech/new/setting/apikeys) |
+| 阿里云百炼 | 云端合成 · Qwen-Audio-TTS | [百炼控制台](https://bailian.console.aliyun.com/?tab=model#/api-key) |
+
+- **火山引擎**：使用 Seed-TTS 3.0 的 API Key 模式，在豆包语音控制台「API Key 管理」创建，不需要 App ID 或 Access Token；旧的 1.0 / 2.0 凭证不适用
+- **阿里云百炼**：Key 与地域绑定，北京、新加坡、法兰克福互不通用；在设置里选择与 Key 相同的地域。业务空间 ID 在北京 / 新加坡可留空，法兰克福必填
+- **音色规模**：火山预置 543 个音色；百炼预置 167 个音色，覆盖 4 个 Qwen-Audio-TTS 模型
+- **安全**：Key 用 Windows DPAPI（Electron safeStorage）加密后保存在本机，界面只显示掩码提示；只有主进程在调用对应厂商时才发送 Key。云端调用产生的费用由你的云账号按量结算
+- **自定义音色**：云端暂不提供复刻 / 设计音色的创建界面，可先在厂商控制台创建，再把音色 ID 填进合成页的「自定义音色」使用
+
+<img src="docs/s-cloud.png" width="720" alt="设置 · 云端服务" />
 
 ## ❓ 常见问题
 
@@ -87,6 +113,24 @@
 </details>
 
 <details>
+<summary><b>测试连接提示 API Key 无效</b></summary>
+
+先确认 Key 与所选地域一致：**阿里云百炼** 的北京、新加坡、法兰克福 Key 互不通用，请在 **设置 → 云端服务 → 地域** 选对区域；法兰克福还需要填写业务空间 ID。**火山引擎** 请在豆包语音控制台「API Key 管理」创建 Seed-TTS 3.0 的 Key，旧的 1.0 / 2.0 凭证不能用于这里。
+</details>
+
+<details>
+<summary><b>部分标记没有被读出来</b></summary>
+
+云端合成前会按目标引擎清理标记：当前模式不支持的标记会被移除，**本次结果** 卡片会列出「云端不支持这些标记，已在合成前去掉：…」。例如火山的「音质优先」只允许 36 个标签的闭集，关闭后才可用全部 82 个；SSML 模式会移除所有内联标记。改用当前引擎支持的标记即可。
+</details>
+
+<details>
+<summary><b>某些百炼音色无法输入语气指令</b></summary>
+
+`loongeva_v3.6`、`loongjohn`、`loongmary` 三个英文音色（qwen-audio-3.0-tts-flash）不支持语气指令和 SSML，选中后对应输入框与开关会禁用；即使之前填过，发送时也会自动清掉这两项。
+</details>
+
+<details>
 <summary><b>想释放磁盘空间</b></summary>
 
 下载管理页支持卸载模型与推理环境；预置音色随应用自带，不占额外空间。
@@ -100,6 +144,8 @@ cd CosyVoice-Studio
 npm install
 npm run dev      # 开发模式
 npm run dist     # 打包 Windows 安装包
+npm run test:cloud        # 云端单元测试
+node scripts/cloud-e2e.mjs # 端到端（本地 mock，无需真实 Key）
 ```
 
 - 前端：React + TypeScript + Electron，Material 3 设计体系

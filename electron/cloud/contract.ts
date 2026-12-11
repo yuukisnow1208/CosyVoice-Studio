@@ -1,0 +1,288 @@
+/**
+ * Shared contract for the cloud features (0.4.0):
+ *   - AI 润色: DeepSeek rewrites the TTS script with engine-specific markup
+ *   - cloud TTS: Volcengine Doubao Seed-TTS 3.0 and Alibaba Bailian Qwen-Audio-TTS
+ *
+ * Imported by the main process, the preload and the renderer (through
+ * src/types.ts), so this file must stay platform-neutral: no Node, Electron or
+ * DOM types, no imports. Change it only together with every consumer.
+ *
+ * IPC channels (literal strings in main/preload so scripts/verify-ipc.cjs can
+ * audit them; everything is registered by electron/cloud/ipc.ts):
+ *   invoke  cloud:config      ()                        -> CloudConfig
+ *   invoke  cloud:setSecret   (id, value | null)        -> CloudConfig
+ *   invoke  cloud:setPrefs    (Partial<CloudPrefs>)     -> CloudConfig
+ *   invoke  cloud:test        (CloudTestRequest)        -> CloudTestResult
+ *   invoke  ai:polish         (PolishRequest)           -> PolishResult
+ *   invoke  ai:polishCancel   (reqId)                   -> { ok }
+ *   invoke  tts:cloudStart    (CloudTtsRequest)         -> CloudStartAck   (returns at once; work streams as events)
+ *   invoke  tts:cloudCancel   (jobId)                   -> { ok }
+ *   event   tts:cloudEvent    main -> renderer          CloudTtsEvent
+ *
+ * Environment overrides (tests point these at scripts/mock-cloud.mjs):
+ *   COSYVOICE_DEEPSEEK_BASE  default https://api.deepseek.com
+ *   COSYVOICE_VOLC_BASE      default https://voice.cn-beijing.volces.com
+ *   COSYVOICE_DASHSCOPE_WS   full ws(s) URL; overrides region/workspace resolution
+ */
+
+export type TtsEngineId = 'local' | 'volc' | 'ali';
+export type CloudEngineId = Exclude<TtsEngineId, 'local'>;
+export type CloudProvider = 'deepseek' | 'volc' | 'ali';
+
+// ---------------------------------------------------------------- settings
+
+export interface SecretState {
+  set: boolean;
+  /** masked preview such as "sk-…a1b2"; '' when not set. Never the key itself. */
+  hint: string;
+}
+
+export type DeepseekModel = 'deepseek-flash' | 'deepseek-v4-pro';
+export type AliRegion = 'cn-beijing' | 'ap-southeast-1' | 'eu-central-1';
+
+export interface CloudPrefs {
+  deepseekModel: DeepseekModel;
+  aliRegion: AliRegion;
+  /** Bailian business-space (业务空间) id; '' -> legacy dashscope host (Beijing / Singapore only). */
+  aliWorkspace: string;
+}
+
+export const CLOUD_PREFS_DEFAULT: CloudPrefs = {
+  deepseekModel: 'deepseek-flash',
+  aliRegion: 'cn-beijing',
+  aliWorkspace: '',
+};
+
+export interface CloudConfig {
+  /** true -> keys persist encrypted with safeStorage (DPAPI); false -> kept in memory for this run only */
+  encryption: boolean;
+  secrets: Record<CloudProvider, SecretState>;
+  prefs: CloudPrefs;
+}
+
+export type CloudTestRequest =
+  | { provider: 'deepseek' }
+  | { provider: 'volc'; voiceId: string }
+  | { provider: 'ali'; model: AliModel; voice: string };
+
+export interface CloudTestResult {
+  ok: boolean;
+  /** one Chinese sentence for the UI, e.g. "连接成功，余额 ¥12.34" or the mapped error */
+  message: string;
+  /** optional extra line (balance breakdown, request id, raw server message) */
+  detail?: string;
+  code?: CloudErrorCode;
+}
+
+// ---------------------------------------------------------------- markup vocabulary
+// electron/cloud/markup.json holds the data (MarkupSpec); both main and renderer import it.
+
+export interface TagDef {
+  /** exact token, e.g. "[happy]", "[breath]", or "<strong></strong>" for a pair tag */
+  tag: string;
+  /** short Chinese label for buttons and prompts */
+  zh: string;
+  /** control: changes delivery from here on; sound: inserts a non-verbal sound here; pair: wraps words */
+  kind: 'control' | 'sound' | 'pair';
+  /** volc only: member of the 36-tag closed set (usable with fidelity_boost=true) */
+  closed?: boolean;
+}
+
+export type LocalChipGroup = 'e' | 's' | 'v' | 't';
+
+export interface ChipRef {
+  label: string;
+  group: LocalChipGroup;
+}
+
+export interface MarkupSpec {
+  local: TagDef[];
+  volc: TagDef[];
+  ali: TagDef[];
+  /** local tone chips the polisher may suggest (dialect group excluded on purpose) */
+  localChips: ChipRef[];
+}
+
+// ---------------------------------------------------------------- AI polish
+
+export type PolishDensity = 'light' | 'medium' | 'rich';
+
+export const POLISH_MAX_CHARS = 6000;
+export const POLISH_EXTRA_MAX = 200;
+
+export interface PolishRequest {
+  reqId: string;
+  /** 1 … POLISH_MAX_CHARS characters */
+  text: string;
+  /** whose markup vocabulary to use */
+  target: TtsEngineId;
+  /** true: keep every word, only insert markup and adjust punctuation; false: light spoken-style rewrite allowed */
+  preserveWords: boolean;
+  density: PolishDensity;
+  /** free-form wish from the user, '' = none, at most POLISH_EXTRA_MAX characters */
+  extra: string;
+  /** volc only: restrict to the 36-tag closed set (true when fidelity_boost is on) */
+  volcClosedSet: boolean;
+}
+
+export type PolishErrorCode =
+  | 'no_key' | 'auth' | 'balance' | 'rate_limit' | 'timeout' | 'cancelled'
+  | 'truncated' | 'bad_output' | 'too_long' | 'bad_request' | 'network' | 'server';
+
+export interface PolishOk {
+  ok: true;
+  /** annotated text; every tag is valid for the target engine */
+  text: string;
+  /** suggested global delivery line ('' = none); local -> 自定义指令, volc -> instructions, ali -> instruction */
+  instruction: string;
+  /** local only: validated chip labels, at most one per group, at most 3 */
+  chips: string[];
+  /** at most 5 short Chinese notes on what was marked and why */
+  notes: string[];
+  /** tags the model produced that the target does not support (they were stripped) */
+  removedTags: string[];
+  /** the text without markup differs from the original beyond punctuation and whitespace */
+  wordsChanged: boolean;
+  model: string;
+  usage?: { promptTokens: number; completionTokens: number };
+}
+
+export interface PolishFail {
+  ok: false;
+  code: PolishErrorCode;
+  /** Chinese, ready to show */
+  message: string;
+}
+
+export type PolishResult = PolishOk | PolishFail;
+
+// ---------------------------------------------------------------- cloud TTS
+
+export const CLOUD_MAX_CHARS = 100000;
+
+export const VOLC_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000] as const;
+export const ALI_SAMPLE_RATES = [8000, 16000, 22050, 24000, 44100, 48000] as const;
+
+export type AliModel =
+  | 'qwen-audio-3.1-tts-flash'
+  | 'qwen-audio-3.1-tts-plus'
+  | 'qwen-audio-3.0-tts-flash'
+  | 'qwen-audio-3.0-tts-plus';
+
+export interface ReplaceRule {
+  from: string;
+  to: string;
+}
+
+/** Seed-TTS 3.0 HTTP JSONL endpoint (POST /api/v3/text-to-speech/{voice_id}/streaming). */
+export interface VolcParams {
+  /** preset *_v3_uranus_bigtts id or a cloned speaker_id (path segment) */
+  voiceId: string;
+  /** 'auto' or a language/dialect code (language_code) */
+  languageCode: string;
+  /** output_format.sample_rate, one of VOLC_SAMPLE_RATES (format is always pcm) */
+  sampleRate: number;
+  /** voice_settings.speed 0.5–2.0 */
+  speed: number;
+  /** voice_settings.volume 0.5–2.0 */
+  volume: number;
+  /** voice_settings.pitch integer −12…12 (semitones) */
+  pitch: number;
+  /** voice_settings.instructions = [instructions] when non-empty */
+  instructions: string;
+  /** voice_settings.fidelity_boost; true = quality first (36 closed-set tags), false = faster first packet + all 82 tags */
+  fidelityBoost: boolean;
+  /** voice_settings.dialect_boost (reads instructions[0]) */
+  dialectBoost: boolean;
+  /** voice_settings.similarity_boost, cloned voices only */
+  similarityBoost: boolean;
+  /** text_normalization */
+  textNormalization: boolean;
+  /** enable_markdown_filter */
+  markdownFilter: boolean;
+  /** enable_inline_tag */
+  inlineTags: boolean;
+  /** silence_duration 0–30000 ms, appended after the last sentence */
+  silenceMs: number;
+  /** pronunciation_dictionary.tone as "from/to" rules: 北京/(bei3)(jing1) or omg/oh my god */
+  pronunciation: ReplaceRule[];
+  /** send the text as `ssml` instead of `text` (wrapped in <speak> when missing); inline tags are stripped */
+  ssml: boolean;
+  /** session_id; '' = a fresh id per job (all segments of one job share it) */
+  sessionId: string;
+  /** watermark.aigc_watermark */
+  watermark: boolean;
+}
+
+/** Qwen-Audio-TTS run-task WebSocket protocol. */
+export interface AliParams {
+  model: AliModel;
+  /** system / cloned / designed voice id that belongs to `model` */
+  voice: string;
+  /** one of ALI_SAMPLE_RATES (format is always pcm) */
+  sampleRate: number;
+  /** rate 0.5–2.0 */
+  rate: number;
+  /** pitch 0.5–2.0 */
+  pitch: number;
+  /** volume integer 0–100 */
+  volume: number;
+  /** instruction; '' = omit */
+  instruction: string;
+  /** seed 0–65535; null = omit */
+  seed: number | null;
+  /** language_hints = [languageHint]; '' = omit */
+  languageHint: string;
+  /** enable_ssml: exactly one continue-task with the whole document (wrapped in <speak> when missing); inline tags are stripped */
+  ssml: boolean;
+  /** enable_markdown_filter */
+  markdownFilter: boolean;
+  /** hot_fix.pronunciation, e.g. { from: '天气', to: 'tian1 qi4' } */
+  pronunciation: ReplaceRule[];
+  /** hot_fix.replace, e.g. { from: '今天', to: '金天' } */
+  replace: ReplaceRule[];
+}
+
+export type CloudTtsRequest =
+  | { jobId: string; engine: 'volc'; text: string; params: VolcParams }
+  | { jobId: string; engine: 'ali'; text: string; params: AliParams };
+
+export type CloudErrorCode =
+  | 'no_key' | 'auth' | 'balance' | 'forbidden' | 'not_found' | 'bad_request'
+  | 'too_long' | 'rate_limit' | 'timeout' | 'network' | 'server' | 'protocol' | 'cancelled';
+
+export interface CloudStartAck {
+  ok: boolean;
+  code?: CloudErrorCode;
+  message?: string;
+}
+
+export interface CloudTtsMetrics {
+  firstMs: number;
+  totalMs: number;
+  durationSec: number;
+  chars: number;
+  requestId?: string;
+}
+
+export type CloudTtsEvent =
+  | { jobId: string; type: 'start'; sampleRate: number; segments: number; ignoredTags: string[] }
+  /** 16-bit little-endian mono PCM, always an even number of bytes */
+  | { jobId: string; type: 'chunk'; pcm: Uint8Array }
+  | { jobId: string; type: 'progress'; done: number; total: number }
+  | { jobId: string; type: 'done'; metrics: CloudTtsMetrics }
+  | { jobId: string; type: 'error'; code: CloudErrorCode; message: string };
+
+/** window.studio.cloud, exposed by electron/preload.ts */
+export interface CloudBridge {
+  config(): Promise<CloudConfig>;
+  setSecret(id: CloudProvider, value: string | null): Promise<CloudConfig>;
+  setPrefs(patch: Partial<CloudPrefs>): Promise<CloudConfig>;
+  test(req: CloudTestRequest): Promise<CloudTestResult>;
+  polish(req: PolishRequest): Promise<PolishResult>;
+  cancelPolish(reqId: string): Promise<{ ok: boolean }>;
+  ttsStart(req: CloudTtsRequest): Promise<CloudStartAck>;
+  ttsCancel(jobId: string): Promise<{ ok: boolean }>;
+  /** returns an unsubscribe function */
+  onTtsEvent(cb: (e: CloudTtsEvent) => void): () => void;
+}

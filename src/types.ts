@@ -1,3 +1,40 @@
+// Cloud feature contract. The single source of truth is electron/cloud/contract.ts
+// (platform-neutral), re-exported here so renderer modules can import from one place.
+export type {
+  TtsEngineId,
+  CloudEngineId,
+  CloudProvider,
+  SecretState,
+  DeepseekModel,
+  AliRegion,
+  CloudPrefs,
+  CloudConfig,
+  CloudTestRequest,
+  CloudTestResult,
+  TagDef,
+  LocalChipGroup,
+  ChipRef,
+  MarkupSpec,
+  PolishDensity,
+  PolishErrorCode,
+  PolishOk,
+  PolishFail,
+  PolishRequest,
+  PolishResult,
+  AliModel,
+  ReplaceRule,
+  VolcParams,
+  AliParams,
+  CloudTtsRequest,
+  CloudErrorCode,
+  CloudStartAck,
+  CloudTtsMetrics,
+  CloudTtsEvent,
+  CloudBridge,
+} from '../electron/cloud/contract';
+
+import type { CloudBridge, TtsEngineId } from '../electron/cloud/contract';
+
 export interface Voice {
   id: string;
   name: string;
@@ -27,6 +64,10 @@ export interface HistoryItem {
   chips: string[];
   duration: number;
   createdAt: number;
+  /** Which engine produced the clip; absent means the local engine (older rows). */
+  engine?: TtsEngineId;
+  /** PCM rate of the stored WAV; absent means 24000 (older local rows). */
+  sampleRate?: number;
   /** Set when this clip has been written out (WAV batch or CSV/JSON side-car). */
   exportedAt?: number;
   audio?: Blob;
@@ -76,6 +117,7 @@ export interface AppInfo {
 
 export interface WindowStudio {
   serverUrl(): Promise<string>;
+  cloud: CloudBridge;
   server: {
     state(): Promise<ServerState>;
     start(): Promise<ServerState & { ok: boolean }>;

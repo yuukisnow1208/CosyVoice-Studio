@@ -11,6 +11,12 @@ import { HelpTip } from './HelpTip';
 import { Dropdown } from './Dropdown';
 import { Collapse } from './Collapse';
 import { Switch } from './StreamPage';
+import { CloudExpression } from './CloudExpression';
+import { CloudParams } from './CloudParams';
+import { CloudVoicePicker } from './CloudVoicePicker';
+import { PolishButton, PolishPanel } from './PolishPanel';
+import { ENGINE_OPTIONS, canSynthesize, cloudVoiceName } from '../cloud/engines';
+import type { TtsEngineId } from '../types';
 
 const BARS = 48;
 
@@ -60,6 +66,7 @@ export function SynthPage() {
     text, setText, chips, toggleChip, setGroupChip, customInstruct, setCustomInstruct,
     synthParams, synthDirty, setSynthParams, resetSynthParams,
     status, genProgress, genTotal, genDone, generate, serverOnline, lastRunSeed,
+    engine, cloud, setEngine, volcParams, aliParams, ignoredTags, runLabel,
     waveBars, liveBars, playedRatio, timeLabel, paused, hasAudio,
     togglePlay, replay, downloadWav, lastMetrics, setView,
     tonePresets, saveTonePreset, applyTonePreset, deleteTonePreset,
@@ -84,7 +91,16 @@ export function SynthPage() {
     ...voices.filter((v) => v.source !== 'user'),
   ];
   const voice = orderedVoices.find((v) => v.id === currentVoiceId) || orderedVoices[0];
-  const canGenerate = serverOnline && (text.trim().length > 0 || generating);
+  const canGenerate = canSynthesize({ engine, serverOnline, cloud }) && (text.trim().length > 0 || generating);
+  // cloud header: engine picker left of the primary button, plus a key hint
+  const cloudProvider = engine === 'volc' || engine === 'ali' ? engine : null;
+  const cloudName = engine === 'volc' ? '火山引擎' : engine === 'ali' ? '百炼' : '';
+  const needsKey = cloudProvider !== null && !cloud?.secrets[cloudProvider]?.set;
+  const desktopOnly = typeof window !== 'undefined' && !window.studio;
+  const engineOptions = ENGINE_OPTIONS.map((o) => ({
+    value: o.id,
+    label: o.id !== 'local' && desktopOnly ? `${o.label}（桌面版可用）` : o.label,
+  }));
   const pct = Math.round(genProgress * 100);
   const p = synthParams;
   const dialect = chips.find((c) => INSTRUCT_CHIPS.some((d) => d.label === c && d.group === 'd')) || '';
@@ -148,7 +164,9 @@ export function SynthPage() {
 
   const note = generating
     ? genTotal > 1
-      ? `正在逐句生成 · 第 ${Math.max(1, genDone)}/${genTotal} 句`
+      ? engine === 'local'
+        ? `正在逐句生成 · 第 ${Math.max(1, genDone)}/${genTotal} 句`
+        : `正在分段合成 · 第 ${Math.max(1, genDone)}/${genTotal} 段`
       : '正在生成…'
     : text.trim()
       ? 'Ctrl + Enter 立即合成'
@@ -169,15 +187,32 @@ export function SynthPage() {
                 text="选一个音色，写下要说的内容，点右上角「开始合成」即可（或按 Ctrl + Enter）。语气与插入标记会作为指令交给模型；同一组语气只能选一个。合成参数只作用于本次合成，结果会立刻播放并存入合成历史。"
               />
             </h1>
-            <span className="synth-kbd">{note}</span>
+            <span className="synth-kbd">
+              {needsKey ? (
+                <>
+                  还没有填写 {cloudName} API Key
+                  <button className="cs-text sm synth-key-link" onClick={() => setView('settings')}>
+                    去设置
+                  </button>
+                </>
+              ) : note}
+            </span>
           </div>
-          <button
-            className={`cs-primary lg ${generating ? 'stop' : ''}`}
-            disabled={!canGenerate}
-            onClick={() => void generate()}
-          >
-            {generating ? <><Square size={18} />停止</> : <><AudioWaveform size={18} />开始合成</>}
-          </button>
+          <div className="synth-head-actions">
+            <Dropdown
+              value={engine}
+              ariaLabel="合成引擎"
+              options={engineOptions}
+              onChange={(v) => setEngine(v as TtsEngineId)}
+            />
+            <button
+              className={`cs-primary lg ${generating ? 'stop' : ''}`}
+              disabled={!canGenerate}
+              onClick={() => void generate()}
+            >
+              {generating ? <><Square size={18} />停止</> : <><AudioWaveform size={18} />开始合成</>}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -189,6 +224,7 @@ export function SynthPage() {
             <span className="synth-card-icon"><Type size={18} /></span>
             <b>文本</b>
             <span className="synth-count">{text.length} 字</span>
+            <PolishButton />
           </div>
 
           <textarea
@@ -206,6 +242,11 @@ export function SynthPage() {
             spellCheck={false}
           />
 
+          {/* polish: panel */}
+          <PolishPanel />
+
+          {engine === 'local' ? (
+          <>
           <div className="synth-block">
             <div className="synth-block-head">
               <span>语气</span>
@@ -340,9 +381,14 @@ export function SynthPage() {
               ))}
             </div>
           </div>
+          </>
+          ) : (
+            <CloudExpression onInsert={insertTag} />
+          )}
         </section>
 
         {/* ---------- per-synthesis parameters ---------- */}
+        {engine === 'local' ? (
         <section className="synth-card">
           <div className="synth-card-head">
             <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
@@ -498,10 +544,14 @@ export function SynthPage() {
           </div>
           </Collapse>
         </section>
+        ) : (
+          <CloudParams />
+        )}
         </div>
 
         {/* ---------- voice + result ---------- */}
         <div className="synth-aside">
+          {engine === 'local' ? (
           <section className="synth-card">
             <div className="synth-card-head">
               <span className="synth-card-icon"><UserRound size={18} /></span>
@@ -534,12 +584,24 @@ export function SynthPage() {
               })}
             </div>
           </section>
+          ) : (
+            <CloudVoicePicker key={engine} />
+          )}
 
           <section className="synth-card">
             <div className="synth-card-head">
               <span className="synth-card-icon"><AudioWaveform size={18} /></span>
               <b>本次结果</b>
-              {voice && <span className="synth-count">{voice.name}</span>}
+              {engine === 'local' ? (
+                voice && <span className="synth-count">{voice.name}</span>
+              ) : runLabel ? (
+                <span className="synth-count">{runLabel}</span>
+              ) : (
+                <span className="synth-count">
+                  {cloudVoiceName(engine, engine === 'volc' ? volcParams.voiceId : aliParams.voice)}
+                  {' · '}{engine === 'volc' ? '火山' : '百炼'}
+                </span>
+              )}
             </div>
 
             {generating ? (
@@ -550,7 +612,9 @@ export function SynthPage() {
                 {/* one sentence is the smallest unit the model has, so short
                     text has no honest percentage - show the clock instead */}
                 <span>
-                  {genTotal > 1 ? `第 ${Math.max(1, genDone)}/${genTotal} 句 · ${pct}%` : timeLabel}
+                  {genTotal > 1
+                    ? `第 ${Math.max(1, genDone)}/${genTotal} ${engine === 'local' ? '句' : '段'} · ${pct}%`
+                    : timeLabel}
                 </span>
               </div>
             ) : hasAudio ? (
@@ -585,6 +649,14 @@ export function SynthPage() {
             ) : (
               <p className="synth-empty">
                 还没有合成过。写好文字、选好音色，点「开始合成」，结果会出现在这里并存入历史。
+              </p>
+            )}
+
+            {ignoredTags.length > 0 && (
+              <p className="cloud-note">
+                云端不支持这些标记，已在合成前去掉：
+                {ignoredTags.slice(0, 5).join('、')}
+                {ignoredTags.length > 5 ? ` 等 ${ignoredTags.length} 个` : ''}
               </p>
             )}
           </section>

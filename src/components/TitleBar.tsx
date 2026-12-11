@@ -22,7 +22,7 @@ export function TitleBar() {
   const {
     theme, toggleTheme, health, serverOnline, serverPhase,
     models, modelSwitching, modelError, switchModel,
-    devices, activeDevice, engine,
+    devices, activeDevice, inferEngine,
   } = useStudio();
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -31,7 +31,7 @@ export function TitleBar() {
   const backendLabel = devices.find((d) => d.id.startsWith('cuda'))?.label.split(' · ')[0] || 'GPU';
   // OV runs across a device plan (llm / flow), e.g. "NPU / GPU.1" — show the
   // real plan instead of the generic CPU badge; the torch path keeps cuda/CPU.
-  const ovPlan = engine.startsWith('ov') && activeDevice && activeDevice.toLowerCase() !== 'cpu'
+  const ovPlan = inferEngine.startsWith('ov') && activeDevice && activeDevice.toLowerCase() !== 'cpu'
     ? activeDevice.replace(/\s*\/\s*/g, ' · ') : '';
   const deviceText = ovPlan ? `${ovPlan} 就绪`
     : activeDevice === 'cuda' ? `${backendLabel} 就绪` : 'CPU 就绪';
@@ -75,7 +75,7 @@ export function TitleBar() {
             className={`cs-model-pill ${modelSwitching ? 'switching' : ''}`}
             onClick={() => { useStudio.setState({ modelError: null }); setMenuOpen(!menuOpen); }}
             aria-haspopup="listbox" aria-expanded={menuOpen}
-            title={engine.startsWith('ov') ? 'OV 引擎使用固定权重，模型不可切换' : '切换推理模型'}
+            title={inferEngine.startsWith('ov') ? 'OV 引擎使用固定权重，模型不可切换' : '切换推理模型'}
           >
             {modelSwitching
               ? <><Loader2 size={16} className="spin" />切换中…</>
@@ -83,7 +83,7 @@ export function TitleBar() {
           </button>
           {menuOpen && (
             <div className="cs-model-menu" role="listbox" aria-label="模型选择">
-              {engine.startsWith('ov') ? (
+              {inferEngine.startsWith('ov') ? (
                 <div className="cs-model-hint" style={{ borderTop: 0, paddingTop: 0 }}>
                   OV 引擎使用固定的转换权重（CPU / 核显 / NPU），不支持切换 LLM 模型。要更换模型请先在设置页切回 PyTorch 引擎。
                 </div>

@@ -1,4 +1,42 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  CloudBridge,
+  CloudConfig,
+  CloudPrefs,
+  CloudProvider,
+  CloudStartAck,
+  CloudTestRequest,
+  CloudTestResult,
+  CloudTtsEvent,
+  CloudTtsRequest,
+  PolishRequest,
+  PolishResult,
+} from './cloud/contract';
+
+const cloud: CloudBridge = {
+  config: () => ipcRenderer.invoke('cloud:config') as Promise<CloudConfig>,
+  setSecret: (id: CloudProvider, value: string | null) =>
+    ipcRenderer.invoke('cloud:setSecret', id, value) as Promise<CloudConfig>,
+  setPrefs: (patch: Partial<CloudPrefs>) =>
+    ipcRenderer.invoke('cloud:setPrefs', patch) as Promise<CloudConfig>,
+  test: (req: CloudTestRequest) =>
+    ipcRenderer.invoke('cloud:test', req) as Promise<CloudTestResult>,
+  polish: (req: PolishRequest) =>
+    ipcRenderer.invoke('ai:polish', req) as Promise<PolishResult>,
+  cancelPolish: (reqId: string) =>
+    ipcRenderer.invoke('ai:polishCancel', reqId) as Promise<{ ok: boolean }>,
+  ttsStart: (req: CloudTtsRequest) =>
+    ipcRenderer.invoke('tts:cloudStart', req) as Promise<CloudStartAck>,
+  ttsCancel: (jobId: string) =>
+    ipcRenderer.invoke('tts:cloudCancel', jobId) as Promise<{ ok: boolean }>,
+  onTtsEvent: (cb: (e: CloudTtsEvent) => void) => {
+    const handler = (_event: unknown, event: CloudTtsEvent): void => cb(event);
+    ipcRenderer.on('tts:cloudEvent', handler);
+    return () => {
+      ipcRenderer.removeListener('tts:cloudEvent', handler);
+    };
+  },
+};
 
 type ServerStatePayload = {
   running: boolean;
@@ -13,6 +51,7 @@ type ServerStatePayload = {
 
 contextBridge.exposeInMainWorld('studio', {
   serverUrl: () => ipcRenderer.invoke('server:url'),
+  cloud,
   server: {
     state: () => ipcRenderer.invoke('server:state') as Promise<ServerStatePayload>,
     start: () => ipcRenderer.invoke('server:start') as Promise<ServerStatePayload & { ok: boolean }>,

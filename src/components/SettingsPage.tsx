@@ -8,6 +8,7 @@ import { useStudio } from '../store';
 import { Switch } from './StreamPage';
 import type { KeepMode, DevicePref } from '../api';
 import { HelpTip } from './HelpTip';
+import { CloudSettings } from './CloudSettings';
 
 const MODES: { id: KeepMode; title: string; desc: string; icon: typeof Zap }[] = [
   { id: 'always', title: '常驻显存', desc: '模型始终加载在显存中，响应最快（约 9 GB 显存）', icon: Zap },
@@ -54,7 +55,7 @@ export function SettingsPage() {
     health, serverOnline, serverPhase, serverSince,
     keepMode, setKeepMode, keepSaving, resident, refreshResidency,
     devicePref, setDevicePref, activeDevice, devices, deviceSaving,
-    engine, engines, engineSaving, setEngine, torchFp16, setTorchFp16, ovModelDir,
+    inferEngine, engines, engineSaving, setInferEngine, torchFp16, setTorchFp16, ovModelDir,
     sysInfo, loadSystemInfo,
     reconnectBackend,
   } = useStudio();
@@ -250,10 +251,10 @@ export function SettingsPage() {
             <b>推理性能</b>
             <span>
               当前生效：{
-                engine === 'torch'
+                inferEngine === 'torch'
                   ? (activeDevice === 'cuda' ? `${gpuLabel} ${activeDevice}` : 'CPU')
-                  : (engines.find((e) => e.id === engine)?.label ?? engine)
-              } · {engine !== 'torch' ? 'OpenVINO 图常驻内存' : resident === 'cuda' ? '模型常驻显存' : '模型已释放'}
+                  : (engines.find((e) => e.id === inferEngine)?.label ?? inferEngine)
+              } · {inferEngine !== 'torch' ? 'OpenVINO 图常驻内存' : resident === 'cuda' ? '模型常驻显存' : '模型已释放'}
             </span>
           </div>
           {(deviceSaving || keepSaving || engineSaving) && <Loader2 size={18} className="spin" style={{ marginLeft: 'auto' }} />}
@@ -271,17 +272,17 @@ export function SettingsPage() {
               <button
                 key={e.id}
                 role="radio"
-                aria-checked={engine === e.id}
-                className={`set-mode ${engine === e.id ? 'on' : ''}`}
+                aria-checked={inferEngine === e.id}
+                className={`set-mode ${inferEngine === e.id ? 'on' : ''}`}
                 disabled={engineSaving || !e.available}
-                onClick={() => void setEngine(e.id)}
+                onClick={() => void setInferEngine(e.id)}
               >
                 <span className="set-mode-icon">{e.id === 'torch' ? <Zap size={20} /> : <MemoryStick size={20} />}</span>
                 <span className="set-mode-txt">
                   <b>{e.label}</b>
                   <span>{e.available ? e.hint : e.reason}</span>
                 </span>
-                <span className={`set-radio ${engine === e.id ? 'on' : ''}`} aria-hidden="true" />
+                <span className={`set-radio ${inferEngine === e.id ? 'on' : ''}`} aria-hidden="true" />
               </button>
             ))}
           </div>
@@ -304,7 +305,7 @@ export function SettingsPage() {
               </button>
             </div>
           )}
-          {engine === 'torch' && (
+          {inferEngine === 'torch' && (
             <>
               <div className="set-sub">
                 FP16 半精度 · 默认关闭
@@ -335,7 +336,7 @@ export function SettingsPage() {
             推理设备 · 有独立显卡时选 GPU，速度快得多
             <HelpTip
               label="推理设备：查看说明"
-              text={engine !== 'torch'
+              text={inferEngine !== 'torch'
                 ? 'OpenVINO 引擎自己管理设备（核显 / NPU / CPU），这里的选项不生效。'
                 : sysInfo?.rocm
                 ? '当前为 ROCm 版 PyTorch，GPU 选项运行在 AMD 显卡上。'
@@ -345,7 +346,7 @@ export function SettingsPage() {
           <div className="set-modes" role="radiogroup" aria-label="推理设备">
             {devices.map((d) => {
               const isCuda = d.id.startsWith('cuda');
-              const desc = engine !== 'torch'
+              const desc = inferEngine !== 'torch'
                 ? '由 OpenVINO 引擎接管'
                 : isCuda
                 ? (d.available ? `${d.label}${d.name ? ' · ' + d.name : ''}（${sysInfo?.rocm ? 'ROCm' : 'CUDA'} 加速）` : '未检测到可用 GPU')
@@ -356,7 +357,7 @@ export function SettingsPage() {
                   role="radio"
                   aria-checked={devicePref === d.id}
                   className={`set-mode ${devicePref === d.id ? 'on' : ''}`}
-                  disabled={deviceSaving || engine !== 'torch' || (isCuda && !d.available)}
+                  disabled={deviceSaving || inferEngine !== 'torch' || (isCuda && !d.available)}
                   onClick={() => void setDevicePref(d.id as DevicePref)}
                 >
                   <span className="set-mode-icon"><Cpu size={20} /></span>
@@ -370,7 +371,7 @@ export function SettingsPage() {
             })}
           </div>
           <div className="set-sub">
-            显存策略 · {engine !== 'torch' ? 'OpenVINO 引擎不使用显存，此项不生效' : activeDevice === 'cpu' ? '当前为 CPU 推理，显存策略不生效' : '在「响应速度」和「显存占用」之间取舍'}
+            显存策略 · {inferEngine !== 'torch' ? 'OpenVINO 引擎不使用显存，此项不生效' : activeDevice === 'cpu' ? '当前为 CPU 推理，显存策略不生效' : '在「响应速度」和「显存占用」之间取舍'}
           </div>
           <div className="set-modes" role="radiogroup" aria-label="显存策略">
             {MODES.map((m) => (
@@ -379,7 +380,7 @@ export function SettingsPage() {
                 role="radio"
                 aria-checked={keepMode === m.id}
                 className={`set-mode ${keepMode === m.id ? 'on' : ''}`}
-                disabled={keepSaving || engine !== 'torch' || activeDevice === 'cpu'}
+                disabled={keepSaving || inferEngine !== 'torch' || activeDevice === 'cpu'}
                 onClick={() => void setKeepMode(m.id)}
               >
                 <span className="set-mode-icon"><m.icon size={20} /></span>
@@ -447,6 +448,9 @@ export function SettingsPage() {
           </div>
         </div>
       </div>
+
+      {/* ---------- 5. 云端服务 ---------- */}
+      <CloudSettings />
     </div>
   );
 }

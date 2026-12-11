@@ -94,7 +94,7 @@ export function StreamPage() {
     lastMetrics,
     serviceConfig, setServiceConfig, localApiKey, setLocalApiKey,
     voices, currentVoiceId,
-    models, health, modelSwitching, switchModel, serverOnline, engine,
+    models, health, modelSwitching, switchModel, serverOnline, inferEngine,
   } = useStudio();
 
   const [showKey, setShowKey] = useState(false);
@@ -264,7 +264,7 @@ export function StreamPage() {
     <>
       <Field label="模型名称" hint="全局 LLM 权重">
         <div className="st-row">
-          {engine.startsWith('ov') ? (
+          {inferEngine.startsWith('ov') ? (
             <span className="st-model-fixed">OV 引擎使用固定转换权重，模型不可切换（切回 PyTorch 引擎后可选）</span>
           ) : (
             <>

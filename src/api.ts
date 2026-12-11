@@ -278,8 +278,9 @@ export interface GenMetrics {
 }
 
 export interface StreamHandlers {
-  /** sentences = how many sentences the server will synthesize (0 = unknown). */
-  onStart(sampleRate: number, sentences: number): void;
+  /** sentences = how many sentences the server will synthesize (0 = unknown).
+   *  ignoredTags = cloud markup removed before synthesis; main reports it on start. */
+  onStart(sampleRate: number, sentences: number, ignoredTags?: string[]): void;
   onChunk(pcm: Int16Array): void;
   /** a whole sentence is out: the only unit of work the model actually has. */
   onSentence?(done: number, total: number): void;

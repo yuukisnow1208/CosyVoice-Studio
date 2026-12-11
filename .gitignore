@@ -25,3 +25,6 @@ Thumbs.db
 ui-shots/
 smoke-report.json
 build/_preview_*.png
+
+# codegraph index (machine-local)
+.codegraph/

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import { RepoDownloader, listRepo, variantBytes, cleanPartials, fetchRepoJson, DlProgress, RepoKind, ModelVariant } from './downloader';
+import { registerCloudIpc } from './cloud/ipc';
 
 const IS_DEV = !!process.env.VITE_DEV;
 
@@ -464,6 +465,9 @@ function createWindow() {
 ipcMain.handle('win:minimize', () => win?.minimize());
 ipcMain.handle('win:maximize', () => (win?.isMaximized() ? win?.unmaximize() : win?.maximize()));
 ipcMain.handle('win:close', () => win?.close());
+// Cloud/AI channels (cloud:*, ai:*, tts:cloud*); the secret store is created
+// lazily on the first call, which is always after app 'ready'.
+registerCloudIpc(() => win);
 ipcMain.handle('window:show', () => {
   if (!win) createWindow();
   win?.show();
@@ -616,6 +620,12 @@ const TRUSTED_HOSTS = new Set([
   'www.electronjs.org',
   'react.dev',
   'lucide.dev',
+  'platform.deepseek.com',
+  'api-docs.deepseek.com',
+  'console.volcengine.com',
+  'docs.volcengine.com',
+  'bailian.console.aliyun.com',
+  'help.aliyun.com',
 ]);
 /** http is only for our own server. Plain loopback covers the default, but with
  *  LAN listening on the about page links to http://192.168.x.x:51701/docs, which

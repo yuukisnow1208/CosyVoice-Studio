@@ -1,0 +1,341 @@
+// Task 9: 「AI 润色」 button + panel.
+//
+// The button lives in the text card head; the panel sits directly under the
+// textarea. Everything that changes the script goes through the store's
+// accept/discard/undo actions, so the stale-source rule and the undo snapshot
+// live in one place (src/cloud/polish.ts + src/store.ts).
+import { useEffect, useRef, useState } from 'react';
+import { Sparkles, Square } from 'lucide-react';
+import { useStudio } from '../store';
+import { ENGINE_OPTIONS } from '../cloud/engines';
+import { segmentsForPreview } from '../cloud/polish';
+import type { PolishDensity } from '../types';
+import { POLISH_EXTRA_MAX } from '../../electron/cloud/contract';
+import { Dropdown } from './Dropdown';
+import { Switch } from './StreamPage';
+
+const DENSITY_OPTIONS: { value: PolishDensity; label: string }[] = [
+  { value: 'light', label: '克制' },
+  { value: 'medium', label: '适中' },
+  { value: 'rich', label: '丰富' },
+];
+
+function cloudBridge() {
+  return typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+}
+
+export function PolishButton() {
+  const {
+    text, polish, cloud, polishOpen, openPolish, runPolish, cancelPolish, discardPolish,
+  } = useStudio();
+  const [armed, setArmed] = useState(false);
+  const running = polish.status === 'running';
+  const bridge = cloudBridge();
+  const canUse = !!bridge;
+  const disabled = !canUse || (!running && !text.trim());
+  const title = !canUse
+    ? '需要在桌面版中使用'
+    : running
+      ? '停止这次润色'
+      : text.trim()
+        ? undefined
+        : '先输入要润色的文字';
+
+  // the config may still be loading when the button is pressed: wait for it
+  // instead of flashing the no-key form or skipping the automatic run
+  useEffect(() => {
+    if (!armed) return;
+    if (!polishOpen) { setArmed(false); return; }
+    if (!cloud) return;
+    setArmed(false);
+    if (cloud.secrets.deepseek.set) void runPolish();
+  }, [armed, cloud, polishOpen, runPolish]);
+
+  return (
+    <button
+      type="button"
+      className="cs-tonal sm polish-btn"
+      disabled={disabled}
+      title={title}
+      aria-label={running ? '停止 AI 润色' : 'AI 润色'}
+      onClick={() => {
+        if (running) {
+          cancelPolish();
+          return;
+        }
+        // a second press on the open panel closes it without starting a run
+        if (polishOpen) {
+          discardPolish();
+          return;
+        }
+        openPolish();
+        if (!cloud) {
+          setArmed(true);
+          return;
+        }
+        if (cloud.secrets.deepseek.set) void runPolish();
+      }}
+    >
+      {running ? <><Square size={16} />停止</> : <><Sparkles size={16} />AI 润色</>}
+    </button>
+  );
+}
+
+export function PolishPanel() {
+  const {
+    text, polish, polishOpen, polishUndo, polishOpts, setPolishOpts,
+    engine, cloud, setCloudSecret, setView,
+    runPolish, cancelPolish, acceptPolish, discardPolish, undoPolish,
+  } = useStudio();
+
+  const [secret, setSecret] = useState('');
+  const [secretError, setSecretError] = useState('');
+  const [applySuggestions, setApplySuggestions] = useState(true);
+  const [now, setNow] = useState(() => Date.now());
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const result = polish.result;
+  const running = polish.status === 'running';
+  const bridge = cloudBridge();
+  const cloudLoaded = cloud !== null;
+  const keySet = !!cloud?.secrets?.deepseek?.set;
+  const canRetry = text.trim().length > 0;
+  const visible = polishOpen || polishUndo !== null;
+  const undoOnly = visible && !polishOpen && polishUndo !== null;
+
+  // a fresh result always starts with its suggestions enabled
+  useEffect(() => { setApplySuggestions(true); }, [result]);
+
+  // one-second clock for 「AI 正在润色… n 秒」
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [running, polish.startedAt]);
+
+  // Esc inside the panel discards (or stops a run); the textarea keeps its own
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      // Esc that closes the density dropdown belongs to the dropdown
+      if (!target || target.closest('.cs-dd, .cs-dd-pop')) return;
+      if (!panelRef.current || !panelRef.current.contains(target)) return;
+      e.preventDefault();
+      if (running) cancelPolish();
+      else discardPolish();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [visible, running, cancelPolish, discardPolish]);
+
+  if (!visible) return null;
+
+  const targetEngine = polish.status === 'idle' ? engine : polish.target;
+  const short = ENGINE_OPTIONS.find((o) => o.id === targetEngine)?.short ?? '本地';
+  const seconds = Math.max(0, Math.floor((now - polish.startedAt) / 1000));
+  const warnings: string[] = [];
+  if (result) {
+    if (result.wordsChanged && polish.preserveWords) {
+      warnings.push('AI 改动了部分字词，请核对后再采用');
+    }
+    if (result.removedTags.length > 0) {
+      warnings.push(`已移除 ${result.removedTags.length} 个该引擎不支持的标记`);
+    }
+  }
+
+  const undoBar = polishUndo !== null && (
+    <div className="polish-undo">
+      <span>已采用 AI 润色</span>
+      <button className="cs-text sm" onClick={undoPolish}>撤销</button>
+    </div>
+  );
+
+  if (undoOnly) {
+    return <div className="polish-panel polish-panel-undo" ref={panelRef}>{undoBar}</div>;
+  }
+
+  return (
+    <div className="polish-panel" ref={panelRef}>
+      {undoBar}
+
+      <div className="polish-opts">
+        <div className="polish-opt">
+          <Switch
+            on={polishOpts.preserveWords}
+            onChange={(v) => setPolishOpts({ preserveWords: v })}
+            label="只加标记，不改措辞"
+          />
+          <span>只加标记，不改措辞</span>
+        </div>
+        <div className="polish-opt">
+          <span>标记密度</span>
+          <Dropdown
+            value={polishOpts.density}
+            ariaLabel="标记密度"
+            options={DENSITY_OPTIONS}
+            onChange={(v) => setPolishOpts({ density: v as PolishDensity })}
+          />
+        </div>
+        <input
+          className="synth-input polish-extra"
+          value={polishOpts.extra}
+          maxLength={POLISH_EXTRA_MAX}
+          placeholder="例如：结尾更激动一点"
+          aria-label="补充要求"
+          spellCheck={false}
+          onChange={(e) => setPolishOpts({ extra: e.target.value })}
+        />
+      </div>
+
+      <p className="polish-target">按「{short}」能识别的标记润色</p>
+      {targetEngine !== 'local' && (
+        <p className="polish-target">
+          该引擎没有逐字重读标记，AI 会用语气标签、标点和整体指令来表现强调
+        </p>
+      )}
+
+      {!bridge && (
+        <p className="polish-desktop-only">AI 润色需要在桌面版中使用。</p>
+      )}
+
+      {bridge && !cloudLoaded && (
+        <p className="polish-loading" role="status">正在读取云端设置…</p>
+      )}
+
+      {bridge && cloudLoaded && !keySet && polish.status !== 'running' && (
+        <div className="polish-nokey">
+          <p>还没有填写 DeepSeek API Key，填写后就能使用 AI 润色。</p>
+          <div className="polish-key-row">
+            <input
+              className="synth-input polish-key"
+              type="password"
+              value={secret}
+              placeholder="DeepSeek API Key"
+              aria-label="DeepSeek API Key"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => {
+                setSecret(e.target.value);
+                if (secretError) setSecretError('');
+              }}
+            />
+            <button
+              className="cs-tonal sm"
+              disabled={!secret.trim()}
+              onClick={() => {
+                const value = secret.trim();
+                void (async () => {
+                  const saved = await setCloudSecret('deepseek', value);
+                  if (!saved.ok) {
+                    // keep the draft so the user can correct a bad key
+                    setSecretError(saved.message || 'API Key 保存失败，请检查后重试');
+                    return;
+                  }
+                  setSecret('');
+                  setSecretError('');
+                  await runPolish();
+                })();
+              }}
+            >
+              保存
+            </button>
+            <button className="cs-text sm" onClick={() => setView('settings')}>去设置</button>
+          </div>
+          {secretError && <p className="polish-key-error">{secretError}</p>}
+        </div>
+      )}
+
+      {running && (
+        <div className="polish-running" role="status" aria-live="polite">
+          <div className="synth-prog-bar indet"><i /></div>
+          <span>AI 正在润色… {seconds} 秒</span>
+        </div>
+      )}
+
+      {!canRetry && (polish.status === 'error' || polish.status === 'done') && (
+        <p className="polish-warn">先输入要润色的文字</p>
+      )}
+
+      {polish.status === 'error' && (
+        <div className="polish-error" role="status" aria-live="polite">
+          <span>{polish.error || '润色失败，请稍后再试'}</span>
+          <button
+            className="cs-ghost sm"
+            disabled={!canRetry}
+            title={canRetry ? undefined : '先输入要润色的文字'}
+            onClick={() => void runPolish()}
+          >
+            重试
+          </button>
+        </div>
+      )}
+
+      {polish.status === 'done' && result && (
+        <div className="polish-done" role="status" aria-live="polite">
+          <div className="polish-preview" role="document" aria-label="润色结果预览">
+            {segmentsForPreview(result.text, polish.target, polish.closedSet)
+              .map((seg, i) => (
+                seg.tag
+                  ? <mark key={i} className={`polish-tag polish-tag-${seg.tag.kind}`} title={seg.tag.zh}>{seg.text}</mark>
+                  : <span key={i}>{seg.text}</span>
+              ))}
+          </div>
+
+          {result.notes.length > 0 && (
+            <ul className="polish-notes">
+              {result.notes.map((note, i) => <li key={i}>{note}</li>)}
+            </ul>
+          )}
+
+          {(result.chips.length > 0 || result.instruction.trim()) && (
+            <div className="polish-sugs">
+              <span className="polish-sug-head">建议语气</span>
+              {result.chips.length > 0 && (
+                <div className="polish-sug-chips">
+                  {result.chips.map((chip) => <span className="chip on" key={chip}>{chip}</span>)}
+                </div>
+              )}
+              {result.instruction.trim() && <p className="polish-instruction">{result.instruction}</p>}
+              <label className="polish-sug-check">
+                <input
+                  type="checkbox"
+                  checked={applySuggestions}
+                  onChange={(e) => setApplySuggestions(e.target.checked)}
+                />
+                同时应用建议的语气
+              </label>
+            </div>
+          )}
+
+          {warnings.length > 0 && (
+            <div className="polish-warns">
+              {warnings.map((w) => <p className="polish-warn" key={w}>{w}</p>)}
+            </div>
+          )}
+
+          <div className="polish-actions">
+            <button className="cs-tonal sm" onClick={() => acceptPolish(applySuggestions)}>采用</button>
+            <button
+              className="cs-ghost sm"
+              disabled={!canRetry}
+              title={canRetry ? undefined : '先输入要润色的文字'}
+              onClick={() => void runPolish()}
+            >
+              重新润色
+            </button>
+            <button className="cs-text sm" onClick={discardPolish}>放弃</button>
+          </div>
+        </div>
+      )}
+
+      {polish.status !== 'done' && !running && (
+        <div className="polish-actions">
+          <button className="cs-text sm" onClick={discardPolish}>关闭</button>
+        </div>
+      )}
+    </div>
+  );
+}

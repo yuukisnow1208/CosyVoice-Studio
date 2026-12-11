@@ -8,10 +8,23 @@ const path = require('node:path');
 
 const root = process.cwd();
 const preload = fs.readFileSync(path.join(root, 'electron', 'preload.ts'), 'utf8');
-const main = fs.readFileSync(path.join(root, 'electron', 'main.ts'), 'utf8');
+
+// Handlers live in main.ts and in modules under electron/** (e.g. cloud/ipc.ts),
+// so audit every TypeScript file in the main-process tree.
+function collectTs(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...collectTs(full));
+    else if (entry.isFile() && entry.name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
 
 const channels = [...preload.matchAll(/ipcRenderer\.invoke\(\s*'([^']+)'/g)].map((m) => m[1]);
-const handleChannels = [...main.matchAll(/ipcMain\.handle\(\s*'([^']+)'/g)].map((m) => m[1]);
+const handleChannels = collectTs(path.join(root, 'electron')).flatMap((file) =>
+  [...fs.readFileSync(file, 'utf8').matchAll(/ipcMain\.handle\(\s*'([^']+)'/g)].map((m) => m[1]),
+);
 const handlerSet = new Set(handleChannels);
 
 const missing = [...new Set(channels)].filter((c) => !handlerSet.has(c));

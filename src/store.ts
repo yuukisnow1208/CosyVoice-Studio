@@ -1,10 +1,19 @@
 import { create } from 'zustand';
-import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset } from './types';
-import type { KeepMode, DevicePref, DeviceEntry, SystemInfo, GenParams, GenMetrics, ServiceConfig, HealthPayload, EngineId, EngineEntry } from './api';
+import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, CloudProvider, CloudTestRequest, CloudTestResult, VolcParams, AliParams, CloudTtsRequest, PolishOk } from './types';
+import type { KeepMode, DevicePref, DeviceEntry, SystemInfo, GenParams, GenMetrics, ServiceConfig, HealthPayload, EngineId, EngineEntry, StreamHandlers } from './api';
 import { INSTRUCT_CHIPS, SYNTH_DEFAULTS } from './types';
 import * as api from './api';
 import { StreamPlayer } from './audio';
 import { idbPut, idbGet, idbDel, idbClear } from './idb';
+import { ALI_VOICES } from './cloud/catalog';
+import {
+  ALI_DEFAULTS, VOLC_DEFAULTS, buildWavBlob, cloudVoiceName,
+  sanitizeAliParams, sanitizeVolcParams,
+} from './cloud/engines';
+import { cloudStreamTts } from './cloud/stream';
+import { acceptPatch, buildPolishRequest } from './cloud/polish';
+import type { PolishOpts } from './cloud/polish';
+import { CLOUD_MAX_CHARS, POLISH_EXTRA_MAX, POLISH_MAX_CHARS } from '../electron/cloud/contract';
 
 type View = 'square' | 'synth' | 'stream' | 'clone' | 'history' | 'downloads' | 'settings' | 'about';
 
@@ -31,19 +40,29 @@ function buildWaveBars(rms: number[]): number[] {
   return bars;
 }
 
-function buildWavBlob(pcm: Int16Array[]): Blob {
-  const total = pcm.reduce((a, c) => a + c.length, 0);
-  const buf = new ArrayBuffer(44 + total * 2);
-  const view = new DataView(buf);
-  const w = (off: number, str: string) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
-  w(0, 'RIFF'); view.setUint32(4, 36 + total * 2, true); w(8, 'WAVE');
-  w(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, SAMPLE_RATE, true); view.setUint32(28, SAMPLE_RATE * 2, true);
-  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  w(36, 'data'); view.setUint32(40, total * 2, true);
-  let off = 44;
-  pcm.forEach((c) => { for (let i = 0; i < c.length; i++) view.setInt16(off + i * 2, c[i], true); off += c.length * 2; });
-  return new Blob([buf], { type: 'audio/wav' });
+/** Stable 0–359 hue for a cloud voice id (no catalog hue to borrow). */
+function hashHue(id: string): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return h % 360;
+}
+
+function newJobId(): string {
+  return `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** R6: a catalog Ali voice may not support instruction / SSML at all. The
+ *  stored values stay untouched so switching back restores them; only the
+ *  request copy is cleared. Custom ids keep everything. */
+function aliParamsForRun(p: AliParams): AliParams {
+  const voice = ALI_VOICES.find((v) => v.id === p.voice);
+  if (!voice) return p;
+  if (voice.instruct && voice.ssml) return p;
+  return {
+    ...p,
+    instruction: voice.instruct ? p.instruction : '',
+    ssml: voice.ssml ? p.ssml : false,
+  };
 }
 
 function fmt(sec: number): string {
@@ -63,6 +82,13 @@ let lastBlob: Blob | null = null;
 let cancelHandle: { cancel(): void } | null = null;
 let genTick: ReturnType<typeof setInterval> | null = null;
 let rafId = 0;
+// R4: a run is in flight from the moment generate() accepts it, not from the
+// moment status flips after the audio graph is ready. `startingRun` is the id
+// of a run inside that window; a second generate() cancels it instead of
+// starting another (billed) cloud job.
+let runSeq = 0;
+let startingRun = 0;
+let cancelledStart = 0;
 
 export type InstallPhase = 'extract' | 'finalize' | 'starting' | 'done' | 'error';
 
@@ -87,6 +113,31 @@ export interface AppDialog {
   restart?: boolean;
   onConfirm?: () => void;
   onCancel?: () => void;
+}
+
+/** One AI-polish run: the text, engine and options are frozen at start so a
+ *  later engine switch, toggle or edit can never be applied by mistake. */
+export interface PolishState {
+  status: 'idle' | 'running' | 'done' | 'error';
+  reqId: string;
+  target: TtsEngineId;
+  source: string;
+  result: PolishOk | null;
+  error: string;
+  startedAt: number;
+  /** volc closed-set flag used by the request (preview highlighting) */
+  closedSet: boolean;
+  /** preserve-words setting used by the request (words-changed warning) */
+  preserveWords: boolean;
+}
+
+/** Everything 采用 changed, so 撤销 can put the composer back exactly. */
+export interface PolishUndo {
+  text: string;
+  chips: string[];
+  customInstruct: string;
+  volcInstructions: string;
+  aliInstruction: string;
 }
 
 interface StudioState {
@@ -114,8 +165,8 @@ interface StudioState {
   activeDevice: string;
   devices: DeviceEntry[];
   deviceSaving: boolean;
-  /** active inference engine; `ov-*` runs on the Intel iGPU / NPU instead of CUDA */
-  engine: EngineId;
+  /** active local inference engine; `ov-*` runs on the Intel iGPU / NPU instead of CUDA */
+  inferEngine: EngineId;
   engines: EngineEntry[];
   engineSaving: boolean;
   /** where the OpenVINO IR drop lives on disk ('' = not downloaded) */
@@ -152,6 +203,20 @@ interface StudioState {
   lastMetrics: GenMetrics | null;
   serviceConfig: ServiceConfig | null;
   localApiKey: string;
+
+  // ---- cloud TTS engines (renderer-side transport choice + parameters) ----
+  /** which transport generate() uses; persisted as cosy-engine */
+  engine: TtsEngineId;
+  cloud: CloudConfig | null;
+  volcParams: VolcParams;
+  aliParams: AliParams;
+  /** PCM rate of the current/last run: 24 kHz locally, the engine's pick in the cloud */
+  lastSampleRate: number;
+  /** tags main removed before synthesis in the current run (cloud only) */
+  ignoredTags: string[];
+  /** voice label captured when a cloud run starts, so later engine/voice
+   *  switches cannot relabel the result card; null for a local run */
+  runLabel: string | null;
 
   history: HistoryItem[];
   historyOpen: boolean;
@@ -197,6 +262,16 @@ interface StudioState {
   setView(v: View): void;
   setServiceConfig(patch: Parameters<typeof api.postService>[0]): Promise<void>;
   setLocalApiKey(key: string): void;
+  /** switch the synthesis transport (local / volc / ali); renderer-only */
+  setEngine(e: TtsEngineId): void;
+  refreshCloud(): Promise<void>;
+  setCloudSecret(id: CloudProvider, value: string | null): Promise<{ ok: boolean; message: string }>;
+  setCloudPrefs(patch: Partial<CloudPrefs>): Promise<{ ok: boolean; message: string }>;
+  testCloud(req: CloudTestRequest): Promise<CloudTestResult>;
+  setVolcParams(patch: Partial<VolcParams>): void;
+  resetVolcParams(): void;
+  setAliParams(patch: Partial<AliParams>): void;
+  resetAliParams(): void;
   generate(): Promise<void>;
   cancelGenerate(): void;
   togglePlay(): Promise<void>;
@@ -215,7 +290,7 @@ interface StudioState {
   setKeepMode(mode: KeepMode): Promise<void>;
   setDevicePref(pref: DevicePref): Promise<void>;
   /** Switch inference engine; rebuilds the model, so it can take ~20 s. */
-  setEngine(id: EngineId): Promise<void>;
+  setInferEngine(id: EngineId): Promise<void>;
   setTorchFp16(on: boolean): Promise<void>;
   loadSystemInfo(): Promise<void>;
   refreshResidency(): Promise<void>;
@@ -226,6 +301,20 @@ interface StudioState {
   /** radio-style select for a whole group (used by the dialect dropdown); '' clears it */
   setGroupChip(group: string, label: string): void;
   setCustomInstruct(v: string): void;
+  // ---- AI 润色 (DeepSeek) ----
+  polishOpts: PolishOpts;
+  setPolishOpts(patch: Partial<PolishOpts>): void;
+  polish: PolishState;
+  /** composer snapshot taken by 采用, restored by 撤销; typing clears it */
+  polishUndo: PolishUndo | null;
+  /** true once the button was pressed; 放弃/采用 close the panel again */
+  polishOpen: boolean;
+  openPolish(): void;
+  runPolish(): Promise<void>;
+  cancelPolish(): void;
+  acceptPolish(applySuggestions: boolean): void;
+  discardPolish(): void;
+  undoPolish(): void;
   setSynthParams(patch: Partial<SynthParams>): void;
   /** fall back to the server's own defaults */
   resetSynthParams(): void;
@@ -336,6 +425,10 @@ function loadHistory(): HistoryItem[] {
     const duration = num(row.duration);
     const hue = num(row.hue);
     const exportedAt = num(row.exportedAt);
+    const sampleRate = num(row.sampleRate);
+    const engine = row.engine === 'local' || row.engine === 'volc' || row.engine === 'ali'
+      ? row.engine
+      : undefined;
     out.push({
       id,
       text,
@@ -346,6 +439,8 @@ function loadHistory(): HistoryItem[] {
       chips: Array.isArray(row.chips) ? row.chips.filter((c): c is string => typeof c === 'string') : [],
       duration: typeof duration === 'number' ? Math.max(0, duration) : 0,
       createdAt: typeof createdAt === 'number' ? createdAt : Date.now(),
+      ...(engine ? { engine } : {}),
+      ...(typeof sampleRate === 'number' && sampleRate >= 1000 && sampleRate <= 384000 ? { sampleRate } : {}),
       ...(typeof exportedAt === 'number' ? { exportedAt } : {}),
     });
     if (out.length >= HISTORY_CAP) break;
@@ -430,6 +525,42 @@ function loadSession(): { voiceId: string; text: string; chips: string[]; custom
 
 const initialSession = loadSession();
 
+// ---- AI polish options -----------------------------------------------------
+// Same posture as every other localStorage file: clamp and validate on read
+// and on write, so a hand-edited density or an over-long wish cannot reach the
+// request builder.
+const POLISH_OPTS_KEY = 'cosy-polish-opts';
+
+export const POLISH_OPTS_DEFAULT: PolishOpts = {
+  preserveWords: true,
+  density: 'medium',
+  extra: '',
+};
+
+function sanitizePolishOpts(raw: unknown): PolishOpts {
+  if (!raw || typeof raw !== 'object') return { ...POLISH_OPTS_DEFAULT };
+  const r = raw as Record<string, unknown>;
+  const density: PolishOpts['density'] =
+    r.density === 'light' || r.density === 'medium' || r.density === 'rich'
+      ? r.density
+      : POLISH_OPTS_DEFAULT.density;
+  return {
+    preserveWords: typeof r.preserveWords === 'boolean' ? r.preserveWords : POLISH_OPTS_DEFAULT.preserveWords,
+    density,
+    extra: typeof r.extra === 'string' ? r.extra.slice(0, POLISH_EXTRA_MAX) : '',
+  };
+}
+
+function loadPolishOpts(): PolishOpts {
+  try {
+    return sanitizePolishOpts(JSON.parse(localStorage.getItem(POLISH_OPTS_KEY) || 'null'));
+  } catch {
+    return { ...POLISH_OPTS_DEFAULT };
+  }
+}
+
+const initialPolishOpts = loadPolishOpts();
+
 const TONE_KEY = 'cosy-tone-presets';
 const TONE_CAP = 40;
 
@@ -481,6 +612,50 @@ function saveTonePresets(items: TonePreset[]): void {
   }
 }
 
+// ---- cloud engine state ----------------------------------------------------
+const ENGINE_KEY = 'cosy-engine';
+const VOLC_KEY = 'cosy-volc-params';
+const ALI_KEY = 'cosy-ali-params';
+
+function loadEngine(): TtsEngineId {
+  try {
+    const v = localStorage.getItem(ENGINE_KEY);
+    if (v === 'volc' || v === 'ali') return v;
+  } catch {
+    /* storage blocked */
+  }
+  return 'local';
+}
+
+// Same posture as history: localStorage is hand-editable, so clamp/validate
+// what comes back and write the repaired copy out so junk does not survive the
+// next launch.
+function loadStoredParams<T>(key: string, sanitize: (raw: unknown) => T, defaults: T): T {
+  let raw: unknown = null;
+  let present = false;
+  try {
+    const text = localStorage.getItem(key);
+    if (text != null) {
+      present = true;
+      raw = JSON.parse(text);
+    }
+  } catch {
+    return sanitize(defaults);
+  }
+  if (!present) return sanitize(defaults);
+  const clean = sanitize(raw);
+  try {
+    if (JSON.stringify(clean) !== JSON.stringify(raw)) localStorage.setItem(key, JSON.stringify(clean));
+  } catch {
+    /* storage full — the in-memory copy is still correct */
+  }
+  return clean;
+}
+
+const initialEngine = loadEngine();
+const initialVolcParams = loadStoredParams(VOLC_KEY, sanitizeVolcParams, VOLC_DEFAULTS);
+const initialAliParams = loadStoredParams(ALI_KEY, sanitizeAliParams, ALI_DEFAULTS);
+
 export const useStudio = create<StudioState>((set, get) => ({
   view: 'square',
   theme: (localStorage.getItem('cosy-studio-theme') as 'light' | 'dark') || 'light',
@@ -527,7 +702,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   activeDevice: 'cpu',
   devices: [],
   deviceSaving: false,
-  engine: 'torch' as EngineId,
+  inferEngine: 'torch' as EngineId,
   engines: [],
   engineSaving: false,
   ovModelDir: '',
@@ -541,6 +716,13 @@ export const useStudio = create<StudioState>((set, get) => ({
   text: initialSession.text,
   chips: initialSession.chips,
   customInstruct: initialSession.customInstruct,
+  polishOpts: initialPolishOpts,
+  polish: {
+    status: 'idle', reqId: '', target: 'local', source: '', result: null, error: '', startedAt: 0,
+    closedSet: false, preserveWords: true,
+  },
+  polishUndo: null,
+  polishOpen: false,
   synthParams: initialSynth.params,
   synthDirty: initialSynth.dirty,
   tonePresets: loadTonePresets(),
@@ -560,6 +742,14 @@ export const useStudio = create<StudioState>((set, get) => ({
   lastMetrics: null,
   serviceConfig: null,
   localApiKey: loadLocalApiKey(),
+
+  engine: initialEngine,
+  cloud: null,
+  volcParams: initialVolcParams,
+  aliParams: initialAliParams,
+  lastSampleRate: SAMPLE_RATE,
+  ignoredTags: [],
+  runLabel: null,
 
   history: loadHistory(),
   historyOpen: false,
@@ -710,7 +900,87 @@ export const useStudio = create<StudioState>((set, get) => ({
     api.setApiKey(key);
     set({ localApiKey: key });
   },
+  setEngine: (engine) => {
+    try { localStorage.setItem(ENGINE_KEY, engine); } catch { /* storage blocked */ }
+    set({ engine });
+  },
+  refreshCloud: async () => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) return;
+    try { set({ cloud: await bridge.config() }); } catch { /* offline — keep the last view */ }
+  },
+  setCloudSecret: async (id, value) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) return { ok: false, message: '需要在桌面版中保存 API Key' };
+    try {
+      set({ cloud: await bridge.setSecret(id, value) });
+      return { ok: true, message: '' };
+    } catch (e) {
+      // drop the Electron invoke wrapper so the user sees "Key 格式不对";
+      // never echo a message that happens to contain the key itself
+      const raw = e instanceof Error ? e.message : '';
+      const msg = raw
+        .replace(/^Error invoking remote method '[^']+':\s*/, '')
+        .replace(/^\w*Error:\s*/, '')
+        .trim();
+      const leaks = typeof value === 'string' && value !== ''
+        && (msg.includes(value) || msg.includes(value.trim()));
+      return { ok: false, message: leaks || !msg ? '保存失败，请稍后再试' : msg };
+    }
+  },
+  setCloudPrefs: async (patch) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) return { ok: false, message: '需要在桌面版中保存设置' };
+    try {
+      set({ cloud: await bridge.setPrefs(patch) });
+      return { ok: true, message: '' };
+    } catch (e) {
+      const raw = e instanceof Error ? e.message : '';
+      const msg = raw
+        .replace(/^Error invoking remote method '[^']+':\s*/, '')
+        .replace(/^\w*Error:\s*/, '')
+        .trim();
+      return { ok: false, message: msg || '设置保存失败，请稍后再试' };
+    }
+  },
+  testCloud: async (req) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) return { ok: false, message: '需要在桌面版中测试云端连接' };
+    try {
+      return await bridge.test(req);
+    } catch {
+      return { ok: false, message: '测试失败，请稍后再试' };
+    }
+  },
+  setVolcParams: (patch) => {
+    // sanitize on every write: the merged object can carry a hand-edited or
+    // programmatically-set value that the contract would reject
+    const next = sanitizeVolcParams({ ...get().volcParams, ...patch });
+    try { localStorage.setItem(VOLC_KEY, JSON.stringify(next)); } catch { /* storage full */ }
+    set({ volcParams: next });
+  },
+  resetVolcParams: () => {
+    try { localStorage.removeItem(VOLC_KEY); } catch { /* storage blocked */ }
+    set({ volcParams: sanitizeVolcParams(VOLC_DEFAULTS) });
+  },
+  setAliParams: (patch) => {
+    // sanitizeAliParams also applies the model rule: a catalog voice that the
+    // new model does not offer falls back to that model's default, while an id
+    // the catalog does not know (a clone/design) is kept.
+    const next = sanitizeAliParams({ ...get().aliParams, ...patch });
+    try { localStorage.setItem(ALI_KEY, JSON.stringify(next)); } catch { /* storage full */ }
+    set({ aliParams: next });
+  },
+  resetAliParams: () => {
+    try { localStorage.removeItem(ALI_KEY); } catch { /* storage blocked */ }
+    set({ aliParams: sanitizeAliParams(ALI_DEFAULTS) });
+  },
   cancelGenerate: () => {
+    // a stop during the pre-await startup window must prevent the run entirely
+    if (startingRun !== 0) {
+      cancelledStart = startingRun;
+      startingRun = 0;
+    }
     cancelHandle?.cancel();
     cancelHandle = null;
     if (genTick) { clearInterval(genTick); genTick = null; }
@@ -719,11 +989,51 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   generate: async () => {
     const st = get();
-    const voice = st.voices.find((v) => v.id === st.currentVoiceId) || st.voices[0];
-    if (!voice || !st.text.trim()) return;
+    // R3: stop wins over every other guard — while a run is in flight the
+    // button says 停止 and must work even if the textarea was cleared.
     if (st.status === 'generating') { get().cancelGenerate(); return; }
+    // R4: a start is already in progress (the buttons still say 开始合成).
+    // Ignore the second press instead of treating it as 停止, so a double
+    // click yields exactly one run. A real stop request during this window
+    // reaches cancelGenerate() directly and still prevents the run.
+    if (startingRun !== 0) return;
+    const engine = st.engine;
+    if (!st.text.trim()) return;
 
-    await player.ensure(SAMPLE_RATE);
+    const voice = st.voices.find((v) => v.id === st.currentVoiceId) || st.voices[0];
+    // The local engine needs its backend (and a voice); a cloud engine runs
+    // even when the local server is stopped.
+    if (engine === 'local' && !voice) return;
+    if (engine !== 'local' && st.text.length > CLOUD_MAX_CHARS) {
+      set({ timeLabel: `云端单次最多 ${CLOUD_MAX_CHARS} 字` });
+      return;
+    }
+
+    // One rate for this run: AudioContext, WAV header and replay all use it.
+    // The transport decides where the audio comes from, not where it goes.
+    const rate = engine === 'volc'
+      ? st.volcParams.sampleRate
+      : engine === 'ali' ? st.aliParams.sampleRate : SAMPLE_RATE;
+    let runRate = rate;
+    // R4: mark the run in flight synchronously, before the first await, so a
+    // second click can only stop it — never start a second cloud job.
+    const myRun = ++runSeq;
+    startingRun = myRun;
+    try {
+      await player.ensure(rate);
+    } finally {
+      if (startingRun === myRun) startingRun = 0;
+    }
+    if (cancelledStart === myRun) return;
+
+    // R8: freeze the result label now; switching engine/voice later must not
+    // relabel audio that belongs to this run.
+    const cloudVoiceId = engine === 'volc'
+      ? st.volcParams.voiceId
+      : engine === 'ali' ? st.aliParams.voice : '';
+    const cloudShort = engine === 'volc' ? '火山' : '百炼';
+    const runLabel = engine === 'local' ? null : `${cloudVoiceName(engine, cloudVoiceId)} · ${cloudShort}`;
+
     histAudio.pause();
     player.clear();
     pcmChunks = [];
@@ -732,7 +1042,9 @@ export const useStudio = create<StudioState>((set, get) => ({
     set({
       status: 'generating', genProgress: 0, genTotal: 0, genDone: 0,
       liveBars: 0, playedRatio: 0, paused: false,
-      hasAudio: false, lastMetrics: null,
+      hasAudio: false, lastMetrics: null, lastRunSeed: null,
+      lastSampleRate: rate,
+      runLabel, ignoredTags: [],
       waveBars: Array.from({ length: WAVE_BARS }, () => 0.16),
       timeLabel: '生成中 0.0 秒',
     });
@@ -747,21 +1059,12 @@ export const useStudio = create<StudioState>((set, get) => ({
       set({ timeLabel: `生成中 ${((Date.now() - t0) / 1000).toFixed(1)} 秒` });
     }, 200);
 
-    const chipInstruct = INSTRUCT_CHIPS.filter((c) => st.chips.includes(c.label)).map((c) => c.instruct).join(' ');
-    const custom = st.customInstruct.trim();
-    const instruct = [chipInstruct, custom].filter(Boolean).join(' ');
-    const p = st.synthParams;
-    const seed = p.seed ?? Math.floor(Math.random() * 1e8);
-    const req: GenParams = {
-      voice_id: voice.id, text: st.text, instruct, seed,
-      speed: p.speed, top_k: p.topK, flow_steps: p.flowSteps,
-      max_ratio: p.maxRatio, min_ratio: p.minRatio,
-      sent_min_len: p.sentMinLen, text_frontend: p.textFrontend,
-    };
-    set({ lastRunSeed: seed });
-
-    const handle = api.streamTts(req, {
-      onStart: (_sampleRate, sentences) => set({ genTotal: sentences }),
+    // ---------- one handler set for both transports ----------
+    const handlers: StreamHandlers = {
+      onStart: (sampleRate, sentences, ignoredTags) => {
+        if (sampleRate > 0) runRate = sampleRate;
+        set({ genTotal: sentences, lastSampleRate: runRate, ignoredTags: ignoredTags ?? [] });
+      },
       onSentence: (done, total) => set({
         genDone: done, genTotal: total,
         genProgress: total > 0 ? Math.min(0.99, done / total) : 0,
@@ -779,7 +1082,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       },
       onDone: (metrics) => {
         if (genTick) { clearInterval(genTick); genTick = null; }
-        lastBlob = buildWavBlob(pcmChunks);
+        lastBlob = buildWavBlob(pcmChunks, runRate);
         // no samples means there is nothing to replay: do not leave a dead
         // entry in the history that can only fail later
         if (lastBlob.size <= HEADER_ONLY) {
@@ -790,12 +1093,31 @@ export const useStudio = create<StudioState>((set, get) => ({
         // two Date.now() calls can differ and replay after restart breaks
         const historyId = `h_${Date.now()}`;
         void idbPut(historyId, lastBlob);
-        get().addHistory({
-          id: historyId,
-          voiceId: voice.id, voiceName: voice.name, hue: voice.hue, art: voice.art,
-          text: st.text, chips: st.chips, duration: metrics.duration,
-          createdAt: Date.now(), audio: lastBlob,
-        });
+        if (engine === 'local') {
+          if (voice) {
+            get().addHistory({
+              id: historyId,
+              voiceId: voice.id, voiceName: voice.name, hue: voice.hue, art: voice.art,
+              text: st.text, chips: st.chips, duration: metrics.duration,
+              createdAt: Date.now(), audio: lastBlob,
+            });
+          }
+        } else {
+          get().addHistory({
+            id: historyId,
+            engine,
+            sampleRate: runRate,
+            voiceId: `${engine}:${cloudVoiceId}`,
+            voiceName: `${cloudVoiceName(engine, cloudVoiceId)} · ${cloudShort}`,
+            hue: hashHue(cloudVoiceId),
+            art: 'rings',
+            text: st.text,
+            chips: [],
+            duration: metrics.duration,
+            createdAt: Date.now(),
+            audio: lastBlob,
+          });
+        }
         set({
           status: 'playing', lastMetrics: metrics,
           waveBars: buildWaveBars(rmsHist),
@@ -813,7 +1135,35 @@ export const useStudio = create<StudioState>((set, get) => ({
         if (genTick) { clearInterval(genTick); genTick = null; }
         set({ status: 'idle', timeLabel: msg });
       },
-    });
+    };
+
+    // ---------- choose the transport ----------
+    let handle: { promise: Promise<void>; cancel(): void };
+    if (engine === 'local' && voice) {
+      const chipInstruct = INSTRUCT_CHIPS.filter((c) => st.chips.includes(c.label)).map((c) => c.instruct).join(' ');
+      const custom = st.customInstruct.trim();
+      const instruct = [chipInstruct, custom].filter(Boolean).join(' ');
+      const p = st.synthParams;
+      const seed = p.seed ?? Math.floor(Math.random() * 1e8);
+      const req: GenParams = {
+        voice_id: voice.id, text: st.text, instruct, seed,
+        speed: p.speed, top_k: p.topK, flow_steps: p.flowSteps,
+        max_ratio: p.maxRatio, min_ratio: p.minRatio,
+        sent_min_len: p.sentMinLen, text_frontend: p.textFrontend,
+      };
+      set({ lastRunSeed: seed });
+      handle = api.streamTts(req, handlers);
+    } else if (engine === 'volc') {
+      const req: CloudTtsRequest = {
+        jobId: newJobId(), engine: 'volc', text: st.text, params: st.volcParams,
+      };
+      handle = cloudStreamTts(req, handlers);
+    } else {
+      const req: CloudTtsRequest = {
+        jobId: newJobId(), engine: 'ali', text: st.text, params: aliParamsForRun(st.aliParams),
+      };
+      handle = cloudStreamTts(req, handlers);
+    }
     cancelHandle = handle;
     void handle.promise.then(() => {
       if (genTick) { clearInterval(genTick); genTick = null; }
@@ -823,6 +1173,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   togglePlay: async () => {
     if (pcmChunks.length === 0) return;
     if (player.paused) {
+      await player.ensure(get().lastSampleRate);
       await player.resume();
       set({ paused: false, status: 'playing' });
       const paint = () => {
@@ -840,7 +1191,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   replay: () => {
     if (pcmChunks.length === 0) return;
-    void player.ensure(SAMPLE_RATE).then(() => {
+    void player.ensure(get().lastSampleRate).then(() => {
       player.clear();
       pcmChunks.forEach((c) => player.push(c));
       set({ status: 'playing', paused: false });
@@ -855,18 +1206,8 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   downloadWav: () => {
     if (pcmChunks.length === 0) return;
-    const total = pcmChunks.reduce((a, c) => a + c.length, 0);
-    const buf = new ArrayBuffer(44 + total * 2);
-    const view = new DataView(buf);
-    const w = (off: number, str: string) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
-    w(0, 'RIFF'); view.setUint32(4, 36 + total * 2, true); w(8, 'WAVE');
-    w(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-    view.setUint32(24, SAMPLE_RATE, true); view.setUint32(28, SAMPLE_RATE * 2, true);
-    view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-    w(36, 'data'); view.setUint32(40, total * 2, true);
-    let off = 44;
-    pcmChunks.forEach((c) => { for (let i = 0; i < c.length; i++) view.setInt16(off + i * 2, c[i], true); off += c.length * 2; });
-    const url = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+    const blob = buildWavBlob(pcmChunks, get().lastSampleRate);
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `cosyvoice_${Date.now()}.wav`;
@@ -879,6 +1220,9 @@ export const useStudio = create<StudioState>((set, get) => ({
     set({ theme });
   },
   bootstrap: async () => {
+    // cloud config is independent of the local backend, so fetch it even when
+    // the Python server is down (a cloud-only user still gets their keys)
+    void get().refreshCloud();
     try {
       await api.initBase();
       // install the persisted key BEFORE any fetch: with auth enabled the
@@ -921,7 +1265,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         devicePref: settings?.device ?? 'auto',
         activeDevice: settings?.active_device ?? 'cpu',
         devices: settings?.devices ?? [],
-        engine: settings?.engine ?? 'torch',
+        inferEngine: settings?.engine ?? 'torch',
         engines: settings?.engines ?? [],
         ovModelDir: settings?.ov_model_dir ?? '',
         torchFp16: settings?.torch_fp16 ?? false,
@@ -1006,13 +1350,13 @@ export const useStudio = create<StudioState>((set, get) => ({
     } catch { /* keep previous */ }
     finally { set({ deviceSaving: false }); }
   },
-  setEngine: async (id) => {
-    if (get().engineSaving || get().engine === id) return;
+  setInferEngine: async (id) => {
+    if (get().engineSaving || get().inferEngine === id) return;
     set({ engineSaving: true });
     try {
       const r = await api.postSettings({ engine: id });
       set({
-        engine: (r.engine ?? id) as EngineId,
+        inferEngine: (r.engine ?? id) as EngineId,
         activeDevice: r.active_device,
         resident: r.resident,
       });
@@ -1036,7 +1380,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       const s = await api.getSettings();
       set({
         resident: s.resident, keepMode: s.keep_mode, activeDevice: s.active_device,
-        devices: s.devices, engine: s.engine, engines: s.engines,
+        devices: s.devices, engines: s.engines, inferEngine: s.engine,
         ovModelDir: s.ov_model_dir, torchFp16: s.torch_fp16,
       });
     } catch { /* noop */ }
@@ -1046,7 +1390,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   selectVoice: (id) => set({ currentVoiceId: id }),
   setSearch: (search) => set({ search }),
-  setText: (text) => set({ text }),
+  setText: (text) => set({ text, polishUndo: null }),
   toggleChip: (label, group) => {
     const chips = [...get().chips];
     const idx = chips.indexOf(label);
@@ -1066,6 +1410,155 @@ export const useStudio = create<StudioState>((set, get) => ({
     set({ chips: label ? [...rest, label] : rest });
   },
   setCustomInstruct: (customInstruct) => set({ customInstruct }),
+  setPolishOpts: (patch) => {
+    const next = sanitizePolishOpts({ ...get().polishOpts, ...patch });
+    try { localStorage.setItem(POLISH_OPTS_KEY, JSON.stringify(next)); } catch { /* storage full */ }
+    set({ polishOpts: next });
+  },
+  openPolish: () => set({ polishOpen: true }),
+  runPolish: async () => {
+    const st = get();
+    const target = st.engine;
+    const source = st.text;
+    // freeze the two options the result's rendering depends on
+    const closedSet = target === 'volc' && st.volcParams.fidelityBoost === true;
+    const preserveWords = st.polishOpts.preserveWords;
+
+    if (!source.trim()) {
+      set({
+        polishOpen: true,
+        polish: {
+          status: 'error', reqId: '', target, source, result: null,
+          error: '先输入要润色的文字', startedAt: 0, closedSet, preserveWords,
+        },
+      });
+      return;
+    }
+
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) {
+      set({
+        polishOpen: true,
+        polish: {
+          status: 'error', reqId: '', target, source, result: null,
+          error: '需要在桌面版中使用', startedAt: 0, closedSet, preserveWords,
+        },
+      });
+      return;
+    }
+    if (source.length > POLISH_MAX_CHARS) {
+      set({
+        polishOpen: true,
+        polish: {
+          status: 'error', reqId: '', target, source, result: null,
+          error: `一次最多润色 ${POLISH_MAX_CHARS} 字，请分段处理`, startedAt: Date.now(),
+          closedSet, preserveWords,
+        },
+      });
+      return;
+    }
+
+    // 重新润色 may arrive while a run is still going; stop the old one first
+    if (st.polish.status === 'running' && st.polish.reqId) {
+      void bridge.cancelPolish(st.polish.reqId);
+    }
+    const reqId = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    set({
+      polishOpen: true,
+      polish: {
+        status: 'running', reqId, target, source, result: null, error: '',
+        startedAt: Date.now(), closedSet, preserveWords,
+      },
+    });
+
+    try {
+      const result = await bridge.polish(buildPolishRequest({
+        text: source,
+        engine: target,
+        volcParams: st.volcParams,
+        opts: st.polishOpts,
+      }, reqId));
+      // a cancel or a newer run wins over anything still in flight
+      if (get().polish.reqId !== reqId || get().polish.status !== 'running') return;
+      if (result.ok) {
+        set((s) => ({ polish: { ...s.polish, status: 'done', result } }));
+      } else {
+        set((s) => ({ polish: { ...s.polish, status: 'error', result: null, error: result.message } }));
+      }
+    } catch {
+      if (get().polish.reqId !== reqId || get().polish.status !== 'running') return;
+      set((s) => ({ polish: { ...s.polish, status: 'error', result: null, error: '润色失败，请稍后再试' } }));
+    }
+  },
+  cancelPolish: () => {
+    const { polish } = get();
+    if (polish.status !== 'running') {
+      set({ polishOpen: false });
+      return;
+    }
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (bridge && polish.reqId) void bridge.cancelPolish(polish.reqId);
+    set((s) => ({
+      polishOpen: false,
+      polish: { ...s.polish, status: 'idle', reqId: '', result: null, error: '' },
+    }));
+  },
+  acceptPolish: (applySuggestions) => {
+    const st = get();
+    const p = st.polish;
+    if (p.status !== 'done' || !p.result) return;
+
+    const patch = acceptPatch(
+      p.result,
+      {
+        text: st.text, source: p.source, engine: p.target,
+        currentEngine: st.engine, chips: st.chips,
+      },
+      applySuggestions,
+    );
+    if (!patch.ok) {
+      set((s) => ({ polish: { ...s.polish, status: 'error', result: null, error: patch.message } }));
+      return;
+    }
+
+    // snapshot everything 采用 is about to change, not just the text
+    const undo: PolishUndo = {
+      text: patch.undo,
+      chips: [...st.chips],
+      customInstruct: st.customInstruct,
+      volcInstructions: st.volcParams.instructions,
+      aliInstruction: st.aliParams.instruction,
+    };
+    const next: Partial<StudioState> = {
+      // `set`, not setText: setText clears polishUndo by design
+      text: patch.text,
+      polishUndo: undo,
+      polishOpen: false,
+      polish: { ...p, status: 'idle', reqId: '', result: null, error: '' },
+    };
+    if (patch.chips) next.chips = patch.chips;
+    if (patch.customInstruct !== undefined) next.customInstruct = patch.customInstruct;
+    set(next);
+
+    if (patch.volcInstructions !== undefined) get().setVolcParams({ instructions: patch.volcInstructions });
+    if (patch.aliInstruction !== undefined) get().setAliParams({ instruction: patch.aliInstruction });
+  },
+  discardPolish: () => set((s) => ({
+    polishOpen: false,
+    polish: { ...s.polish, status: 'idle', reqId: '', result: null, error: '' },
+  })),
+  undoPolish: () => {
+    const undo = get().polishUndo;
+    if (!undo) return;
+    set({
+      text: undo.text,
+      chips: [...undo.chips],
+      customInstruct: undo.customInstruct,
+      polishUndo: null,
+    });
+    get().setVolcParams({ instructions: undo.volcInstructions });
+    get().setAliParams({ instruction: undo.aliInstruction });
+  },
   setSynthParams: (patch) => {
     const next = { ...get().synthParams, ...patch };
     localStorage.setItem(SYNTH_KEY, JSON.stringify(next));

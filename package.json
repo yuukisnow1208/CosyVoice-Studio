@@ -1,6 +1,6 @@
 {
   "name": "cosyvoice-studio",
-  "version": "0.3.63",
+  "version": "0.4.0",
   "description": "CosyVoice3 Studio - a music-player style TTS workbench",
   "author": "Yuukisnow",
   "main": "dist-electron/main.js",
@@ -17,12 +17,14 @@
     "progress-smoke": "node scripts/progress-smoke.mjs",
     "about-smoke": "node scripts/about-smoke.mjs",
     "progress-live": "node scripts/progress-live-smoke.mjs",
-    "setup-smoke": "node scripts/setup-smoke.mjs"
+    "setup-smoke": "node scripts/setup-smoke.mjs",
+    "test:cloud": "node --test \"scripts/tests/*.test.mjs\""
   },
   "devDependencies": {
     "@material/material-color-utilities": "^0.4.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
     "cross-env": "^7.0.3",
@@ -36,6 +38,7 @@
     "lucide-react": "^1.61.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "ws": "^8.23.2",
     "zustand": "^5.0.2"
   }
 }

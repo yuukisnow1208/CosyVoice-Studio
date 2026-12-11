@@ -5,6 +5,7 @@ import {
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { CAT_LABELS } from '../types';
+import { canSynthesize, cloudVoiceName } from '../cloud/engines';
 
 const BARS = 48;
 
@@ -22,6 +23,7 @@ export function BottomBar() {
     setView,
     voices, currentVoiceId, selectVoice, text, setText, chips,
     status, genProgress, genTotal, setHistoryOpen, serverOnline,
+    engine, cloud, volcParams, aliParams,
     waveBars, liveBars, playedRatio, timeLabel, paused, hasAudio,
     generate, togglePlay, replay, downloadWav,
   } = useStudio();
@@ -55,11 +57,29 @@ export function BottomBar() {
     { id: 'emo', label: CAT_LABELS.emo, items: voices.filter((v) => v.cat === 'emo') },
   ].filter((s) => s.items.length > 0);
 
-  const canGenerate = serverOnline && (text.trim().length > 0 || generating);
+  const canGenerate = canSynthesize({ engine, serverOnline, cloud }) && (text.trim().length > 0 || generating);
+
+  // R7: the dock is the only place a cloud-only user can start a run, so its
+  // voice chip and hint have to describe the cloud engine, not the local pick.
+  const cloudEngine = engine === 'volc' || engine === 'ali' ? engine : null;
+  const cloudVoiceId = engine === 'volc' ? volcParams.voiceId : engine === 'ali' ? aliParams.voice : '';
+  const barName = cloudEngine ? cloudVoiceName(cloudEngine, cloudVoiceId) : voice?.name;
+  const barTags = cloudEngine
+    ? [engine === 'volc' ? '火山' : '百炼']
+    : voice?.tags ?? [];
+  const sendTitle = generating
+    ? '停止合成'
+    : engine === 'local'
+      ? (serverOnline ? '开始合成' : '后端未连接')
+      : cloud === null
+        ? '正在读取云端设置…'
+        : !cloud.secrets[engine]?.set
+          ? `还没有填写${engine === 'volc' ? '火山引擎' : '百炼'} API Key`
+          : '开始合成';
 
   return (
     <div className="cs-bar">
-      {voice && (
+      {(voice || cloudEngine) && (
         <div className="cs-cur-wrap" ref={voicePopRef}>
           <button
             className={`cs-cur ${voicePopOpen ? 'open' : ''}`}
@@ -68,12 +88,12 @@ export function BottomBar() {
             aria-expanded={voicePopOpen}
             onClick={() => setVoicePopOpen(!voicePopOpen)}
           >
-            <span className="cs-cover cs-cover-sm" style={coverTint(voice.hue)}>
-              <CoverArt name={voice.name} hue={voice.hue} kind={voice.art} />
+            <span className="cs-cover cs-cover-sm" style={coverTint(voice?.hue ?? 18)}>
+              <CoverArt name={barName ?? ''} hue={voice?.hue ?? 18} kind={voice?.art ?? 'rings'} />
             </span>
             <span className="cs-cur-meta">
-              <b>{voice.name}</b>
-              <span>{voice.tags.join(' · ')}</span>
+              <b>{barName}</b>
+              <span>{barTags.join(' · ')}</span>
             </span>
             <ChevronUp size={18} className="cs-cur-chevron" />
           </button>
@@ -148,7 +168,7 @@ export function BottomBar() {
             disabled={!canGenerate}
             onClick={() => void generate()}
             aria-label={generating ? '停止合成' : '开始合成'}
-            title={generating ? '停止合成' : serverOnline ? '开始合成' : '后端未连接'}
+            title={generating ? '停止合成' : sendTitle}
           >
             {generating ? <span className="sq" /> : <AudioWaveform size={20} />}
           </button>

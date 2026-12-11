@@ -1,0 +1,309 @@
+import { useEffect, useState } from 'react';
+import { Cloud, Loader2 } from 'lucide-react';
+import { useStudio } from '../store';
+import { Dropdown } from './Dropdown';
+import { HelpTip } from './HelpTip';
+import { CLOUD_PREFS_DEFAULT } from '../../electron/cloud/contract';
+import type {
+  AliRegion, CloudProvider, CloudTestRequest, DeepseekModel,
+} from '../types';
+
+interface TestState {
+  busy: boolean;
+  /** undefined = nothing shown yet; true/false colour the result line */
+  ok?: boolean;
+  message: string;
+  detail?: string;
+}
+
+const EMPTY_TEST: TestState = { busy: false, message: '' };
+
+const PROVIDERS: { id: CloudProvider; title: string; sub: string; url: string }[] = [
+  {
+    id: 'deepseek',
+    title: 'DeepSeek（AI 润色）',
+    sub: '用于 AI 润色：改写措辞并插入当前引擎能识别的语气标签。',
+    url: 'https://platform.deepseek.com/api_keys',
+  },
+  {
+    id: 'volc',
+    title: '火山引擎 豆包语音（Seed-TTS 3.0）',
+    sub: '在豆包语音控制台「API Key 管理」创建；Seed-TTS 3.0 只需要 API Key，不需要 App ID 或 Access Token',
+    url: 'https://console.volcengine.com/speech/new/setting/apikeys',
+  },
+  {
+    id: 'ali',
+    title: '阿里云百炼（Qwen-Audio-TTS）',
+    sub: '在所选地域的百炼控制台创建 API Key，复刻音色需要与模型匹配。',
+    url: 'https://bailian.console.aliyun.com/?tab=model#/api-key',
+  },
+];
+
+const DEEPSEEK_MODELS: { value: DeepseekModel; label: string }[] = [
+  { value: 'deepseek-flash', label: '快速（推荐）' },
+  { value: 'deepseek-v4-pro', label: '高质量' },
+];
+
+const ALI_REGIONS: { value: AliRegion; label: string }[] = [
+  { value: 'cn-beijing', label: '北京' },
+  { value: 'ap-southeast-1', label: '新加坡' },
+  { value: 'eu-central-1', label: '法兰克福' },
+];
+
+/** Same rule as electron/cloud/secrets.ts; empty means the default space. */
+const WORKSPACE_RE = /^[A-Za-z0-9-]{1,64}$/;
+const WORKSPACE_BAD = '业务空间 ID 只能包含字母、数字和连字符';
+
+function workspaceProblem(value: string): string {
+  const v = value.trim();
+  return v === '' || WORKSPACE_RE.test(v) ? '' : WORKSPACE_BAD;
+}
+
+/**
+ * 设置 · 云端服务 — the key store, endpoint preferences and connection test
+ * for the three cloud providers. Keys only ever travel into the main process
+ * through setCloudSecret; this page never reads or renders the value back.
+ */
+export function CloudSettings() {
+  const {
+    cloud, refreshCloud, setCloudSecret, setCloudPrefs, testCloud,
+    volcParams, aliParams,
+  } = useStudio();
+  const [drafts, setDrafts] = useState<Record<CloudProvider, string>>({
+    deepseek: '', volc: '', ali: '',
+  });
+  const [tests, setTests] = useState<Record<CloudProvider, TestState>>({
+    deepseek: { ...EMPTY_TEST }, volc: { ...EMPTY_TEST }, ali: { ...EMPTY_TEST },
+  });
+  const prefs = cloud?.prefs ?? CLOUD_PREFS_DEFAULT;
+  const [workspace, setWorkspace] = useState(prefs.aliWorkspace);
+  const [wsError, setWsError] = useState('');
+
+  // the first visit may land before bootstrap finished its cloud:config call
+  useEffect(() => {
+    if (!cloud) void refreshCloud();
+  }, [cloud, refreshCloud]);
+
+  // a config refresh (save / clear) is authoritative for the business space
+  useEffect(() => { setWorkspace(prefs.aliWorkspace); }, [prefs.aliWorkspace]);
+
+  // typing pauses also persist: a user may never blur the field before closing
+  // the window, and the workspace id is part of the endpoint resolution.
+  // Invalid ids are not sent at all — the inline error already explains why.
+  useEffect(() => {
+    const value = workspace.trim();
+    if (workspaceProblem(value) || value === prefs.aliWorkspace) return;
+    const t = setTimeout(() => {
+      void setCloudPrefs({ aliWorkspace: value }).then((r) => {
+        if (!r.ok) setWsError(r.message || '业务空间 ID 保存失败');
+        else setWsError('');
+      });
+    }, 500);
+    return () => clearTimeout(t);
+  }, [workspace, prefs.aliWorkspace, setCloudPrefs]);
+
+  const patchTest = (id: CloudProvider, patch: Partial<TestState>) => {
+    setTests((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  };
+
+  const save = async (id: CloudProvider) => {
+    const value = drafts[id].trim();
+    if (!value) return;
+    patchTest(id, { busy: true, message: '', ok: undefined, detail: undefined });
+    const r = await setCloudSecret(id, value);
+    if (!r.ok) {
+      // keep the draft: the key was not stored, so re-typing it would be lost
+      patchTest(id, { busy: false, ok: false, message: r.message });
+      return;
+    }
+    setDrafts((prev) => ({ ...prev, [id]: '' }));
+    const encryption = useStudio.getState().cloud?.encryption;
+    patchTest(id, {
+      busy: false,
+      ok: true,
+      message: encryption ? '已保存，已加密存放在本机' : '已保存，仅本次运行有效',
+    });
+  };
+
+  const clear = async (id: CloudProvider) => {
+    patchTest(id, { busy: true, message: '', ok: undefined, detail: undefined });
+    const r = await setCloudSecret(id, null);
+    if (!r.ok) {
+      patchTest(id, { busy: false, ok: false, message: r.message });
+      return;
+    }
+    setDrafts((prev) => ({ ...prev, [id]: '' }));
+    patchTest(id, { busy: false, ok: true, message: '已清除本机保存的 Key' });
+  };
+
+  const testReq = (id: CloudProvider): CloudTestRequest => {
+    if (id === 'deepseek') return { provider: 'deepseek' };
+    if (id === 'volc') return { provider: 'volc', voiceId: volcParams.voiceId };
+    return { provider: 'ali', model: aliParams.model, voice: aliParams.voice };
+  };
+
+  const test = async (id: CloudProvider) => {
+    patchTest(id, { busy: true, message: '', ok: undefined, detail: undefined });
+    const r = await testCloud(testReq(id));
+    patchTest(id, { busy: false, ok: r.ok, message: r.message, detail: r.detail });
+  };
+
+  const commitWorkspace = async () => {
+    const value = workspace.trim();
+    const problem = workspaceProblem(value);
+    if (problem) {
+      setWsError(problem);
+      return;
+    }
+    setWsError('');
+    if (value === prefs.aliWorkspace) return;
+    const r = await setCloudPrefs({ aliWorkspace: value });
+    if (!r.ok) setWsError(r.message || '业务空间 ID 保存失败');
+  };
+
+  return (
+    <div className="set-block">
+      <div className="set-block-head">
+        <span className="set-block-icon"><Cloud size={20} /></span>
+        <div>
+          <div className="set-block-title">
+            <b>云端服务</b>
+            <HelpTip
+              label="云端服务：查看说明"
+              text="填写 Key 后可在合成页把引擎切换到火山或百炼。Key 只保存在本机，不会随音频或历史记录上传；费用由对应的云账号按量结算。"
+            />
+          </div>
+          <span>可选 · 配置后可在合成页使用云端引擎与 AI 润色</span>
+        </div>
+      </div>
+
+      <div className="cloud-cards">
+        {PROVIDERS.map((p) => {
+          const secret = cloud?.secrets[p.id];
+          const st = tests[p.id];
+          return (
+            <div className="set-card cloud-card" key={p.id}>
+              <div className="set-row">
+                <div className="set-row-txt">
+                  <b>{p.title}</b>
+                  <span>{p.sub}</span>
+                </div>
+                <div className="set-row-ctl">
+                  <button
+                    className="cs-text sm cloud-link"
+                    onClick={() => { void window.studio?.app.openExternal(p.url); }}
+                  >
+                    获取 API Key
+                  </button>
+                </div>
+              </div>
+
+              <div className="set-row cloud-key-row">
+                <input
+                  className="synth-input cloud-key-input"
+                  type="password"
+                  value={drafts[p.id]}
+                  placeholder={secret?.set ? `已保存 ${secret.hint}` : '粘贴 API Key'}
+                  aria-label={`${p.title} API Key`}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => setDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void save(p.id); }}
+                />
+                <div className="set-row-ctl">
+                  <button
+                    className="cs-tonal sm"
+                    disabled={st.busy || !drafts[p.id].trim()}
+                    onClick={() => void save(p.id)}
+                  >
+                    保存
+                  </button>
+                  {secret?.set && (
+                    <button className="cs-text sm" disabled={st.busy} onClick={() => void clear(p.id)}>
+                      清除
+                    </button>
+                  )}
+                  <button className="cs-ghost sm" disabled={st.busy} onClick={() => void test(p.id)}>
+                    {st.busy ? <><Loader2 size={16} className="spin" />测试中…</> : '测试连接'}
+                  </button>
+                </div>
+              </div>
+
+              {st.message && (
+                <div className={`cloud-test ${st.ok === true ? 'ok' : st.ok === false ? 'bad' : ''}`}>
+                  <span>{st.message}</span>
+                  {st.detail && <em>{st.detail}</em>}
+                </div>
+              )}
+
+              {p.id === 'deepseek' && (
+                <div className="set-row">
+                  <div className="set-row-txt">
+                    <b>润色模型</b>
+                    <span>快速模型响应更快，高质量模型改写更自然</span>
+                  </div>
+                  <div className="set-row-ctl">
+                    <Dropdown
+                      value={prefs.deepseekModel}
+                      ariaLabel="DeepSeek 润色模型"
+                      options={DEEPSEEK_MODELS}
+                      onChange={(v) => void setCloudPrefs({ deepseekModel: v as DeepseekModel })}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {p.id === 'ali' && (
+                <>
+                  <div className="set-row">
+                    <div className="set-row-txt">
+                      <b>地域</b>
+                      <span>北京与新加坡的 Key 不通用；法兰克福需要填写业务空间 ID</span>
+                    </div>
+                    <div className="set-row-ctl">
+                      <Dropdown
+                        value={prefs.aliRegion}
+                        ariaLabel="百炼地域"
+                        options={ALI_REGIONS}
+                        onChange={(v) => void setCloudPrefs({ aliRegion: v as AliRegion })}
+                      />
+                    </div>
+                  </div>
+                  <div className="set-row">
+                    <div className="set-row-txt">
+                      <b>业务空间 ID</b>
+                      <span>可选；法兰克福必填。北京与新加坡的 Key 不通用</span>
+                    </div>
+                    <div className="set-row-ctl">
+                      <input
+                        className="synth-input cloud-ws-input"
+                        value={workspace}
+                        placeholder="留空则使用默认空间"
+                        aria-label="业务空间 ID"
+                        spellCheck={false}
+                        onChange={(e) => {
+                          setWorkspace(e.target.value);
+                          setWsError(workspaceProblem(e.target.value));
+                        }}
+                        onBlur={() => void commitWorkspace()}
+                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                      />
+                    </div>
+                  </div>
+                  {wsError && <p className="cloud-hint bad cloud-ws-error">{wsError}</p>}
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="cloud-foot">
+        <p>费用由你的云账号按量计费。Key 用 Windows 加密保存在本机，只在调用对应服务时发送。</p>
+        {cloud && !cloud.encryption && (
+          <p className="cloud-warn">本机不支持加密存储，Key 只在本次运行有效</p>
+        )}
+      </div>
+    </div>
+  );
+}
