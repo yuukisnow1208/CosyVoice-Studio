@@ -2041,3 +2041,316 @@
 @media (max-width: 760px) {
   .polish-extra, .polish-key { flex-basis: 100%; }
 }
+
+/* ======================= fit-to-window pages =======================
+   Only 声音广场 / 合成历史 / 详情 / 设置 keep a page scrollbar at 1280×800.
+   The other four pages size themselves to the content box; anything that
+   does not fit lives in a popover, a dialog or its own small window. */
+.cs-main.no-scroll { overflow: hidden; }
+.cs-main.no-scroll .cs-page-anim { height: 100%; min-height: 0; }
+
+/* ---------- 合成：composer fills the page ---------- */
+.synth-wrap { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.synth-head { position: static; margin: 0; flex: none; padding: 20px 0 12px; }
+.synth-grid { flex: 1; min-height: 0; align-items: stretch; }
+.synth-main, .synth-aside { min-height: 0; }
+.synth-composer { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.synth-composer .synth-textarea { flex: 1; min-height: 150px; resize: none; }
+
+.synth-tone {
+  margin-top: 14px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 8px;
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+}
+.synth-tone-top { display: flex; align-items: center; gap: 8px; }
+.synth-tone-top .synth-card-icon { width: 28px; height: 28px; }
+.synth-tone-top b { font-size: 14px; line-height: 20px; font-weight: 600; }
+.synth-tone-spacer { flex: 1; }
+.synth-tone-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 26px; }
+.synth-tone-empty { font-size: 12px; line-height: 18px; color: var(--md-on-surface-variant); }
+.chip.synth-chip-static { height: 26px; padding: 0 10px; font-size: 12px; pointer-events: none; }
+.synth-tone-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.synth-tone-link {
+  height: 26px; padding: 0 6px; border-radius: var(--shape-r); background: none;
+  font-size: 12px; line-height: 18px; font-weight: 600; color: var(--md-on-surface-variant);
+  transition: background var(--dur-short) var(--ease-standard), color var(--dur-short) var(--ease-standard);
+}
+.synth-tone-link:hover { background: var(--state-hover); color: var(--md-primary); }
+.synth-inserts { margin-top: 12px; }
+.synth-inserts .synth-block-head { margin-bottom: 8px; }
+
+/* current-voice card: one row, opens the full picker */
+.synth-current {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 10px; text-align: left;
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  transition: background var(--dur-short) var(--ease-standard), border-color var(--dur-short) var(--ease-standard);
+}
+.synth-current:hover { background: var(--md-surface-container-high); border-color: var(--md-outline); }
+.synth-current-cover { width: 48px; height: 48px; border-radius: var(--shape-r); flex: none; position: relative; overflow: hidden; }
+.synth-current-cover svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.synth-current-meta { flex: 1; min-width: 0; }
+.synth-current-meta b {
+  display: block; font-size: 15px; line-height: 22px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.synth-current-meta span {
+  display: block; font-size: 12px; line-height: 16px; color: var(--md-on-surface-variant);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.synth-current-change {
+  display: inline-flex; align-items: center; gap: 2px; flex: none;
+  font-size: 12px; line-height: 16px; font-weight: 600; color: var(--md-primary);
+}
+
+/* right-rail utilities: params entry, stream toggle and the service link share
+   one compact card so the aside still fits 1280×800 next to the composer */
+.synth-quick {
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  overflow: hidden;
+}
+.synth-quick-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 8px 14px; text-align: left; background: none;
+  transition: background var(--dur-short) var(--ease-standard);
+}
+.synth-quick-row + .synth-quick-row { border-top: 1px solid var(--md-outline-variant); }
+button.synth-quick-row:hover { background: var(--md-surface-container-low); }
+.synth-quick-row .synth-card-icon { width: 30px; height: 30px; }
+.synth-quick-txt { flex: 1; min-width: 0; }
+.synth-quick-txt b { display: block; font-size: 13px; line-height: 18px; font-weight: 600; }
+.synth-quick-txt span {
+  display: block; font-size: 11px; line-height: 15px;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------- voice picker overlay ---------- */
+.voice-picker {
+  width: min(960px, calc(100vw - 96px));
+  height: min(640px, calc(100vh - 120px));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--md-surface-container-lowest);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  box-shadow: var(--elev-4);
+}
+.voice-pick-head {
+  flex: none; display: flex; align-items: center; gap: 12px;
+  padding: 16px 20px; border-bottom: 1px solid var(--md-outline-variant);
+}
+.voice-pick-head > b { font-size: 18px; line-height: 26px; font-weight: 600; }
+.voice-pick-search {
+  margin-left: auto; display: flex; align-items: center; gap: 8px;
+  height: 40px; min-width: 240px; padding: 0 10px;
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+}
+.voice-pick-search svg { flex: none; color: var(--md-on-surface-variant); }
+.voice-pick-search input {
+  flex: 1; min-width: 0; height: 100%; border: none; outline: none; background: none;
+  color: var(--md-on-surface); font-size: 13px;
+}
+.voice-pick-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px 24px; }
+.voice-pick-group + .voice-pick-group { margin-top: 18px; }
+.voice-pick-group h3 {
+  margin: 0 0 10px; font-size: 12px; line-height: 16px; font-weight: 600;
+  letter-spacing: 0.5px; color: var(--md-on-surface-variant);
+}
+.voice-pick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.voice-pick-tile {
+  position: relative; display: flex; align-items: center; gap: 10px; min-width: 0;
+  padding: 10px; text-align: left;
+  background: var(--md-surface-container-lowest);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  transition: background var(--dur-short) var(--ease-standard), border-color var(--dur-short) var(--ease-standard), color var(--dur-short) var(--ease-standard);
+}
+.voice-pick-tile:hover { background: var(--md-surface-container-low); }
+/* selected = inverted colours, the loudest signal a row can give */
+.voice-pick-tile.on { background: var(--md-on-surface); border-color: var(--md-on-surface); color: var(--md-surface); }
+.voice-pick-art { width: 44px; height: 44px; flex: none; position: relative; overflow: hidden; border-radius: var(--shape-r); }
+.voice-pick-art svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.voice-pick-meta { flex: 1; min-width: 0; }
+.voice-pick-meta b {
+  display: block; font-size: 14px; line-height: 20px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.voice-pick-meta span {
+  display: block; font-size: 12px; line-height: 16px; color: var(--md-on-surface-variant);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.voice-pick-tile.on .voice-pick-meta span { color: color-mix(in srgb, var(--md-surface) 70%, transparent); }
+.voice-pick-check {
+  position: absolute; right: 8px; bottom: 8px;
+  width: 22px; height: 22px; display: grid; place-items: center;
+  border-radius: var(--shape-r);
+  background: var(--md-primary); color: var(--md-on-primary);
+}
+
+/* ---------- tone / parameters dialogs ---------- */
+.tone-modal, .params-modal {
+  width: min(560px, calc(100vw - 80px));
+  max-height: min(720px, calc(100vh - 96px));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--md-surface-container-lowest);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  box-shadow: var(--elev-4);
+}
+.tone-modal > .synth-card-head, .params-modal > .synth-card-head {
+  flex: none; margin: 0; padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+.tone-modal > .synth-card-head .cs-iconbtn,
+.params-modal > .synth-card-head .cs-iconbtn { margin-left: auto; }
+.tone-modal-body, .params-modal-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px 20px; }
+.tone-modal .synth-block:first-child { margin-top: 0; }
+.params-modal-body .synth-param-foot { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--md-outline-variant); }
+
+/* ---------- 对外服务：tiles + panel windows ---------- */
+.st-wrap.st-console { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.st-console > .cs-h1 { flex: none; margin: 20px 0 16px; }
+.st-console .st-master { flex: none; margin-bottom: 16px; }
+.st-tiles {
+  flex: 1; min-height: 0;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(120px, 160px); gap: 12px;
+  align-content: start;
+}
+.st-tile {
+  display: flex; align-items: center; gap: 14px; min-width: 0; text-align: left;
+  padding: 18px 20px;
+  background: var(--md-surface-container-lowest);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  transition: background var(--dur-short) var(--ease-standard), border-color var(--dur-short) var(--ease-standard), box-shadow var(--dur-short) var(--ease-standard);
+}
+.st-tile:hover {
+  background: var(--md-surface-container-low);
+  border-color: color-mix(in srgb, var(--md-primary) 40%, var(--md-outline-variant));
+  box-shadow: var(--elev-1);
+}
+.st-tile-icon {
+  width: 44px; height: 44px; flex: none; display: grid; place-items: center;
+  border-radius: var(--shape-squircle);
+  background: var(--md-surface-container-high); color: var(--md-primary);
+}
+.st-tile-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.st-tile-txt b { font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: 0.15px; }
+.st-tile-txt span {
+  font-size: 12px; line-height: 16px; color: var(--md-on-surface-variant);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.st-tile-open { flex: none; color: var(--md-outline); }
+.st-tile:hover .st-tile-open { color: var(--md-primary); }
+.st-console-note { flex: none; margin: 12px 0 0; font-size: 12px; line-height: 16px; color: var(--md-on-surface-variant); }
+
+/* an expanded section that fits the window: shown in-page instead of a window */
+.st-inline {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--md-surface-container-lowest);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+}
+.st-inline-head {
+  flex: none; display: flex; align-items: center; gap: 12px;
+  padding: 12px 16px; border-bottom: 1px solid var(--md-outline-variant);
+}
+.st-inline-head .st-tile-icon { width: 36px; height: 36px; }
+.st-inline-head > b { font-size: 16px; line-height: 24px; font-weight: 600; }
+.st-inline-head .cs-iconbtn { margin-left: auto; }
+.st-inline-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px 18px; }
+
+/* off-screen probe: the form is measured at the inline width before deciding */
+.st-measure {
+  position: fixed; left: -10000px; top: 0;
+  visibility: hidden; pointer-events: none;
+}
+
+.st-panel-card {
+  width: min(640px, calc(100vw - 80px)); max-height: calc(100vh - 120px);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--md-surface-container-lowest);
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  box-shadow: var(--elev-4);
+  animation: ovl-pop var(--dur-long) var(--ease-spring);
+}
+.st-panel-head {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 16px 20px; border-bottom: 1px solid var(--md-outline-variant);
+}
+.st-panel-head b { font-size: 16px; line-height: 24px; font-weight: 600; }
+.st-panel-head .cs-iconbtn { margin-left: auto; }
+.st-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px 20px; }
+
+/* secondary windows (tone editor / service cards) */
+.panel-app { background: var(--md-surface); }
+.panel-frame { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--md-surface); }
+.panel-bar {
+  -webkit-app-region: drag;
+  flex: none; display: flex; align-items: center; gap: 8px;
+  height: 52px; padding: 0 12px 0 16px;
+  background: var(--md-surface-container-low);
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+.panel-ico {
+  width: 28px; height: 28px; flex: none; display: grid; place-items: center;
+  border-radius: var(--shape-squircle);
+  background: var(--md-surface-container-high); color: var(--md-primary);
+}
+.panel-bar b { flex: none; font-size: 14px; line-height: 20px; font-weight: 600; }
+.panel-drag { flex: 1; align-self: stretch; }
+.panel-bar .cs-iconbtn { -webkit-app-region: no-drag; }
+.panel-pin.on { color: var(--md-primary); background: var(--md-secondary-container); }
+.panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px 24px; }
+.panel-tone .panel-body { padding: 0; }
+.panel-tone .tone-editor { padding: 18px 20px 24px; }
+.panel-tone .tone-editor-head { margin-top: 0; }
+
+/* ---------- 下载管理: two columns ---------- */
+.settings-wrap.dl-page { max-width: 1240px; }
+.dl-page .cs-page-head { padding-bottom: 26px; }
+/* 推理环境 spans both left rows and stretches to their combined height, so the
+   two columns end on the same line instead of the right card floating short. */
+.dl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; align-items: stretch; }
+.dl-col { display: contents; }
+.dl-update { grid-column: 1; grid-row: 1; }
+.dl-models { grid-column: 1; grid-row: 2; }
+.dl-env { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; }
+.dl-env > .set-card { flex: 1; display: flex; }
+.dl-env .st-env-grid { flex: 1; }
+.dl-page .set-block { margin-bottom: 20px; }
+
+/* ---------- 详情: two independent columns, no row-alignment gap ---------- */
+.about-grid { display: flex; gap: 16px; align-items: flex-start; }
+.about-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+@media (max-width: 940px) {
+  .about-grid { flex-direction: column; }
+  .about-col { width: 100%; }
+}
+
+/* selected rows invert instead of only tinting: dark theme needs the contrast */
+.cs-vitem.active { background: var(--md-on-surface); color: var(--md-surface); }
+.cs-vitem.active .cs-vitem-meta b { color: var(--md-surface); }
+.cs-vitem.active .cs-vitem-meta span { color: color-mix(in srgb, var(--md-surface) 70%, transparent); }
+.cs-vitem.active .cs-vitem-check { color: var(--md-on-primary); }
+
+/* dark theme: a tinted chip is nearly invisible on a dark surface, so the
+   selected chip flips to a light pill with dark text like the voice rows */
+#app[data-theme='dark'] .chip.on {
+  background: var(--md-on-surface);
+  color: var(--md-surface);
+}
+
+/* Narrow or short windows fall back to normal scrolling: the fit layouts are
+   tuned for 1280×800, not for every size a user can drag the window to. */
+@media (max-width: 1180px), (max-height: 720px) {
+  .cs-main.no-scroll { overflow-y: auto; }
+  .cs-main.no-scroll .cs-page-anim { height: auto; }
+  .synth-wrap, .st-wrap.st-console { height: auto; }
+  .synth-grid { flex: none; }
+  .synth-composer { flex: none; }
+  .synth-composer .synth-textarea { flex: none; min-height: 220px; resize: vertical; }
+  .st-tiles { flex: none; grid-auto-rows: minmax(96px, auto); }
+  .dl-grid { grid-template-columns: 1fr; }
+  .dl-update, .dl-models, .dl-env { grid-column: 1; grid-row: auto; }
+}

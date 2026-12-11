@@ -230,21 +230,17 @@ const composer = await evaluate(`(() => {
     found: true,
     view: window.__cosy.getState().view,
     value: ta.value,
-    chips: document.querySelectorAll('.synth-chips .chip').length,
     tags: document.querySelectorAll('.synth-tag').length,
-    voices: document.querySelectorAll('.synth-voice').length,
-    firstVoice: document.querySelector('.synth-voice b')?.textContent?.trim() || '',
-    presetRow: !!document.querySelector('.synth-preset-row'),
-    ddBtn: !!document.querySelector('.synth-chip-row .cs-dd-btn'),
-    custom: !!document.querySelector('.synth-input[aria-label="自定义指令"]'),
+    oldList: !!document.querySelector('.synth-voices'),
+    current: document.querySelector('.synth-current-meta b')?.textContent?.trim() || '',
+    toneStrip: !!document.querySelector('.synth-tone'),
     params: !!document.querySelector('.synth-disclose'),
     streamSwGone: !document.querySelector('.synth-stream-head'),
-    seed: !!document.querySelector('.synth-input[aria-label="随机种子"]'),
-    flag: document.querySelector('.synth-flag')?.textContent || '',
     railActive: document.querySelector('.cs-nav-item.active')?.textContent.trim() || '',
     headPos: document.querySelector('.synth-head') ? getComputedStyle(document.querySelector('.synth-head')).position : '',
     btnTop: btn ? Math.round(btn.getBoundingClientRect().top) : -1,
     taTop: Math.round(ta.getBoundingClientRect().top),
+    noScroll: document.querySelector('.cs-main')?.classList.contains('no-scroll') || false,
     tailAction: !!document.querySelector('.synth-actions'),
     fab: !!document.querySelector('.cs-gen'),
   };
@@ -253,23 +249,46 @@ if (!composer.found) problems.push('composer page did not open from the docked b
 else {
   if (composer.view !== 'synth') problems.push('docked bar did not navigate to the composer page: ' + composer.view);
   if (composer.value !== '') problems.push('composer still ships prefilled text: ' + JSON.stringify(composer.value));
-  if (composer.chips < 18) problems.push('tone chips are too thin — the reference webui exposes many more: ' + composer.chips);
-  if (!composer.custom) problems.push('free-form instruct field missing');
-  if (!composer.params) problems.push('per-synthesis parameter panel missing');
-  if (!composer.streamSwGone) problems.push('streaming switch still lives on the composer (it belongs to the service page)');
-  if (!composer.seed) problems.push('seed control missing');
-  if (composer.flag !== '跟随服务默认') problems.push('parameter panel does not show its default state: ' + composer.flag);
   if (composer.tags < 5) problems.push('insert tags missing on the composer page: ' + composer.tags);
-  if (composer.voices < 5) problems.push('voice list missing on the composer page: ' + composer.voices);
-  // own clones are the most expensive to find again, so they pin to the top
-  if (composer.firstVoice !== '我的主播腔') problems.push('user voice is not first in the composer list: ' + composer.firstVoice);
-  if (!composer.presetRow) problems.push('语气 preset row missing');
-  if (!composer.ddBtn) problems.push('dialect dropdown button missing on the composer');
+  if (composer.oldList) problems.push('old voice list is still on the composer page');
+  if (composer.current !== '温柔女声') problems.push('current voice card does not show the selected voice: ' + composer.current);
+  if (!composer.toneStrip) problems.push('tone summary strip missing on the composer');
+  if (!composer.streamSwGone) problems.push('streaming switch still lives on the composer (it belongs to the service page)');
   if (composer.railActive !== '合成') problems.push('rail does not mark the composer as active: ' + composer.railActive);
   if (composer.fab) problems.push('docked FAB duplicates the composer primary action on its own page');
-  if (composer.headPos !== 'sticky') problems.push('composer primary action is not pinned: ' + composer.headPos);
+  if (composer.headPos !== 'static') problems.push('composer page should not pin its head inside a short window: ' + composer.headPos);
   if (composer.btnTop < 0 || composer.btnTop > composer.taTop) problems.push('composer primary action is not above the text box: ' + composer.btnTop + ' vs ' + composer.taTop);
   if (composer.tailAction) problems.push('composer still needs a scroll to reach its primary action');
+  if (!composer.noScroll) problems.push('composer page should fit without a page scrollbar at this size');
+}
+
+// 语气调音: in the browser preview it opens as a modal with the full editor
+await evaluate(`(() => { document.querySelector('.synth-tone .cs-tonal')?.click(); return true; })()`, true);
+await sleep(450);
+const toneModal = await evaluate(`(() => {
+  const m = document.querySelector('.tone-modal');
+  if (!m) return { found: false };
+  return {
+    found: true,
+    chips: m.querySelectorAll('.synth-chips .chip').length,
+    presetRow: !!m.querySelector('.synth-preset-row'),
+    ddBtn: !!m.querySelector('.synth-chip-row .cs-dd-btn'),
+    custom: !!m.querySelector('.synth-input[aria-label="自定义指令"]'),
+    radius: getComputedStyle(m).borderRadius,
+    blurred: (() => {
+      const mask = m.closest('.ovl-mask');
+      return mask ? getComputedStyle(mask).backdropFilter : '';
+    })(),
+  };
+})()`);
+if (!toneModal.found) problems.push('tone editor modal did not open from the composer');
+else {
+  if (toneModal.chips < 18) problems.push('tone chips are too thin — the reference webui exposes many more: ' + toneModal.chips);
+  if (!toneModal.presetRow) problems.push('语气 preset row missing');
+  if (!toneModal.ddBtn) problems.push('dialect dropdown button missing on the tone editor');
+  if (!toneModal.custom) problems.push('free-form instruct field missing');
+  if (toneModal.radius !== '28px') problems.push('tone modal is off the one radius: ' + toneModal.radius);
+  if (!/blur/.test(toneModal.blurred)) problems.push('tone modal backdrop is not blurred: ' + toneModal.blurred);
 }
 
 // the dialect picker is a Dropdown now: open it and count real options
@@ -382,6 +401,12 @@ const presetD = await evaluate(`(() => ({
 if (presetD.count !== 0 || presetD.stored !== 0) problems.push('deleting a tone preset left it behind: ' + JSON.stringify(presetD));
 if (presetD.delBtn) problems.push('delete button stays visible with no preset applied');
 
+// close the tone modal before touching the composer behind it
+await evaluate(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`, true);
+await sleep(300);
+const toneClosed = await evaluate(`!document.querySelector('.tone-modal')`);
+if (!toneClosed) problems.push('Escape did not close the tone modal');
+
 
 // insert tags must honour the caret. Clicking used to pull focus out of the
 // text area, so every tag landed at the end of the text. Real mouse events
@@ -468,8 +493,9 @@ const shapes = await evaluate(`(() => {
     bad: bad.slice(0, 6),
     textarea: r('.synth-textarea'),
     card: r('.synth-card'),
-    field: r('.synth-chip-row .cs-dd-btn'),
-    chip: r('.synth-chips .chip'),
+    field: r('.synth-tone .cs-tonal'),
+    chip: r('.synth-tone .chip'),
+    voice: r('.synth-current'),
     action: r('.synth-head .cs-primary'),
   };
 })()`);
@@ -478,16 +504,38 @@ if (shapes.textarea !== '28px') problems.push('composer text area is off the one
 if (shapes.field !== '28px') problems.push('composer select is off the one radius: ' + shapes.field);
 if (shapes.card !== '28px') problems.push('composer card is off the one radius: ' + shapes.card);
 if (shapes.chip !== '28px') problems.push('composer chip is off the one radius: ' + shapes.chip);
+if (shapes.voice !== '28px') problems.push('current-voice card is off the one radius: ' + shapes.voice);
 if (shapes.action !== '28px') problems.push('composer primary action is off the one radius: ' + shapes.action);
 
 // every knob the reference webui had must be reachable here (speed, seed,
-// top_k, flow steps, length ratios, chunking, frontend)
-await evaluate(`(() => { document.querySelector('.synth-disclose').click(); return true; })()`, true);
+// top_k, flow steps, length ratios, chunking, frontend) — now in the params dialog
+await evaluate(`(() => {
+  [...document.querySelectorAll('.synth-quick-row')].find((b) => b.textContent.includes('合成参数'))?.click();
+  return true;
+})()`, true);
+await sleep(450);
+const paramsOpen = await evaluate(`(() => {
+  const m = document.querySelector('.params-modal');
+  return { found: !!m, flag: m?.querySelector('.synth-flag')?.textContent || '', radius: m ? getComputedStyle(m).borderRadius : '' };
+})()`);
+if (!paramsOpen.found) problems.push('synthesis parameters dialog did not open');
+else if (paramsOpen.radius !== '28px') problems.push('params dialog is off the one radius: ' + paramsOpen.radius);
+if (paramsOpen.found) {
+  const before = await evaluate(`(() => ({
+    seed: !!document.querySelector('.params-modal .synth-input[aria-label="随机种子"]'),
+    disclose: document.querySelector('.params-modal .synth-disclose')?.getAttribute('aria-expanded') || '',
+    flag: document.querySelector('.params-modal .synth-flag')?.textContent || '',
+  }))()`);
+  if (!before.seed) problems.push('seed control missing from the params dialog');
+  if (before.disclose !== 'false') problems.push('advanced params should start folded');
+  if (before.flag !== '跟随服务默认') problems.push('params dialog does not show its default state: ' + before.flag);
+}
+await evaluate(`(() => { document.querySelector('.params-modal .synth-disclose')?.click(); return true; })()`, true);
 await sleep(450);
 const tparams = await evaluate(`(() => ({
-  sliders: [...document.querySelectorAll('.synth-wrap input[type=range]')].map((s) => s.getAttribute('aria-label')),
-  switchLabel: document.querySelector('.synth-adv-switch b')?.textContent || '',
-  disclose: document.querySelector('.synth-disclose')?.getAttribute('aria-expanded') || '',
+  sliders: [...document.querySelectorAll('.params-modal input[type=range]')].map((s) => s.getAttribute('aria-label')),
+  switchLabel: document.querySelector('.params-modal .synth-adv-switch b')?.textContent || '',
+  disclose: document.querySelector('.params-modal .synth-disclose')?.getAttribute('aria-expanded') || '',
 }))()`);
 if (tparams.disclose !== 'true') problems.push('advanced parameter disclosure did not expand');
 for (const want of ['语速', '推理步数', '采样 Top-K', '长度上限', '长度下限', '切分长度']) {
@@ -497,11 +545,11 @@ if (tparams.switchLabel !== '文本正则化') problems.push('text frontend swit
 shots.push(await shot('31b-m3-composer-params.png'));
 
 // moving a knob flips the panel from "mirrors the server" to "overridden"
-await evaluate(`(() => { document.querySelector('.synth-step[aria-label="语速调快"]').click(); return true; })()`, true);
+await evaluate(`(() => { document.querySelector('.params-modal .synth-step[aria-label="语速调快"]')?.click(); return true; })()`, true);
 await sleep(300);
 const dirty = await evaluate(`(() => ({
-  flag: document.querySelector('.synth-flag')?.textContent || '',
-  on: document.querySelector('.synth-flag')?.classList.contains('on') || false,
+  flag: document.querySelector('.params-modal .synth-flag')?.textContent || '',
+  on: document.querySelector('.params-modal .synth-flag')?.classList.contains('on') || false,
   speed: window.__cosy.getState().synthParams.speed,
   stored: !!localStorage.getItem('cosy-synth-params'),
 }))()`);
@@ -509,11 +557,13 @@ if (!dirty.on || dirty.flag !== '已调整') problems.push('parameter panel did 
 if (dirty.speed <= 1) problems.push('speed stepper did not change the value: ' + dirty.speed);
 if (!dirty.stored) problems.push('parameter overrides are not persisted');
 await evaluate(`(() => {
-  document.querySelector('.synth-flag') && null;
   window.__cosy.getState().resetSynthParams();
   return true;
 })()`, true);
 await sleep(200);
+await evaluate(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`, true);
+await sleep(300);
+if (await evaluate(`!!document.querySelector('.params-modal')`)) problems.push('Escape did not close the params dialog');
 
 await evaluate(`(() => { window.__cosy.getState().setView('square'); return true; })()`, true);
 await sleep(450);
@@ -524,50 +574,100 @@ await sleep(450);
 const pop = await evaluate(`(() => {
   const p = document.querySelector('.cs-voice-pop');
   if (!p) return { found: false };
-  return { found: true, radius: getComputedStyle(p).borderRadius, items: p.querySelectorAll('.cs-vitem').length, sections: [...p.querySelectorAll('.cs-voice-pop-sec-head')].map((h) => h.textContent) };
+  const act = p.querySelector('.cs-vitem.active');
+  const idle = p.querySelector('.cs-vitem:not(.active)');
+  return {
+    found: true,
+    radius: getComputedStyle(p).borderRadius,
+    items: p.querySelectorAll('.cs-vitem').length,
+    sections: [...p.querySelectorAll('.cs-voice-pop-sec-head')].map((h) => h.textContent),
+    // the selected row must be unmistakable: inverted surface, not a tint
+    activeBg: act ? getComputedStyle(act).backgroundColor : '',
+    idleBg: idle ? getComputedStyle(idle).backgroundColor : '',
+  };
 })()`);
 if (!pop.found || pop.items < 5) problems.push('voice picker missing items: ' + JSON.stringify(pop));
+else if (pop.activeBg === pop.idleBg || /rgba?\([^)]*,\s*0\)/.test(pop.activeBg))
+  problems.push('selected voice row is not visually distinct: ' + pop.activeBg + ' vs ' + pop.idleBg);
 shots.push(await shot('32-m3-voice-picker.png'));
 await evaluate(`(() => { document.querySelector('.cs-cur').click(); return true; })()`, true);
 await sleep(300);
 
-// stream page
+// stream page: compact console of summary tiles; forms open elsewhere
 await evaluate(`(() => { window.__cosy.getState().setView('stream'); return true; })()`, true);
 await sleep(700);
-const stream = await evaluate(`(() => ({
-  sections: [...document.querySelectorAll('.st-sec-head span')].map((s) => s.textContent.trim()).filter(Boolean),
-  collapsed: [...document.querySelectorAll('.st-sec')].filter((s) => s.classList.contains('collapsed'))
-    .map((s) => s.querySelector('.st-sec-head span')?.textContent.trim()),
-  streamRow: [...document.querySelectorAll('.st-sec')].some((s) => s.textContent.includes('流式输出')),
-  master: !!document.querySelector('.st-master'),
-  masterPos: (() => { const m = document.querySelector('.st-master'); return m ? getComputedStyle(m).position : ''; })(),
-  reorderToggle: !!document.querySelector('.st-reorder-ctl'),
-  switches: document.querySelectorAll('.cs-switch').length,
-  knobW: (() => { const k = document.querySelector('.cs-switch.on .cs-switch-knob'); return k ? Math.round(k.getBoundingClientRect().width) : 0; })(),
-  sliders: document.querySelectorAll('input[type=range]').length,
-  // the service page writes its own h1, so the gap under it is a real risk
-  titleGap: (() => {
-    const h = document.querySelector('.st-wrap > .cs-h1');
-    const m = document.querySelector('.st-master');
-    return h && m ? Math.round(m.getBoundingClientRect().top - h.getBoundingClientRect().bottom) : -1;
-  })(),
-}))()`);
-if (stream.sections.length !== 5) problems.push('stream page should have 5 cards (合成默认参数 moved to the composer): ' + stream.sections);
-if (stream.sections.includes('合成记录')) problems.push('stream page still ships the log card that 合成历史 replaces: ' + stream.sections);
-if (stream.sections[0] !== 'API 入口') problems.push('stream page should lead with the API entry card: ' + stream.sections);
-if (stream.sections.includes('合成默认参数')) problems.push('stream page still ships the defaults card that 合成参数 replaces: ' + stream.sections);
-if (stream.sections.includes('本地试跑')) problems.push('stream page still ships the duplicate test-run card: ' + stream.sections);
-if (!stream.streamRow) problems.push('streaming default switch missing from the service page');
-// only API 入口 + API 鉴权 start expanded; the other three fold away
-if (JSON.stringify([...stream.collapsed].sort()) !== JSON.stringify(['服务配置', '接入示例', '运行指标'].sort()))
-  problems.push('stream page default fold state wrong (expect 服务配置/接入示例/运行指标 collapsed): ' + JSON.stringify(stream.collapsed));
+const stream = await evaluate(`(() => {
+  const tiles = [...document.querySelectorAll('.st-tile')];
+  return {
+    titles: tiles.map((t) => t.querySelector('.st-tile-txt b')?.textContent.trim() || ''),
+    summaries: tiles.map((t) => t.querySelector('.st-tile-txt span')?.textContent.trim() || ''),
+    oldSecs: document.querySelectorAll('.st-sec').length,
+    master: !!document.querySelector('.st-master'),
+    masterPos: (() => { const m = document.querySelector('.st-master'); return m ? getComputedStyle(m).position : ''; })(),
+    reorderToggle: !!document.querySelector('.st-reorder-ctl'),
+    knobW: (() => {
+      const src = document.querySelector('.st-master .cs-switch');
+      if (!src) return 0;
+      const c = src.cloneNode(true);
+      c.classList.add('on');
+      c.style.visibility = 'hidden';
+      src.after(c);
+      const k = c.querySelector('.cs-switch-knob');
+      const w = k ? Math.round(k.getBoundingClientRect().width) : 0;
+      c.remove();
+      return w;
+    })(),
+    noScroll: document.querySelector('.cs-main')?.classList.contains('no-scroll') || false,
+    // the tiles are a launcher, not a stretched grid: cap the row height so a
+    // maximised window does not produce half-metre cards
+    tileH: (() => { const t = tiles[0]; return t ? Math.round(t.getBoundingClientRect().height) : -1; })(),
+    // the service page writes its own h1, so the gap under it is a real risk
+    titleGap: (() => {
+      const h = document.querySelector('.st-wrap > .cs-h1');
+      const m = document.querySelector('.st-master');
+      return h && m ? Math.round(m.getBoundingClientRect().top - h.getBoundingClientRect().bottom) : -1;
+    })(),
+  };
+})()`);
+const wantTiles = ['API 入口', 'API 鉴权', '服务配置', '接入示例', '运行指标'];
+if (JSON.stringify(stream.titles) !== JSON.stringify(wantTiles))
+  problems.push('service console should show exactly the five summary tiles: ' + stream.titles);
+if (stream.oldSecs) problems.push('old accordion cards are still on the service page');
+if (!stream.master) problems.push('master switch missing from the service page');
 // the master switch must stay in the document flow: sticky left a see-through band
-// floating over the cards while scrolling
 if (stream.masterPos === 'sticky' || stream.masterPos === 'fixed') problems.push('master card should not stick: ' + stream.masterPos);
 if (stream.reorderToggle) problems.push('layout reorder toggle should be gone');
 if (stream.knobW !== 24) problems.push('switch handle does not grow to 24px when on: ' + stream.knobW);
 if (stream.titleGap < 16) problems.push('对外合成接口 sits too close under the page title: ' + stream.titleGap + 'px');
+if (!stream.noScroll) problems.push('service console should fit without a page scrollbar at this size');
+if (stream.tileH > 200) problems.push('service tiles stretch with the window instead of staying compact: ' + stream.tileH);
 shots.push(await shot('33-m3-stream.png'));
+
+// a tile opens its form (browser preview replaces the desktop mini-window)
+await evaluate(`(() => { document.querySelector('.st-tile')?.click(); return true; })()`, true);
+await sleep(500);
+const stPanel = await evaluate(`(() => {
+  const p = document.querySelector('.st-panel-card');
+  if (!p) return { found: false };
+  return {
+    found: true,
+    title: p.querySelector('.st-panel-head b')?.textContent.trim() || '',
+    streamRow: p.textContent.includes('流式输出'),
+    switches: p.querySelectorAll('.cs-switch').length,
+    radius: getComputedStyle(p).borderRadius,
+  };
+})()`);
+if (!stPanel.found) problems.push('service tile did not open its form');
+else {
+  if (stPanel.title !== 'API 入口') problems.push('first service tile opened the wrong form: ' + stPanel.title);
+  if (!stPanel.streamRow) problems.push('API entry form lost its streaming switch');
+  if (!stPanel.switches) problems.push('API entry form has no switches');
+  if (stPanel.radius !== '28px') problems.push('service panel is off the one radius: ' + stPanel.radius);
+}
+shots.push(await shot('33b-m3-stream-panel.png'));
+await evaluate(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`, true);
+await sleep(250);
+if (await evaluate(`!!document.querySelector('.st-panel-card')`)) problems.push('Escape did not close the service panel');
 
 // clone page
 await evaluate(`(() => { window.__cosy.getState().setView('clone'); return true; })()`, true);
@@ -714,6 +814,33 @@ shots.push(await shot('38-m3-square-dark.png'));
 await evaluate(`(() => { const st = window.__cosy.getState(); st.setView('settings'); return true; })()`, true);
 await sleep(600);
 shots.push(await shot('39-m3-settings-dark.png'));
+
+// the four compact pages must fit 1280×800 without a page scrollbar;
+// 声音广场 / 合成历史 / 详情 / 设置 keep the page scroll
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+const fit = [];
+for (const [view, root] of [['synth', '.synth-wrap'], ['stream', '.st-wrap'], ['clone', '.clone-wrap'], ['downloads', '.settings-wrap']]) {
+  await evaluate(`(() => { window.__cosy.getState().setView('${view}'); return true; })()`, true);
+  await sleep(600);
+  fit.push(await evaluate(`(() => {
+    const main = document.querySelector('.cs-main');
+    const el = document.querySelector('${root}');
+    return {
+      view: window.__cosy.getState().view,
+      noScroll: main?.classList.contains('no-scroll') || false,
+      hidden: main ? getComputedStyle(main).overflowY : '',
+      over: el ? el.scrollHeight - el.clientHeight : -1,
+      tall: el ? Math.round(el.getBoundingClientRect().height) : -1,
+      room: main ? main.clientHeight : -1,
+    };
+  })()`));
+  shots.push(await shot(`42-m3-fit-1280-${view}.png`));
+}
+for (const f of fit) {
+  if (!f.noScroll) problems.push(`${f.view} page lost its no-scroll fit mode at 1280×800`);
+  if (f.hidden !== 'hidden') problems.push(`${f.view} page can still page-scroll at 1280×800: overflow-y ${f.hidden}`);
+  if (f.over > 2) problems.push(`${f.view} content overflows its page by ${f.over}px at 1280×800 (${f.tall} tall in ${f.room})`);
+}
 
 // narrow window: rail must stay, content must not overflow horizontally
 await send('Emulation.setDeviceMetricsOverride', { width: 1080, height: 800, deviceScaleFactor: 1, mobile: false });

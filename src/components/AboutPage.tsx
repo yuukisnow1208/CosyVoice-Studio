@@ -165,6 +165,7 @@ export function AboutPage() {
       </header>
 
       <div className="about-grid">
+        <div className="about-col">
         <section className="about-card">
           <div className="about-card-head">
             <span className="about-card-icon"><Cpu size={18} /></span>
@@ -199,41 +200,6 @@ export function AboutPage() {
                 )}
               />
             )}
-          </div>
-        </section>
-
-        <section className="about-card">
-          <div className="about-card-head">
-            <span className="about-card-icon"><UserRound size={18} /></span>
-            <b>开发者与反馈</b>
-            <HelpTip
-              label="开发者与反馈：查看说明"
-              text="应用按 Apache-2.0 发布；上游 CosyVoice3 的代码与模型权重另有其许可，见「开源致谢」。提交反馈时请带上「设置 → 本机环境」里的版本信息。"
-            />
-          </div>
-          <div className="about-rows">
-            <Row label="开发者" value="Yuukisnow" />
-            <Row
-              label="GitHub"
-              value="github.com/yuukisnow1208"
-              mono
-              actions={(
-                <button className="about-link" onClick={() => void openLink(GITHUB)}>
-                  <ExternalLink size={14} />打开
-                </button>
-              )}
-            />
-            <Row label="问题反馈" value="在 GitHub 上 @yuukisnow1208 提交 Issue" />
-            <Row label="版权" value="© 2026 Yuukisnow" />
-            <Row
-              label="许可证"
-              value="Apache License 2.0"
-              actions={(
-                <button className="about-link" onClick={() => void openLink(LICENSE)}>
-                  <FileText size={14} />全文
-                </button>
-              )}
-            />
           </div>
         </section>
 
@@ -315,6 +281,43 @@ export function AboutPage() {
             )}
           </div>
         </section>
+        </div>
+
+        <div className="about-col">
+        <section className="about-card">
+          <div className="about-card-head">
+            <span className="about-card-icon"><UserRound size={18} /></span>
+            <b>开发者与反馈</b>
+            <HelpTip
+              label="开发者与反馈：查看说明"
+              text="应用按 Apache-2.0 发布；上游 CosyVoice3 的代码与模型权重另有其许可，见「开源致谢」。提交反馈时请带上「设置 → 本机环境」里的版本信息。"
+            />
+          </div>
+          <div className="about-rows">
+            <Row label="开发者" value="Yuukisnow & CNZkeven" />
+            <Row
+              label="GitHub"
+              value="github.com/yuukisnow1208"
+              mono
+              actions={(
+                <button className="about-link" onClick={() => void openLink(GITHUB)}>
+                  <ExternalLink size={14} />打开
+                </button>
+              )}
+            />
+            <Row label="问题反馈" value="在 GitHub 上 @yuukisnow1208 提交 Issue" />
+            <Row label="版权" value="© 2026 Yuukisnow & CNZkeven" />
+            <Row
+              label="许可证"
+              value="Apache License 2.0"
+              actions={(
+                <button className="about-link" onClick={() => void openLink(LICENSE)}>
+                  <FileText size={14} />全文
+                </button>
+              )}
+            />
+          </div>
+        </section>
 
         <section className="about-card">
           <div className="about-card-head">
@@ -346,12 +349,13 @@ export function AboutPage() {
             )} />
           </div>
         </section>
+        </div>
       </div>
 
       {note && <div className="about-toast" role="status">{note}</div>}
 
       <footer className="about-foot">
-        © 2026 Yuukisnow · 以 Apache License 2.0 发布 · 本软件按「原样」提供，不附带任何明示或暗示的担保。
+        © 2026 Yuukisnow & CNZkeven · 以 Apache License 2.0 发布 · 本软件按「原样」提供，不附带任何明示或暗示的担保。
       </footer>
     </div>
   );

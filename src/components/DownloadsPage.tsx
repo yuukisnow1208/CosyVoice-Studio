@@ -299,7 +299,7 @@ export function DownloadsPage() {
   }, []);
 
   return (
-    <div className="settings-wrap">
+    <div className="settings-wrap dl-page">
       <div className="cs-page-head">
         <h1 className="cs-h1">
           下载管理
@@ -311,7 +311,9 @@ export function DownloadsPage() {
       </div>
 
       {/* ---------- 1. 软件更新 ---------- */}
-      <div className="set-block">
+      <div className="dl-grid">
+        <div className="dl-col">
+      <div className="set-block dl-update">
         <div className="set-block-head">
           <span className="set-block-icon"><ArrowUpCircle size={20} /></span>
           <div>
@@ -382,7 +384,9 @@ export function DownloadsPage() {
       </div>
 
       {/* ---------- 2. 推理环境 ---------- */}
-      <div className="set-block">
+        </div>
+        <div className="dl-col">
+      <div className="set-block dl-env">
         <div className="set-block-head">
           <span className="set-block-icon"><Cpu size={20} /></span>
           <div>
@@ -462,7 +466,7 @@ export function DownloadsPage() {
       </div>
 
       {/* ---------- 3. 模型文件 ---------- */}
-      <div className="set-block">
+      <div className="set-block dl-models">
         <div className="set-block-head">
           <span className="set-block-icon"><Package size={20} /></span>
           <div>
@@ -524,6 +528,8 @@ export function DownloadsPage() {
               ) : null}
             </div>
           </div>
+        </div>
+      </div>
         </div>
       </div>
     </div>

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Power, X } from 'lucide-react';
 import { useStudio } from './store';
+import { initPanelBridge } from './panelSync';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { VoiceSquare } from './components/VoiceSquare';
@@ -16,8 +17,28 @@ import { AboutPage } from './components/AboutPage';
 import { AppDialogHost, InstallOverlay } from './components/InstallOverlay';
 import { SetupWizard } from './components/SetupWizard';
 import { BootCard } from './components/BootCard';
+import { PanelApp } from './components/Panels';
+import type { PanelKind } from './components/Panels';
+
+/** Only these pages keep a page scrollbar at 1280×800; everything else is
+ *  laid out to fit and opens its overflowing pieces in their own windows. */
+const NO_SCROLL_VIEWS = new Set(['synth', 'stream', 'clone', 'downloads']);
+
+function panelRoute(): { kind: PanelKind; section?: string } | null {
+  const raw = window.location.hash.replace(/^#/, '');
+  if (!raw.startsWith('panel=')) return null;
+  const params = new URLSearchParams(raw);
+  const kind = params.get('panel');
+  if (kind !== 'tone' && kind !== 'stream') return null;
+  return { kind, section: params.get('section') || undefined };
+}
 
 export default function App() {
+  const route = panelRoute();
+  return route ? <PanelApp kind={route.kind} section={route.section} /> : <MainApp />;
+}
+
+function MainApp() {
   const { view, theme, bootstrap, serverOnline, serverPhase, serverAttempt, restartHint, clearRestartHint } = useStudio();
 
   useEffect(() => {
@@ -76,12 +97,44 @@ export default function App() {
     });
   }, []);
 
+  // Relay tone / stream / metrics changes between this window and the small
+  // panel windows opened from 合成 and 对外服务.
+  useEffect(() => initPanelBridge('main'), []);
+
+  // Wheel chaining: when the inner scroller under the cursor is already at its
+  // end, keep scrolling the page instead of swallowing the wheel. Areas marked
+  // `.no-chain` (the blurred pickers) deliberately keep the event to themselves.
+  useEffect(() => {
+    const root = document.querySelector<HTMLElement>('.cs-main');
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.defaultPrevented) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      let node = e.target instanceof Element ? (e.target as HTMLElement) : null;
+      while (node && node !== root) {
+        if (node.classList.contains('no-chain')) return;
+        if (node.scrollHeight > node.clientHeight + 2) {
+          const atTop = node.scrollTop <= 0;
+          const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 2;
+          if (!(e.deltaY < 0 ? atTop : atBottom)) return;
+          break;
+        }
+        node = node.parentElement;
+      }
+      if (root.scrollHeight <= root.clientHeight + 2) return;
+      e.preventDefault();
+      root.scrollTop += e.deltaY;
+    };
+    root.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    return () => root.removeEventListener('wheel', onWheel, true);
+  }, []);
+
   return (
     <div id="app" data-theme={theme}>
       <TitleBar />
       <div className="cs-body">
         <Sidebar />
-        <main className="cs-main">
+        <main className={`cs-main ${NO_SCROLL_VIEWS.has(view) ? 'no-scroll' : ''}`}>
           {restartHint && (
             <div className="restart-banner" role="status">
               <span className="restart-banner-txt">{restartHint}</span>

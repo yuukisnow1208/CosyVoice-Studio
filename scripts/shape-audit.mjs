@@ -31,8 +31,8 @@ const RADIUS = '28px';
 // counting distinct numbers.
 const ANCHORS = {
   square: [['.cs-banner', RADIUS], ['.cs-card', RADIUS], ['.cs-gpu', RADIUS], ['.cs-cover', RADIUS]],
-  synth: [['.synth-card', RADIUS], ['.synth-textarea', RADIUS], ['.synth-chip-row .cs-dd-btn', RADIUS], ['.synth-chips .chip', RADIUS], ['.synth-head .cs-primary', RADIUS]],
-  stream: [['.st-sec', RADIUS]],
+  synth: [['.synth-card', RADIUS], ['.synth-textarea', RADIUS], ['.synth-tone .cs-tonal', RADIUS], ['.synth-current', RADIUS], ['.synth-head .cs-primary', RADIUS]],
+  stream: [['.st-tile', RADIUS]],
   history: [['.hist-list', RADIUS], ['.hist-select', RADIUS]],
   settings: [['.set-card', RADIUS]],
   clone: [['.clone-card', RADIUS], ['.clone-drop', RADIUS]],
@@ -55,6 +55,7 @@ const EXEMPT = [
   { sel: '.cs-nav-ind', why: 'rail tile squircle 38%' },
   { sel: '.cs-bn-icon', why: 'banner icon squircle 38%' },
   { sel: '.synth-card-icon', why: 'card head icon squircle 38%' },
+  { sel: '.st-tile-icon', why: 'service tile icon squircle 38%' },
   { sel: '.set-block-icon', why: 'block head icon squircle 38%' },
   { sel: '.set-mode-icon', why: 'mode row icon squircle 38%' },
   { sel: '.about-card-icon', why: 'about card icon squircle 38%' },

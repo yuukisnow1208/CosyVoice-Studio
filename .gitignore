@@ -28,3 +28,6 @@ build/_preview_*.png
 
 # codegraph index (machine-local)
 .codegraph/
+
+# versioned build output folders (release-0.4.3/ etc.)
+release-*/

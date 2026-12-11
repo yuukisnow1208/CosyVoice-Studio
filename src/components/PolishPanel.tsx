@@ -12,7 +12,7 @@ import { segmentsForPreview } from '../cloud/polish';
 import type { PolishDensity } from '../types';
 import { POLISH_EXTRA_MAX } from '../../electron/cloud/contract';
 import { Dropdown } from './Dropdown';
-import { Switch } from './StreamPage';
+import { Switch } from './Switch';
 
 const DENSITY_OPTIONS: { value: PolishDensity; label: string }[] = [
   { value: 'light', label: '克制' },

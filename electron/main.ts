@@ -465,6 +465,80 @@ function createWindow() {
 ipcMain.handle('win:minimize', () => win?.minimize());
 ipcMain.handle('win:maximize', () => (win?.isMaximized() ? win?.unmaximize() : win?.maximize()));
 ipcMain.handle('win:close', () => win?.close());
+
+// ---- auxiliary panels -------------------------------------------------------
+// 语气 and the 对外服务 cards open as independent windows: the pages that carry
+// the composer / service console have to fit a 1280×800 screen without a page
+// scrollbar, and a small window keeps these knobs visible beside it. Messages
+// are relayed between windows so the panel edits the same session state.
+type PanelKind = 'tone' | 'stream';
+const panelWins = new Map<string, BrowserWindow>();
+
+function loadRendererPage(target: BrowserWindow, hash: string): void {
+  if (IS_DEV) {
+    void target.loadURL(`http://localhost:5173/#${hash}`);
+  } else {
+    void target.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { hash });
+  }
+}
+
+function openPanel(kind: PanelKind, section?: string, opts?: { pin?: boolean; dark?: boolean }): { ok: boolean } {
+  if (kind !== 'tone' && kind !== 'stream') return { ok: false };
+  const key = `${kind}:${section || ''}`;
+  const existing = panelWins.get(key);
+  if (existing && !existing.isDestroyed()) {
+    existing.show();
+    existing.focus();
+    return { ok: true };
+  }
+  const isTone = kind === 'tone';
+  const panel = new BrowserWindow({
+    width: isTone ? 520 : 620,
+    height: isTone ? 720 : 700,
+    minWidth: isTone ? 400 : 480,
+    minHeight: 420,
+    frame: false,
+    resizable: true,
+    maximizable: false,
+    backgroundColor: opts?.dark ? '#121316' : '#FFFFFF',
+    titleBarStyle: 'hidden',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  panel.setMenuBarVisibility(false);
+  panel.on('closed', () => panelWins.delete(key));
+  if (opts?.pin) panel.setAlwaysOnTop(true);
+  const hash = `panel=${kind}${section ? `&section=${encodeURIComponent(section)}` : ''}`;
+  loadRendererPage(panel, hash);
+  panelWins.set(key, panel);
+  return { ok: true };
+}
+
+ipcMain.handle('panel:open', (_e, kind: PanelKind, section?: string, opts?: { pin?: boolean; dark?: boolean }) => openPanel(kind, section, opts));
+ipcMain.handle('panel:close', (e) => {
+  BrowserWindow.fromWebContents(e.sender)?.close();
+  return { ok: true };
+});
+ipcMain.handle('panel:pin', (e, on: boolean) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (!w) return { ok: false, pinned: false };
+  w.setAlwaysOnTop(!!on);
+  return { ok: true, pinned: !!on };
+});
+ipcMain.handle('panel:state', (e) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  return { pinned: !!w?.isAlwaysOnTop() };
+});
+ipcMain.handle('panel:send', (e, msg: unknown) => {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.webContents === e.sender || w.isDestroyed()) continue;
+    w.webContents.send('panel:msg', msg);
+  }
+  return { ok: true };
+});
 // Cloud/AI channels (cloud:*, ai:*, tts:cloud*); the secret store is created
 // lazily on the first call, which is always after app 'ready'.
 registerCloudIpc(() => win);

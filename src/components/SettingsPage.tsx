@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import * as api from '../api';
 import { useStudio } from '../store';
-import { Switch } from './StreamPage';
+import { Switch } from './Switch';
 import type { KeepMode, DevicePref } from '../api';
 import { HelpTip } from './HelpTip';
 import { CloudSettings } from './CloudSettings';

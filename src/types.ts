@@ -138,6 +138,15 @@ export interface WindowStudio {
     close(): void;
     onMaximized(cb: (max: boolean) => void): void;
   };
+  /** small independent windows: 语气 editor and 对外服务 cards */
+  panel: {
+    open(kind: 'tone' | 'stream', section?: string, opts?: { pin?: boolean; dark?: boolean }): Promise<{ ok: boolean }>;
+    close(): Promise<{ ok: boolean }>;
+    setPin(on: boolean): Promise<{ ok: boolean; pinned: boolean }>;
+    state(): Promise<{ pinned: boolean }>;
+    send(msg: unknown): Promise<{ ok: boolean }>;
+    onMessage(cb: (msg: unknown) => void): () => void;
+  };
   backend: {
     status(): Promise<{ installed: boolean; dir: string; envKind: 'gpu' | 'cpu' | 'none'; envDir: string; gpuInstalled: boolean; cpuInstalled: boolean; cpuBundled: boolean; cpuDownloaded: boolean; gpuCompatible: boolean; cpuCompatible: boolean; autoLoad: boolean }>;
     install(archivePath: string, kind: 'gpu' | 'cpu'): Promise<{ ok: boolean; message: string; dir?: string }>;

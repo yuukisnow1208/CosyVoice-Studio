@@ -5,7 +5,7 @@ import { useStudio } from '../store';
 import { Collapse } from './Collapse';
 import { Dropdown } from './Dropdown';
 import { HelpTip } from './HelpTip';
-import { Switch } from './StreamPage';
+import { Switch } from './Switch';
 import { ALI_DEFAULTS, VOLC_DEFAULTS } from '../cloud/engines';
 import {
   ALI_LANGUAGE_HINTS, ALI_VOICES, VOLC_LANGUAGES, langLabel,

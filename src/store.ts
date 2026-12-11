@@ -186,6 +186,8 @@ interface StudioState {
   synthParams: SynthParams;
   /** true once the user touched a knob: the panel then stops mirroring the server defaults */
   synthDirty: boolean;
+  /** local runs: send sentence PCM as it is generated instead of buffering all */
+  localStream: boolean;
   /** seed actually used by the last run (kept for "reproduce this clip") */
   lastRunSeed: number | null;
   status: GenStatus;
@@ -318,6 +320,7 @@ interface StudioState {
   setSynthParams(patch: Partial<SynthParams>): void;
   /** fall back to the server's own defaults */
   resetSynthParams(): void;
+  setLocalStream(on: boolean): void;
   /** named 语气 bundles (chips + free-form line + delivery knobs) */
   tonePresets: TonePreset[];
   /** Save the current tone under `name`; an existing name is overwritten in place. */
@@ -616,6 +619,15 @@ function saveTonePresets(items: TonePreset[]): void {
 const ENGINE_KEY = 'cosy-engine';
 const VOLC_KEY = 'cosy-volc-params';
 const ALI_KEY = 'cosy-ali-params';
+const LOCAL_STREAM_KEY = 'cosy-local-stream';
+
+function loadLocalStream(): boolean {
+  try {
+    return localStorage.getItem(LOCAL_STREAM_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 function loadEngine(): TtsEngineId {
   try {
@@ -725,6 +737,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   polishOpen: false,
   synthParams: initialSynth.params,
   synthDirty: initialSynth.dirty,
+  localStream: loadLocalStream(),
   tonePresets: loadTonePresets(),
   lastRunSeed: null,
   status: 'idle',
@@ -1150,6 +1163,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         speed: p.speed, top_k: p.topK, flow_steps: p.flowSteps,
         max_ratio: p.maxRatio, min_ratio: p.minRatio,
         sent_min_len: p.sentMinLen, text_frontend: p.textFrontend,
+        stream: st.localStream,
       };
       set({ lastRunSeed: seed });
       handle = api.streamTts(req, handlers);
@@ -1563,6 +1577,10 @@ export const useStudio = create<StudioState>((set, get) => ({
     const next = { ...get().synthParams, ...patch };
     localStorage.setItem(SYNTH_KEY, JSON.stringify(next));
     set({ synthParams: next, synthDirty: true });
+  },
+  setLocalStream: (on) => {
+    try { localStorage.setItem(LOCAL_STREAM_KEY, on ? '1' : '0'); } catch { /* storage blocked */ }
+    set({ localStream: on });
   },
   resetSynthParams: () => {
     localStorage.removeItem(SYNTH_KEY);

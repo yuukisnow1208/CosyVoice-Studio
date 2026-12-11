@@ -84,6 +84,17 @@ contextBridge.exposeInMainWorld('studio', {
       ipcRenderer.on('window:maximized', (_e, v) => cb(v));
     },
   },
+  panel: {
+    open: (kind: 'tone' | 'stream', section?: string, opts?: { pin?: boolean; dark?: boolean }) =>
+      ipcRenderer.invoke('panel:open', kind, section, opts) as Promise<{ ok: boolean }>,
+    close: () => ipcRenderer.invoke('panel:close') as Promise<{ ok: boolean }>,
+    setPin: (on: boolean) => ipcRenderer.invoke('panel:pin', on) as Promise<{ ok: boolean; pinned: boolean }>,
+    state: () => ipcRenderer.invoke('panel:state') as Promise<{ pinned: boolean }>,
+    send: (msg: unknown) => ipcRenderer.invoke('panel:send', msg) as Promise<{ ok: boolean }>,
+    onMessage: (cb: (msg: unknown) => void) => {
+      ipcRenderer.on('panel:msg', (_e, msg) => cb(msg));
+    },
+  },
   backend: {
     status: () => ipcRenderer.invoke('backend:status') as Promise<{ installed: boolean; dir: string; envKind: 'gpu' | 'cpu' | 'none'; envDir: string; gpuInstalled: boolean; cpuInstalled: boolean; cpuBundled?: boolean; cpuDownloaded?: boolean; gpuCompatible: boolean; cpuCompatible: boolean; autoLoad: boolean }>,
     install: (archivePath: string, kind: 'gpu' | 'cpu') =>

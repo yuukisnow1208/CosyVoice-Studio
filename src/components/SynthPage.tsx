@@ -1,36 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AudioWaveform, Play, Pause, Square, Download, Type, UserRound, Check, Server,
-  SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, BookmarkPlus, Trash2,
+  AudioWaveform, Play, Pause, Square, Download, Type, UserRound, Server,
+  SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap,
 } from 'lucide-react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
-import { CHIP_GROUPS, INSTRUCT_CHIPS, TAG_INSERTS } from '../types';
-import type { TonePreset, TonePresetParams } from '../types';
+import { TAG_INSERTS } from '../types';
+import type { TonePreset } from '../types';
 import { HelpTip } from './HelpTip';
 import { Dropdown } from './Dropdown';
-import { Collapse } from './Collapse';
-import { Switch } from './StreamPage';
+import { Switch } from './Switch';
 import { CloudExpression } from './CloudExpression';
 import { CloudParams } from './CloudParams';
 import { CloudVoicePicker } from './CloudVoicePicker';
 import { PolishButton, PolishPanel } from './PolishPanel';
+import { ToneEditor, toneSig } from './ToneEditor';
+import { VoicePicker } from './VoicePicker';
 import { ENGINE_OPTIONS, canSynthesize, cloudVoiceName } from '../cloud/engines';
 import type { TtsEngineId } from '../types';
 
 const BARS = 48;
-
-/** What a preset has to match to count as "the one in use": the selected chips
- *  (order-insensitive), the free-form line, and every delivery knob. Anything
- *  the user then touches drops the match, which is why the select falls back
- *  to 不套用 instead of pretending the preset is still applied. */
-function toneSig(chips: string[], custom: string, p: TonePresetParams): string {
-  return [
-    [...chips].sort().join(','),
-    custom.trim(),
-    p.speed, p.topK, p.flowSteps, p.maxRatio, p.minRatio, p.sentMinLen, p.textFrontend,
-  ].join('|');
-}
 
 function ParamRow({ label, value, hint, children }: {
   label: string; value: string; hint?: string; children: React.ReactNode;
@@ -50,26 +39,23 @@ function ParamRow({ label, value, hint, children }: {
 /**
  * 合成 — the composer as a page of its own.
  *
- * It used to be a pop-over sheet docked to the bottom bar, which meant the two
- * things you always need (which voice, which tone) were either outside the
- * sheet or crammed into one wrapping row. As a real destination it can show
- * the voice list, group the tone chips by kind, and keep the result next to
- * the text you just wrote.
- *
- * Every knob the reference webui exposes (speed, seed, sampling, flow steps,
- * length ratios, frontend, free-form instruct) lives in 合成参数 as a
- * per-synthesis override; the 对外服务 page exposes the API instead.
+ * The page is laid out to fit 1280×800 without a page scrollbar. The two
+ * pieces that legitimately need more room live elsewhere: the tone editor is
+ * its own small window (with a pin), and the synthesis parameters open over
+ * the page in a dialog. The voice card only shows the voice in use; the full
+ * library opens as a blurred picker.
  */
 export function SynthPage() {
   const {
-    voices, currentVoiceId, selectVoice,
-    text, setText, chips, toggleChip, setGroupChip, customInstruct, setCustomInstruct,
+    voices, currentVoiceId,
+    text, setText, chips, customInstruct,
     synthParams, synthDirty, setSynthParams, resetSynthParams,
+    localStream, setLocalStream,
     status, genProgress, genTotal, genDone, generate, serverOnline, lastRunSeed,
     engine, cloud, setEngine, volcParams, aliParams, ignoredTags, runLabel,
-    waveBars, liveBars, playedRatio, timeLabel, paused, hasAudio,
+    waveBars, playedRatio, timeLabel, paused, hasAudio,
     togglePlay, replay, downloadWav, lastMetrics, setView,
-    tonePresets, saveTonePreset, applyTonePreset, deleteTonePreset,
+    tonePresets, theme,
   } = useStudio();
 
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -77,20 +63,14 @@ export function SynthPage() {
   // selectionStart 就归零，于是标记永远落在文字末尾
   const caretRef = useRef(-1);
   const [advOpen, setAdvOpen] = useState(false);
-  // the parameter pane folds like the service-page cards; remembered per install
-  const [paramsFold, setParamsFold] = useState(() => localStorage.getItem('cosy-params-fold') === '1');
-  useEffect(() => { localStorage.setItem('cosy-params-fold', paramsFold ? '1' : '0'); }, [paramsFold]);
-  const [stuck, setStuck] = useState(false);
-  const [naming, setNaming] = useState(false);
-  const [presetName, setPresetName] = useState('');
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [toneOpen, setToneOpen] = useState(false);
+  const [paramsOpen, setParamsOpen] = useState(false);
   const generating = status === 'generating';
   const playing = status === 'playing';
-  // 自己添加（克隆）的音色永远排在最上面：那是用户自己的声音，翻找成本最高
-  const orderedVoices = [
-    ...voices.filter((v) => v.source === 'user'),
-    ...voices.filter((v) => v.source !== 'user'),
-  ];
-  const voice = orderedVoices.find((v) => v.id === currentVoiceId) || orderedVoices[0];
+  const hasPanel = typeof window !== 'undefined' && !!window.studio?.panel;
+
+  const voice = voices.find((v) => v.id === currentVoiceId) || voices[0];
   const canGenerate = canSynthesize({ engine, serverOnline, cloud }) && (text.trim().length > 0 || generating);
   // cloud header: engine picker left of the primary button, plus a key hint
   const cloudProvider = engine === 'volc' || engine === 'ali' ? engine : null;
@@ -103,18 +83,28 @@ export function SynthPage() {
   }));
   const pct = Math.round(genProgress * 100);
   const p = synthParams;
-  const dialect = chips.find((c) => INSTRUCT_CHIPS.some((d) => d.label === c && d.group === 'd')) || '';
   const toneCount = chips.length + (customInstruct.trim() ? 1 : 0);
 
   const { seed: _seed, ...toneParams } = p;
   const curSig = toneSig(chips, customInstruct, toneParams);
   const activePreset: TonePreset | undefined = tonePresets.find((t) => toneSig(t.chips, t.customInstruct, t.params) === curSig);
 
-  const commitPreset = () => {
-    if (!presetName.trim()) return;
-    const saved = saveTonePreset(presetName);
-    if (saved) { setNaming(false); setPresetName(''); }
+  const openTone = () => {
+    if (hasPanel) void window.studio?.panel.open('tone', undefined, { dark: theme === 'dark' });
+    else setToneOpen(true);
   };
+
+  useEffect(() => {
+    if (!voiceOpen && !toneOpen && !paramsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setVoiceOpen(false);
+      setToneOpen(false);
+      setParamsOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [voiceOpen, toneOpen, paramsOpen]);
 
   const rememberCaret = () => {
     const el = taRef.current;
@@ -145,16 +135,6 @@ export function SynthPage() {
     });
   };
 
-  // the pinned header gets a seam once content slides under it
-  useEffect(() => {
-    const sc = document.querySelector('.cs-main');
-    if (!sc) return;
-    const onScroll = () => setStuck(sc.scrollTop > 40);
-    sc.addEventListener('scroll', onScroll, { passive: true });
-    onScroll();
-    return () => sc.removeEventListener('scroll', onScroll);
-  }, []);
-
   const nudgeSpeed = (d: number) => {
     const v = Math.min(2, Math.max(0.5, Math.round((p.speed + d) * 100) / 100));
     setSynthParams({ speed: v });
@@ -174,17 +154,14 @@ export function SynthPage() {
 
   return (
     <div className="synth-wrap">
-      {/* the primary action lives up here and stays put while the page scrolls:
-          it used to sit at the bottom of the text card, so you had to scroll
-          past the tone chips before you could press it */}
-      <div className={`cs-page-head synth-head ${stuck ? 'stuck' : ''}`}>
+      <div className="cs-page-head synth-head">
         <div className="synth-head-row">
           <div className="synth-head-title">
             <h1 className="cs-h1">
               合成工作台
               <HelpTip
                 label="合成工作台：查看说明"
-                text="选一个音色，写下要说的内容，点右上角「开始合成」即可（或按 Ctrl + Enter）。语气与插入标记会作为指令交给模型；同一组语气只能选一个。合成参数只作用于本次合成，结果会立刻播放并存入合成历史。"
+                text="选一个音色，写下要说的内容，点右上角「开始合成」即可（或按 Ctrl + Enter）。语气与插入标记会作为指令交给模型；同一组语气只能选一个。语气调音会单独开一个小窗口，可以固定在最上方；合成参数只作用于本次合成，结果会立刻播放并存入合成历史。"
               />
             </h1>
             <span className="synth-kbd">
@@ -219,7 +196,7 @@ export function SynthPage() {
       <div className="synth-grid">
         <div className="synth-main">
         {/* ---------- composer ---------- */}
-        <section className="synth-card">
+        <section className="synth-card synth-composer">
           <div className="synth-card-head">
             <span className="synth-card-icon"><Type size={18} /></span>
             <b>文本</b>
@@ -242,123 +219,40 @@ export function SynthPage() {
             spellCheck={false}
           />
 
-          {/* polish: panel */}
           <PolishPanel />
 
           {engine === 'local' ? (
           <>
-          <div className="synth-block">
-            <div className="synth-block-head">
-              <span>语气</span>
-              <HelpTip
-                label="语气：查看说明"
-                text="语气会作为自然语言指令交给模型，同一组内只能选一个，跨组可以叠加。方言走下拉框（模型只训练过这些方言）。「自定义指令」可以再补一句自由描述。调好之后可以用「保存当前」存成命名预设，下次一键套用（预设会连同语速、推理步数等参数一起记住，随机种子除外）。"
-              />
+          <div className="synth-tone">
+            <div className="synth-tone-top">
+              <span className="synth-card-icon"><Wand2 size={16} /></span>
+              <b>语气</b>
               {toneCount > 0 && <span className="synth-count">已选 {toneCount}</span>}
+              <span className="synth-tone-spacer" />
+              <button className="cs-tonal sm" onClick={openTone}>
+                <SlidersHorizontal size={16} />调整语气
+              </button>
             </div>
-
-            <div className="synth-chip-row synth-preset-row">
-              <span className="synth-chip-label">预设</span>
-              {naming ? (
-                <div className="synth-preset-edit">
-                  <input
-                    className="synth-input"
-                    autoFocus
-                    value={presetName}
-                    maxLength={40}
-                    placeholder="给这组语气起个名字，例如「深夜电台」"
-                    aria-label="预设名称"
-                    spellCheck={false}
-                    onChange={(e) => setPresetName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') commitPreset();
-                      if (e.key === 'Escape') { setNaming(false); setPresetName(''); }
-                    }}
-                  />
-                  <button className="cs-tonal sm" disabled={!presetName.trim()} onClick={commitPreset}>
-                    <Check size={16} />保存
-                  </button>
-                  <button className="cs-ghost sm" onClick={() => { setNaming(false); setPresetName(''); }}>
-                    取消
-                  </button>
-                </div>
+            <div className="synth-tone-chips">
+              {chips.length === 0 && !customInstruct.trim() ? (
+                <span className="synth-tone-empty">默认语气 · 未添加指令</span>
               ) : (
-                <div className="synth-preset-edit">
-                  <Dropdown
-                    value={activePreset?.id || ''}
-                    ariaLabel="语气预设"
-                    options={[
-                      { value: '', label: tonePresets.length ? '不套用预设' : '还没有保存的预设' },
-                      ...tonePresets.map((t) => ({ value: t.id, label: t.name })),
-                    ]}
-                    onChange={(v) => { if (v) applyTonePreset(v); }}
-                  />
-                  <button
-                    className="cs-ghost sm"
-                    onClick={() => { setPresetName(activePreset?.name || ''); setNaming(true); }}
-                    title={activePreset ? '以同名覆盖保存' : '保存当前语气与参数'}
-                  >
-                    <BookmarkPlus size={16} />保存当前
-                  </button>
-                  {activePreset && (
-                    <button
-                      className="cs-iconbtn sm"
-                      aria-label={`删除预设 ${activePreset.name}`}
-                      title="删除这个预设"
-                      onClick={() => deleteTonePreset(activePreset.id)}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                <>
+                  {chips.map((c) => <span key={c} className="chip on synth-chip-static">{c}</span>)}
+                  {customInstruct.trim() && (
+                    <span className="chip on synth-chip-static" title={customInstruct}>自定义</span>
                   )}
-                </div>
+                </>
               )}
             </div>
-
-            {CHIP_GROUPS.map((g) => (
-              <div className="synth-chip-row" key={g.id}>
-                <span className="synth-chip-label">{g.label}</span>
-                {g.kind === 'select' ? (
-                  <Dropdown
-                    value={dialect}
-                    ariaLabel="方言"
-                    options={[
-                      { value: '', label: '不指定' },
-                      ...INSTRUCT_CHIPS.filter((c) => c.group === g.id).map((c) => ({ value: c.label, label: c.label })),
-                    ]}
-                    onChange={(v) => setGroupChip(g.id, v)}
-                  />
-                ) : (
-                  <div className="synth-chips">
-                    {INSTRUCT_CHIPS.filter((c) => c.group === g.id).map((c) => (
-                      <button
-                        key={c.label}
-                        type="button"
-                        className={`chip ${chips.includes(c.label) ? 'on' : ''}`}
-                        aria-pressed={chips.includes(c.label)}
-                        onClick={() => toggleChip(c.label, c.group)}
-                      >
-                        {c.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-
-            <div className="synth-chip-row synth-free">
-              <span className="synth-chip-label">自定义</span>
-              <input
-                className="synth-input"
-                value={customInstruct}
-                onChange={(e) => setCustomInstruct(e.target.value)}
-                placeholder="例如：像在哄小孩一样温柔一点"
-                aria-label="自定义指令"
-                spellCheck={false}
-              />
+            <div className="synth-tone-foot">
+              <button className="synth-tone-link" onClick={openTone}>
+                {activePreset ? `预设 · ${activePreset.name}` : '未套用预设'}
+              </button>
             </div>
           </div>
 
-          <div className="synth-block">
+          <div className="synth-block synth-inserts">
             <div className="synth-block-head">
               <span>插入标记</span>
               <HelpTip
@@ -372,7 +266,6 @@ export function SynthPage() {
                   key={t.label}
                   type="button"
                   className="synth-tag"
-                  // 不让按钮抢焦点，光标留在文本域里
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => insertTag(t.tag)}
                 >
@@ -386,167 +279,6 @@ export function SynthPage() {
             <CloudExpression onInsert={insertTag} />
           )}
         </section>
-
-        {/* ---------- per-synthesis parameters ---------- */}
-        {engine === 'local' ? (
-        <section className="synth-card">
-          <div className="synth-card-head">
-            <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
-            <b>合成参数</b>
-            <HelpTip
-              label="合成参数：查看说明"
-              text="这里的每个值都直接对应后端的一次推理参数，只作用于本次合成。语速是波形级变速；推理步数越高音质越好但更慢；长度上下限限制单句生成的最长/最短时长。"
-            />
-            <span className={`synth-flag ${synthDirty ? 'on' : ''}`}>
-              {synthDirty ? '已调整' : '跟随服务默认'}
-            </span>
-            <button
-              className="cs-text sm synth-reset"
-              disabled={!synthDirty}
-              onClick={resetSynthParams}
-            >
-              <RotateCcw size={16} />恢复默认
-            </button>
-            <button
-              className={`fold-btn ${paramsFold ? '' : 'open'}`}
-              aria-label={paramsFold ? '展开合成参数' : '折叠合成参数'}
-              aria-expanded={!paramsFold}
-              onClick={() => setParamsFold(!paramsFold)}
-            >
-              <ChevronDown size={18} />
-            </button>
-          </div>
-
-          <Collapse open={!paramsFold}>
-            <div className="synth-params">
-            <ParamRow label="语速" value={`${p.speed.toFixed(2)}×`} hint="波形级变速，1.00 为原速">
-              <div className="synth-speed">
-                <button className="synth-step" onClick={() => nudgeSpeed(-0.05)} aria-label="语速调慢" disabled={p.speed <= 0.5}>
-                  <Minus size={16} />
-                </button>
-                <input
-                  className="md-slider"
-                  type="range"
-                  min={0.5} max={2} step={0.05}
-                  value={p.speed}
-                  aria-label="语速"
-                  onChange={(e) => setSynthParams({ speed: Number(e.target.value) })}
-                />
-                <button className="synth-step" onClick={() => nudgeSpeed(0.05)} aria-label="语速调快" disabled={p.speed >= 2}>
-                  <Plus size={16} />
-                </button>
-              </div>
-            </ParamRow>
-
-            <ParamRow
-              label="随机种子"
-              value={p.seed === null ? '每次随机' : String(p.seed)}
-              hint="固定后相同文本与参数可复现同一段音频"
-            >
-              <div className="synth-seed">
-                <input
-                  className="synth-input"
-                  type="number"
-                  min={0}
-                  max={99999999}
-                  step={1}
-                  value={p.seed ?? ''}
-                  placeholder="留空 = 每次随机"
-                  aria-label="随机种子"
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (v === '') { setSynthParams({ seed: null }); return; }
-                    const n = Math.max(0, Math.min(99999999, Math.floor(Number(v) || 0)));
-                    setSynthParams({ seed: n });
-                  }}
-                />
-                <button className="cs-ghost sm" onClick={rollSeed}>
-                  <Dices size={16} />掷一个
-                </button>
-                {p.seed !== null && (
-                  <button className="cs-iconbtn sm" onClick={() => setSynthParams({ seed: null })} aria-label="清除种子" title="清除种子">
-                    <X size={16} />
-                  </button>
-                )}
-              </div>
-            </ParamRow>
-
-            <button
-              className={`synth-disclose ${advOpen ? 'open' : ''}`}
-              aria-expanded={advOpen}
-              onClick={() => setAdvOpen((v) => !v)}
-            >
-              <span>高级参数</span>
-              <em>
-                推理 {p.flowSteps} 步 · Top-K {p.topK} · 长度 {p.minRatio}–{p.maxRatio}× · 切分 {p.sentMinLen} 字
-                {p.textFrontend ? '' : ' · 正则化关'}
-              </em>
-              <ChevronDown size={18} className="synth-disclose-chevron" />
-            </button>
-
-            {advOpen && (
-              <div className="synth-adv">
-                <ParamRow label="推理步数" value={String(p.flowSteps)} hint="流匹配解码步数，越高越精细">
-                  <input
-                    className="md-slider" type="range" min={4} max={20} step={1}
-                    value={p.flowSteps} aria-label="推理步数"
-                    onChange={(e) => setSynthParams({ flowSteps: Number(e.target.value) })}
-                  />
-                </ParamRow>
-                <ParamRow label="采样 Top-K" value={String(p.topK)} hint="LLM 每步采样的候选范围">
-                  <input
-                    className="md-slider" type="range" min={1} max={100} step={1}
-                    value={p.topK} aria-label="采样 Top-K"
-                    onChange={(e) => setSynthParams({ topK: Number(e.target.value) })}
-                  />
-                </ParamRow>
-                <ParamRow label="长度上限" value={`${p.maxRatio}×`} hint="语音 / 文本 token 最大比">
-                  <input
-                    className="md-slider" type="range" min={2} max={60} step={1}
-                    value={p.maxRatio} aria-label="长度上限"
-                    onChange={(e) => setSynthParams({ maxRatio: Number(e.target.value) })}
-                  />
-                </ParamRow>
-                <ParamRow label="长度下限" value={`${p.minRatio}×`} hint="最小比，太低会吞字">
-                  <input
-                    className="md-slider" type="range" min={1} max={20} step={1}
-                    value={p.minRatio} aria-label="长度下限"
-                    onChange={(e) => setSynthParams({ minRatio: Number(e.target.value) })}
-                  />
-                </ParamRow>
-                <ParamRow label="切分长度" value={`${p.sentMinLen} 字`} hint="越小首包越快，但语调更碎">
-                  <input
-                    className="md-slider" type="range" min={6} max={60} step={2}
-                    value={p.sentMinLen} aria-label="切分长度"
-                    onChange={(e) => setSynthParams({ sentMinLen: Number(e.target.value) })}
-                  />
-                </ParamRow>
-                <div className="synth-adv-switch">
-                  <Switch
-                    on={p.textFrontend}
-                    onChange={(v) => setSynthParams({ textFrontend: v })}
-                    label="文本正则化"
-                  />
-                  <span>
-                    <b>文本正则化</b>
-                    <em>数字、日期、符号自动转换成读法；关掉后由模型自己猜</em>
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="synth-param-foot">
-            <span>只作用于本次合成</span>
-            <button className="cs-text sm" onClick={() => setView('stream')}>
-              对外接口在「对外服务」
-            </button>
-          </div>
-          </Collapse>
-        </section>
-        ) : (
-          <CloudParams />
-        )}
         </div>
 
         {/* ---------- voice + result ---------- */}
@@ -560,29 +292,29 @@ export function SynthPage() {
                 声音广场
               </button>
             </div>
-            <div className="synth-voices" role="listbox" aria-label="选择音色">
-              {orderedVoices.map((v) => {
-                const on = v.id === currentVoiceId;
-                return (
-                  <button
-                    key={v.id}
-                    role="option"
-                    aria-selected={on}
-                    className={`synth-voice ${on ? 'on' : ''}`}
-                    onClick={() => selectVoice(v.id)}
-                  >
-                    <span className="synth-voice-cover" style={coverTint(v.hue)}>
-                      <CoverArt name={v.name} hue={v.hue} kind={v.art} />
-                    </span>
-                    <span className="synth-voice-meta">
-                      <b>{v.name}</b>
-                      <span>{v.tags.join(' · ') || '自定义音色'}</span>
-                    </span>
-                    {on && <Check size={18} className="synth-voice-check" />}
-                  </button>
-                );
-              })}
-            </div>
+            <button
+              className="synth-current"
+              onClick={() => setVoiceOpen(true)}
+              aria-haspopup="dialog"
+              aria-label="选择音色"
+            >
+              {voice ? (
+                <>
+                  <span className="synth-current-cover" style={coverTint(voice.hue)}>
+                    <CoverArt name={voice.name} hue={voice.hue} kind={voice.art} />
+                  </span>
+                  <span className="synth-current-meta">
+                    <b>{voice.name}</b>
+                    <span>{voice.tags.join(' · ') || '自定义音色'}</span>
+                  </span>
+                  <span className="synth-current-change">
+                    更换音色<ChevronDown size={16} />
+                  </span>
+                </>
+              ) : (
+                <span className="synth-tone-empty">还没有可用音色</span>
+              )}
+            </button>
           </section>
           ) : (
             <CloudVoicePicker key={engine} />
@@ -609,8 +341,6 @@ export function SynthPage() {
                 <div className={`synth-prog-bar${genTotal > 1 ? '' : ' indet'}`}>
                   <i style={genTotal > 1 ? { width: `${pct}%` } : undefined} />
                 </div>
-                {/* one sentence is the smallest unit the model has, so short
-                    text has no honest percentage - show the clock instead */}
                 <span>
                   {genTotal > 1
                     ? `第 ${Math.max(1, genDone)}/${genTotal} ${engine === 'local' ? '句' : '段'} · ${pct}%`
@@ -661,15 +391,230 @@ export function SynthPage() {
             )}
           </section>
 
-          <button className="synth-service-link" onClick={() => setView('stream')}>
-            <span className="synth-card-icon"><Server size={18} /></span>
-            <span>
-              <b>对外服务</b>
-              <span>对外接口、鉴权与接入示例</span>
-            </span>
-          </button>
+          <section className="synth-quick">
+            <button className="synth-quick-row" onClick={() => setParamsOpen(true)}>
+              <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
+              <span className="synth-quick-txt">
+                <b>合成参数</b>
+                <span>{synthDirty ? '已调整 · 速度、音质与切句' : '默认 · 速度、音质与切句'}</span>
+              </span>
+            </button>
+            <div className="synth-quick-row">
+              <span className="synth-card-icon"><Zap size={18} /></span>
+              <span className="synth-quick-txt">
+                <b>流式合成</b>
+                <span>{localStream ? '逐句生成，边合成边播放' : '整段合成完再播放'}</span>
+              </span>
+              <HelpTip
+                label="流式合成：查看说明"
+                text="开启后模型每生成一句就立刻传回并播放，第一句出声更快；关闭后会把全部文字合成完再一次性播放。这只影响应用内的本地合成，「对外服务」接口的默认行为在那边单独设置。"
+              />
+              <Switch
+                on={localStream}
+                onChange={setLocalStream}
+                disabled={generating}
+                label="流式合成"
+              />
+            </div>
+            <button className="synth-quick-row" onClick={() => setView('stream')}>
+              <span className="synth-card-icon"><Server size={18} /></span>
+              <span className="synth-quick-txt">
+                <b>对外服务</b>
+                <span>对外接口、鉴权与接入示例</span>
+              </span>
+            </button>
+          </section>
         </div>
       </div>
+
+      {voiceOpen && <VoicePicker onClose={() => setVoiceOpen(false)} />}
+
+      {toneOpen && (
+        <div className="ovl-mask dialog-ovl no-chain" onClick={() => setToneOpen(false)}>
+          <div
+            className="tone-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="语气调音"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="synth-card-head">
+              <span className="synth-card-icon"><Wand2 size={18} /></span>
+              <b>语气调音</b>
+              <button className="cs-iconbtn" aria-label="关闭" onClick={() => setToneOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="tone-modal-body no-chain">
+              <ToneEditor />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {paramsOpen && (
+        <div className="ovl-mask dialog-ovl no-chain" onClick={() => setParamsOpen(false)}>
+          <div
+            className="params-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="合成参数"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="synth-card-head">
+              <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
+              <b>合成参数</b>
+              <HelpTip
+                label="合成参数：查看说明"
+                text="这里的每个值都直接对应后端的一次推理参数，只作用于本次合成。语速是波形级变速；推理步数越高音质越好但更慢；长度上下限限制单句生成的最长/最短时长。"
+              />
+              <span className={`synth-flag ${synthDirty ? 'on' : ''}`}>
+                {synthDirty ? '已调整' : '跟随服务默认'}
+              </span>
+              <button
+                className="cs-text sm synth-reset"
+                disabled={!synthDirty}
+                onClick={resetSynthParams}
+              >
+                <RotateCcw size={16} />恢复默认
+              </button>
+              <button className="cs-iconbtn" aria-label="关闭" onClick={() => setParamsOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="params-modal-body no-chain">
+              <div className="synth-params">
+                <ParamRow label="语速" value={`${p.speed.toFixed(2)}×`} hint="波形级变速，1.00 为原速">
+                  <div className="synth-speed">
+                    <button className="synth-step" onClick={() => nudgeSpeed(-0.05)} aria-label="语速调慢" disabled={p.speed <= 0.5}>
+                      <Minus size={16} />
+                    </button>
+                    <input
+                      className="md-slider"
+                      type="range"
+                      min={0.5} max={2} step={0.05}
+                      value={p.speed}
+                      aria-label="语速"
+                      onChange={(e) => setSynthParams({ speed: Number(e.target.value) })}
+                    />
+                    <button className="synth-step" onClick={() => nudgeSpeed(0.05)} aria-label="语速调快" disabled={p.speed >= 2}>
+                      <Plus size={16} />
+                    </button>
+                  </div>
+                </ParamRow>
+
+                <ParamRow
+                  label="随机种子"
+                  value={p.seed === null ? '每次随机' : String(p.seed)}
+                  hint="固定后相同文本与参数可复现同一段音频"
+                >
+                  <div className="synth-seed">
+                    <input
+                      className="synth-input"
+                      type="number"
+                      min={0}
+                      max={99999999}
+                      step={1}
+                      value={p.seed ?? ''}
+                      placeholder="留空 = 每次随机"
+                      aria-label="随机种子"
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === '') { setSynthParams({ seed: null }); return; }
+                        const n = Math.max(0, Math.min(99999999, Math.floor(Number(v) || 0)));
+                        setSynthParams({ seed: n });
+                      }}
+                    />
+                    <button className="cs-ghost sm" onClick={rollSeed}>
+                      <Dices size={16} />掷一个
+                    </button>
+                    {p.seed !== null && (
+                      <button className="cs-iconbtn sm" onClick={() => setSynthParams({ seed: null })} aria-label="清除种子" title="清除种子">
+                        <X size={16} />
+                      </button>
+                    )}
+                  </div>
+                </ParamRow>
+
+                <button
+                  className={`synth-disclose ${advOpen ? 'open' : ''}`}
+                  aria-expanded={advOpen}
+                  onClick={() => setAdvOpen((v) => !v)}
+                >
+                  <span>高级参数</span>
+                  <em>
+                    推理 {p.flowSteps} 步 · Top-K {p.topK} · 长度 {p.minRatio}–{p.maxRatio}× · 切分 {p.sentMinLen} 字
+                    {p.textFrontend ? '' : ' · 正则化关'}
+                  </em>
+                  <ChevronDown size={18} className="synth-disclose-chevron" />
+                </button>
+
+                {advOpen && (
+                  <div className="synth-adv">
+                    <ParamRow label="推理步数" value={String(p.flowSteps)} hint="流匹配解码步数，越高越精细">
+                      <input
+                        className="md-slider" type="range" min={4} max={20} step={1}
+                        value={p.flowSteps} aria-label="推理步数"
+                        onChange={(e) => setSynthParams({ flowSteps: Number(e.target.value) })}
+                      />
+                    </ParamRow>
+                    <ParamRow label="采样 Top-K" value={String(p.topK)} hint="LLM 每步采样的候选范围">
+                      <input
+                        className="md-slider" type="range" min={1} max={100} step={1}
+                        value={p.topK} aria-label="采样 Top-K"
+                        onChange={(e) => setSynthParams({ topK: Number(e.target.value) })}
+                      />
+                    </ParamRow>
+                    <ParamRow label="长度上限" value={`${p.maxRatio}×`} hint="语音 / 文本 token 最大比">
+                      <input
+                        className="md-slider" type="range" min={2} max={60} step={1}
+                        value={p.maxRatio} aria-label="长度上限"
+                        onChange={(e) => setSynthParams({ maxRatio: Number(e.target.value) })}
+                      />
+                    </ParamRow>
+                    <ParamRow label="长度下限" value={`${p.minRatio}×`} hint="最小比，太低会吞字">
+                      <input
+                        className="md-slider" type="range" min={1} max={20} step={1}
+                        value={p.minRatio} aria-label="长度下限"
+                        onChange={(e) => setSynthParams({ minRatio: Number(e.target.value) })}
+                      />
+                    </ParamRow>
+                    <ParamRow label="切分长度" value={`${p.sentMinLen} 字`} hint="越小首包越快，但语调更碎">
+                      <input
+                        className="md-slider" type="range" min={6} max={60} step={2}
+                        value={p.sentMinLen} aria-label="切分长度"
+                        onChange={(e) => setSynthParams({ sentMinLen: Number(e.target.value) })}
+                      />
+                    </ParamRow>
+                    <div className="synth-adv-switch">
+                      <Switch
+                        on={p.textFrontend}
+                        onChange={(v) => setSynthParams({ textFrontend: v })}
+                        label="文本正则化"
+                      />
+                      <span>
+                        <b>文本正则化</b>
+                        <em>数字、日期、符号自动转换成读法；关掉后由模型自己猜</em>
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="synth-param-foot">
+                <span>只作用于本次合成</span>
+                <button
+                  className="cs-text sm"
+                  onClick={() => { setParamsOpen(false); setView('stream'); }}
+                >
+                  对外接口在「对外服务」
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
