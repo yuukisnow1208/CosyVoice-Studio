@@ -149,7 +149,7 @@ node scripts/cloud-e2e.mjs # 端到端（本地 mock，无需真实 Key）
 ```
 
 - 前端：React + TypeScript + Electron，Material 3 设计体系
-- 推理后端：见姊妹仓库 [yuukisnow1208/CosyVoice](https://github.com/yuukisnow1208/CosyVoice)（在 [QwenAudio/CosyVoice](https://github.com/QwenAudio/CosyVoice) 上游基础上的服务化 fork）
+- 推理后端：见仓库 [yuukisnow1208/CosyVoice](https://github.com/yuukisnow1208/CosyVoice)（在 [QwenAudio/CosyVoice](https://github.com/QwenAudio/CosyVoice) 上游基础上的服务化 fork）
 - 模型与环境托管：[ModelScope · yuukisnow/cosyvoice-studio-env](https://modelscope.cn/models/yuukisnow/cosyvoice-studio-env)
 
 ## 🙏 致谢
