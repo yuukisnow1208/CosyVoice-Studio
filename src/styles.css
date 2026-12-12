@@ -1436,7 +1436,9 @@
 .cs-dd-chev { flex: none; color: var(--md-on-surface-variant); transition: transform var(--dur-short) var(--ease-standard); }
 .cs-dd-btn.open .cs-dd-chev { transform: rotate(180deg); }
 .cs-dd-pop {
-  position: absolute; left: 0; top: calc(100% + 6px); z-index: 70;
+  /* portals to #app; must clear .ovl-mask (200), which hosts the voice picker
+     and parameter dialogs, or the menu is drawn behind the dialog scrim. */
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 260;
   min-width: 200px; max-width: 264px; max-height: 352px; overflow-y: auto;
   display: flex; flex-direction: column; gap: 2px; padding: 8px;
   background: var(--md-surface-container); border-radius: var(--shape-r);
@@ -1576,6 +1578,8 @@
 /* Three panes side by side: the 1280×800 window shows the whole wizard at
    once. Narrower windows use two columns and may scroll. */
 .clone-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.clone-lock { display: flex; justify-content: center; }
+.clone-lock > .clone-card { width: min(720px, 100%); margin-bottom: 0; }
 .clone-col { display: contents; min-width: 0; }
 .clone-card {
   background: var(--md-surface-container-lowest); border: 1px solid var(--md-outline-variant);
@@ -2383,6 +2387,76 @@ button.synth-quick-row:hover { background: var(--md-surface-container-low); }
   border-radius: var(--shape-r);
   background: var(--md-primary); color: var(--md-on-primary);
 }
+/* cloud rows carry a sibling audition button, so reserve room on the right */
+.voice-pick-cell { position: relative; display: flex; min-width: 0; }
+.voice-pick-cell > .voice-pick-tile { flex: 1; padding-right: 38px; }
+.voice-pick-cell > .voice-pick-tile.on { padding-right: 42px; }
+.voice-pick-audition {
+  position: absolute; right: 7px; top: 7px; z-index: 1;
+  width: 26px; height: 26px; display: grid; place-items: center;
+  border-radius: 50%;
+  background: var(--md-surface-container-high); color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant);
+  transition: background var(--dur-short) var(--ease-standard), color var(--dur-short) var(--ease-standard);
+}
+.voice-pick-audition:hover { background: var(--md-surface-container-highest); }
+.voice-pick-audition.playing { background: var(--md-primary); color: var(--md-on-primary); border-color: var(--md-primary); }
+.voice-pick-cell.on .voice-pick-audition { background: var(--md-surface); color: var(--md-on-surface); border-color: var(--md-surface); }
+.voice-pick-cell.on .voice-pick-audition.playing { background: var(--md-primary); color: var(--md-on-primary); border-color: var(--md-primary); }
+.voice-pick-badge {
+  display: inline-block; margin-left: 6px; padding: 0 5px;
+  font-style: normal; font-size: 10px; line-height: 16px; font-weight: 600;
+  vertical-align: 1px; border-radius: 4px;
+  background: var(--md-error-container); color: var(--md-on-error-container);
+}
+.voice-pick-cell.on .voice-pick-badge { background: var(--md-error); color: var(--md-on-error); }
+.cloud-voice-state {
+  align-self: center; flex: none; padding: 4px 8px;
+  font-size: 12px; line-height: 16px; border-radius: var(--shape-r);
+  background: var(--md-surface-container-high); color: var(--md-on-surface-variant);
+}
+.cloud-voice-state.denied, .cloud-voice-state.error, .cloud-voice-state.missing {
+  background: var(--md-error-container); color: var(--md-on-error-container);
+}
+.cloud-catalog-note {
+  flex: none; margin: 0; padding: 8px 20px;
+  font-size: 12px; line-height: 17px;
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-container-low);
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+.cloud-catalog-note.bad { background: var(--md-error-container); color: var(--md-on-error-container); }
+
+/* ---------- cloud service gate ---------- */
+.cloud-unavailable {
+  display: flex; align-items: flex-start; gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--md-outline-variant); border-radius: var(--shape-r);
+  background: var(--md-surface-container-low);
+}
+.cloud-unavailable.compact { padding: 12px; gap: 10px; }
+.cloud-unavailable-icon {
+  width: 38px; height: 38px; flex: none; display: grid; place-items: center;
+  border-radius: var(--shape-squircle);
+  background: var(--md-surface-container-high); color: var(--md-primary);
+}
+.cloud-unavailable.bad .cloud-unavailable-icon { background: var(--md-error-container); color: var(--md-on-error-container); }
+.cloud-unavailable-copy { flex: 1; min-width: 0; }
+.cloud-unavailable-copy b { display: block; font-size: 14px; line-height: 20px; font-weight: 600; }
+.cloud-unavailable-copy p { margin: 4px 0 0; font-size: 12px; line-height: 18px; color: var(--md-on-surface-variant); }
+.cloud-unavailable-copy em {
+  display: -webkit-box; margin-top: 4px; overflow: hidden;
+  font-style: normal; font-size: 11px; line-height: 16px;
+  color: var(--md-error); -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.cloud-unavailable-actions { flex: none; display: flex; flex-direction: column; gap: 6px; align-self: center; }
+/* an error message needs the width; put its actions on their own row */
+.cloud-unavailable.bad { flex-wrap: wrap; }
+.cloud-unavailable.bad .cloud-unavailable-actions {
+  width: 100%; flex-direction: row; justify-content: flex-end;
+  padding-left: 52px; align-self: flex-end;
+}
+.cloud-unavailable-actions .cs-ghost, .cloud-unavailable-actions .cs-tonal { white-space: nowrap; }
 
 /* ---------- tone / parameters dialogs ---------- */
 .tone-modal, .params-modal {

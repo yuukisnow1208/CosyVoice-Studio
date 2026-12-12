@@ -83,7 +83,6 @@ export interface SystemInfo {
   python: string;
   pytorch: string;
   cuda_runtime: string;
-  rocm: string;
   driver: string;
   onnxruntime: string;
   torch_alloc_gb: number;

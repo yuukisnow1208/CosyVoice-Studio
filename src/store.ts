@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, SecretId, CloudTestRequest, CloudTestResult, AsrRequest, AsrResult, VolcParams, AliParams, MinimaxParams, CloudTtsRequest, CloudCloneRequest, CloudCloneResult, CloudEngineId, PolishOk, SynthMode, VcParams, VcSource, VcSegment } from './types';
+import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, SecretId, CloudTestRequest, CloudTestResult, AsrRequest, AsrResult, VolcParams, AliParams, MinimaxParams, CloudTtsRequest, CloudCloneRequest, CloudCloneResult, CloudEngineId, PolishOk, SynthMode, VcParams, VcSource, VcSegment, CloudCatalogRequest, CloudAuditionRequest, CloudAuditionResult, CloudVoiceStatus } from './types';
 import type { KeepMode, DevicePref, DeviceEntry, SystemInfo, GenParams, GenMetrics, ServiceConfig, HealthPayload, EngineId, EngineEntry, StreamHandlers } from './api';
 import { INSTRUCT_CHIPS, SYNTH_DEFAULTS, VC_DEFAULTS } from './types';
 import * as api from './api';
@@ -16,6 +16,8 @@ import {
   addCloudVoiceRecord, loadCloudVoices, removeCloudVoiceRecord, saveCloudVoices,
 } from './cloud/cloudVoices';
 import type { CloudVoiceRecord } from './cloud/cloudVoices';
+import type { CloudCatalogState, CloudVoiceProbe } from './cloud/service';
+import { voiceStatusKey } from './cloud/service';
 import { acceptPatch, buildPolishRequest } from './cloud/polish';
 import type { PolishOpts } from './cloud/polish';
 import { planCuts } from './cloud/v2v';
@@ -25,6 +27,16 @@ type View = 'square' | 'synth' | 'stream' | 'clone' | 'history' | 'downloads' | 
 
 const SAMPLE_RATE = 24000;
 const WAVE_BARS = 48;
+const CATALOG_TTL_MS = 5 * 60_000;
+const catalogInflight = new Map<CloudEngineId, Promise<void>>();
+
+function withoutProvider<T>(record: Record<string, T>, provider: CloudEngineId): Record<string, T> {
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key !== provider && !key.startsWith(`${provider}:`)) next[key] = value;
+  }
+  return next;
+}
 
 function buildWaveBars(rms: number[]): number[] {
   // Fractional windows: with 48 fixed buckets the sample count is rarely 48 —
@@ -289,6 +301,14 @@ interface StudioState {
   minimaxParams: MinimaxParams;
   /** cloned cloud voices saved on this machine: label, provider and voice id */
   cloudVoices: CloudVoiceRecord[];
+  /** account catalogues keyed by provider; cleared when keys or endpoints change */
+  cloudCatalogs: Partial<Record<CloudEngineId, CloudCatalogState>>;
+  /** per-voice audition/probe results keyed `${provider}:${voiceId}` */
+  cloudVoiceStatus: Record<string, CloudVoiceProbe>;
+  loadCloudCatalog(provider: CloudEngineId, force?: boolean): Promise<void>;
+  setCloudVoiceStatus(provider: CloudEngineId, voiceId: string, status: CloudVoiceStatus, detail?: string): void;
+  auditionCloudVoice(req: CloudAuditionRequest): Promise<CloudAuditionResult>;
+  cancelCloudAudition(reqId: string): Promise<boolean>;
   cloneCloudVoice(req: CloudCloneRequest): Promise<CloudCloneResult>;
   removeCloudVoice(engine: CloudEngineId, id: string): void;
   /** make a saved cloud voice current (also restores Ali's bound model) */
@@ -909,6 +929,8 @@ export const useStudio = create<StudioState>((set, get) => ({
   aliParams: initialAliParams,
   minimaxParams: initialMinimaxParams,
   cloudVoices: loadCloudVoices(),
+  cloudCatalogs: {},
+  cloudVoiceStatus: {},
   lastSampleRate: SAMPLE_RATE,
   ignoredTags: [],
   runLabel: null,
@@ -1075,7 +1097,17 @@ export const useStudio = create<StudioState>((set, get) => ({
     const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
     if (!bridge) return { ok: false, message: '需要在桌面版中保存 API Key' };
     try {
-      set({ cloud: await bridge.setSecret(id, value) });
+      const next = await bridge.setSecret(id, value);
+      const provider = id === 'volc' || id === 'ali' || id === 'minimax' ? id : null;
+      if (provider) {
+        set((s) => ({
+          cloud: next,
+          cloudCatalogs: withoutProvider(s.cloudCatalogs, provider),
+          cloudVoiceStatus: withoutProvider(s.cloudVoiceStatus, provider),
+        }));
+      } else {
+        set({ cloud: next });
+      }
       return { ok: true, message: '' };
     } catch (e) {
       // drop the Electron invoke wrapper so the user sees "Key 格式不对";
@@ -1094,7 +1126,11 @@ export const useStudio = create<StudioState>((set, get) => ({
     const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
     if (!bridge) return { ok: false, message: '需要在桌面版中保存设置' };
     try {
-      set({ cloud: await bridge.setPrefs(patch) });
+      const next = await bridge.setPrefs(patch);
+      const endpointChanged = patch.aliRegion !== undefined || patch.aliWorkspace !== undefined
+        || patch.minimaxRegion !== undefined || patch.minimaxGroupId !== undefined;
+      if (endpointChanged) set({ cloud: next, cloudCatalogs: {}, cloudVoiceStatus: {} });
+      else set({ cloud: next });
       return { ok: true, message: '' };
     } catch (e) {
       const raw = e instanceof Error ? e.message : '';
@@ -1141,6 +1177,149 @@ export const useStudio = create<StudioState>((set, get) => ({
       return await bridge.asrTest();
     } catch {
       return { ok: false, message: '语音识别连接测试失败' };
+    }
+  },
+  loadCloudCatalog: async (provider, force = false) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) return;
+    const st = get();
+    if (!st.cloud?.secrets?.[provider]?.set) {
+      set((s) => ({
+        cloudCatalogs: withoutProvider(s.cloudCatalogs, provider),
+        cloudVoiceStatus: withoutProvider(s.cloudVoiceStatus, provider),
+      }));
+      return;
+    }
+
+    const existing = st.cloudCatalogs[provider];
+    if (!force && existing) {
+      if (existing.status === 'checking' || existing.status === 'error') return;
+      if (Date.now() - existing.fetchedAt < CATALOG_TTL_MS) return;
+    }
+    const running = catalogInflight.get(provider);
+    if (running && !force) return running;
+
+    const req: CloudCatalogRequest = { provider };
+    if (provider === 'volc') req.voiceId = st.volcParams.voiceId;
+    else if (provider === 'ali') req.model = st.aliParams.model;
+    else req.model = st.minimaxParams.model;
+
+    set((s) => ({
+      cloudCatalogs: {
+        ...s.cloudCatalogs,
+        [provider]: {
+          status: 'checking',
+          voices: existing?.voices ?? [],
+          fetchedAt: existing?.fetchedAt ?? 0,
+          supported: existing?.supported ?? false,
+          probe: existing?.probe,
+        },
+      },
+    }));
+
+    const task: Promise<void> = (async () => {
+      try {
+        const res = await bridge.catalog(req);
+        if (!res.ok) {
+          set((s) => ({
+            cloudCatalogs: {
+              ...s.cloudCatalogs,
+              [provider]: {
+                status: 'error',
+                voices: [],
+                fetchedAt: 0,
+                supported: false,
+                message: res.message,
+                detail: res.detail,
+                code: res.code,
+              },
+            },
+          }));
+          return;
+        }
+        set((s) => {
+          const statuses = { ...s.cloudVoiceStatus };
+          if (res.probe) {
+            statuses[voiceStatusKey(provider, res.probe.id)] = {
+              status: res.probe.status,
+              detail: res.probe.detail,
+            };
+          }
+          return {
+            cloudCatalogs: {
+              ...s.cloudCatalogs,
+              [provider]: {
+                status: 'ready',
+                voices: res.voices,
+                fetchedAt: res.fetchedAt,
+                supported: res.supported,
+                message: res.message,
+                probe: res.probe,
+              },
+            },
+            cloudVoiceStatus: statuses,
+          };
+        });
+      } catch {
+        set((s) => ({
+          cloudCatalogs: {
+            ...s.cloudCatalogs,
+            [provider]: {
+              status: 'error',
+              voices: [],
+              fetchedAt: 0,
+              supported: false,
+              message: '读取账号音色失败，请稍后再试',
+              code: 'server',
+            },
+          },
+        }));
+      }
+    })();
+    catalogInflight.set(provider, task);
+    void task.finally(() => {
+      if (catalogInflight.get(provider) === task) catalogInflight.delete(provider);
+    });
+    return task;
+  },
+  setCloudVoiceStatus: (provider, voiceId, status, detail) => {
+    set((s) => ({
+      cloudVoiceStatus: {
+        ...s.cloudVoiceStatus,
+        [voiceStatusKey(provider, voiceId)]: { status, detail },
+      },
+    }));
+  },
+  auditionCloudVoice: async (req) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) {
+      return { ok: false, code: 'no_key', message: '需要在桌面版中试听云端音色' };
+    }
+    const provider = req.provider;
+    const voiceId = provider === 'ali' ? req.params.voice : req.params.voiceId;
+    let res: CloudAuditionResult;
+    try {
+      res = await bridge.audition(req);
+    } catch {
+      res = { ok: false, code: 'server', message: '试听失败，请稍后再试' };
+    }
+    if (res.ok) {
+      get().setCloudVoiceStatus(provider, voiceId, 'available');
+    } else if (res.code !== 'cancelled') {
+      const status: CloudVoiceStatus = res.code === 'forbidden'
+        ? 'denied'
+        : res.code === 'not_found' ? 'missing' : 'error';
+      get().setCloudVoiceStatus(provider, voiceId, status, res.detail);
+    }
+    return res;
+  },
+  cancelCloudAudition: async (reqId) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) return false;
+    try {
+      return (await bridge.auditionCancel(reqId)).ok;
+    } catch {
+      return false;
     }
   },
   cloneCloudVoice: async (req) => {
@@ -1345,6 +1524,15 @@ export const useStudio = create<StudioState>((set, get) => ({
         : st.cloud.secrets.ali.set;
       if (!asrKey) {
         set({ vcError: '云端语音转换需要语音识别 API Key，请先在「设置 → 云端服务」填写' });
+        return;
+      }
+      const catalog = st.cloudCatalogs[engine];
+      if (catalog?.status !== 'ready') {
+        set({
+          vcError: catalog?.status === 'error'
+            ? `${cloudEngineShort(engine)} 服务不可用，请检查 API 设置`
+            : `正在验证 ${cloudEngineShort(engine)} API，请稍候…`,
+        });
         return;
       }
     }
@@ -1662,6 +1850,23 @@ export const useStudio = create<StudioState>((set, get) => ({
     // The local engine needs its backend (and a voice); a cloud engine runs
     // even when the local server is stopped.
     if (engine === 'local' && !voice) return;
+    if (engine !== 'local' && !st.cloud?.secrets?.[engine]?.set) {
+      set({ timeLabel: `还没有接入 ${cloudEngineShort(engine)} API，请先在设置中填写 Key` });
+      return;
+    }
+    // The key is the service switch, but a key alone is not enough: the run
+    // may only start once the account catalog has been read and verified.
+    if (engine !== 'local') {
+      const catalog = st.cloudCatalogs[engine];
+      if (catalog?.status !== 'ready') {
+        set({
+          timeLabel: catalog?.status === 'error'
+            ? `${cloudEngineShort(engine)} 服务不可用，请检查 API 设置`
+            : `正在验证 ${cloudEngineShort(engine)} API，请稍候…`,
+        });
+        return;
+      }
+    }
     if (engine !== 'local' && st.text.length > CLOUD_MAX_CHARS) {
       set({ timeLabel: `云端单次最多 ${CLOUD_MAX_CHARS} 字` });
       return;

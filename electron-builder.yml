@@ -32,6 +32,7 @@ win:
   signAndEditExecutable: false
   artifactName: CosyVoice_Studio_${version}_Beta_Setup.${ext}
 nsis:
+  include: build/installer.nsh
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

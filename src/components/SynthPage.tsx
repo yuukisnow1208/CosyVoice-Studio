@@ -11,15 +11,20 @@ import { HelpTip } from './HelpTip';
 import { Dropdown } from './Dropdown';
 import { Switch } from './Switch';
 import { CloudExpression } from './CloudExpression';
-import { CloudParams } from './CloudParams';
+import { CloudParamsModal } from './CloudParams';
+import { CloudUnavailable } from './CloudUnavailable';
 import { CloudVoicePicker } from './CloudVoicePicker';
 import { PolishButton, PolishPanel } from './PolishPanel';
 import { ToneEditor, toneSig } from './ToneEditor';
 import { VoicePicker } from './VoicePicker';
 import { VcSourceCard } from './VcSourceCard';
 import { VcParamsModal } from './VcParamsModal';
-import { ENGINE_OPTIONS, canSynthesize, cloudEngineShort, cloudVoiceName } from '../cloud/engines';
+import {
+  ALI_DEFAULTS, ENGINE_OPTIONS, MINIMAX_DEFAULTS, VOLC_DEFAULTS,
+  canSynthesize, cloudEngineShort, cloudVoiceName,
+} from '../cloud/engines';
 import { cloudVoiceMeta } from '../cloud/voiceMeta';
+import { cloudServiceGate } from '../cloud/service';
 import type { TtsEngineId } from '../types';
 
 const BARS = 48;
@@ -56,6 +61,7 @@ export function SynthPage() {
     localStream, setLocalStream,
     status, genProgress, genTotal, genDone, generate, serverOnline, lastRunSeed,
     engine, cloud, setEngine, volcParams, aliParams, minimaxParams, ignoredTags, runLabel,
+    cloudCatalogs, loadCloudCatalog,
     waveBars, playedRatio, timeLabel, paused, hasAudio,
     togglePlay, replay, downloadWav, lastMetrics, setView,
     tonePresets, theme,
@@ -72,6 +78,7 @@ export function SynthPage() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [toneOpen, setToneOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
+  const [cloudParamsOpen, setCloudParamsOpen] = useState(false);
   const [vcParamsOpen, setVcParamsOpen] = useState(false);
   const generating = status === 'generating';
   const playing = status === 'playing';
@@ -82,7 +89,6 @@ export function SynthPage() {
   const voice = voices.find((v) => v.id === currentVoiceId) || voices[0];
   // cloud header: engine picker left of the primary button, plus a key hint
   const cloudProvider = engine === 'volc' || engine === 'ali' || engine === 'minimax' ? engine : null;
-  const cloudName = engine === 'volc' ? '火山引擎' : engine === 'ali' ? '百炼' : engine === 'minimax' ? 'MiniMax' : '';
   const cloudVoiceIdOf = (e: typeof engine) =>
     (e === 'volc' ? volcParams.voiceId : e === 'ali' ? aliParams.voice : minimaxParams.voiceId);
   const cloudMeta = cloudProvider
@@ -90,13 +96,23 @@ export function SynthPage() {
     : null;
   const cloudVoiceMode = cloudMeta !== null;
   const cloudKeySet = cloudProvider !== null && !!cloud?.secrets[cloudProvider]?.set;
-  const needsKey = cloudProvider !== null && !cloudKeySet;
+  const cloudCatalog = cloudProvider ? cloudCatalogs[cloudProvider] : undefined;
+  const cloudGate = cloudProvider ? cloudServiceGate(cloudProvider, cloud, cloudCatalog) : null;
+  const cloudReady = cloudGate?.state === 'ready';
+  const cloudParamsDirty = cloudProvider !== null && JSON.stringify(
+    engine === 'volc' ? volcParams : engine === 'ali' ? aliParams : minimaxParams,
+  ) !== JSON.stringify(
+    engine === 'volc' ? VOLC_DEFAULTS : engine === 'ali' ? ALI_DEFAULTS : MINIMAX_DEFAULTS,
+  );
   const asrKeySet = !!cloud && (cloud.prefs.asrKeyMode === 'custom'
     ? cloud.secrets.asr.set
     : cloud.secrets.ali.set);
-  const needsAsrKey = isVc && cloudProvider !== null && !asrKeySet;
-  const canCloudVc = cloudProvider !== null && cloudKeySet && asrKeySet;
-  const canGenerate = canSynthesize({ engine, serverOnline, cloud }) && (text.trim().length > 0 || generating);
+  const needsAsrKey = isVc && cloudProvider !== null && cloudReady && !asrKeySet;
+  const canCloudVc = cloudProvider !== null && cloudReady && asrKeySet;
+  const canGenerate = (cloudProvider !== null
+    ? cloudReady
+    : canSynthesize({ engine, serverOnline, cloud }))
+    && (text.trim().length > 0 || generating);
   const canConvert = engine === 'local'
     ? (!!vcSource && !vcUploading && serverOnline)
     : (!!vcSource && !vcUploading && canCloudVc);
@@ -123,29 +139,42 @@ export function SynthPage() {
   };
 
   useEffect(() => {
-    if (!voiceOpen && !toneOpen && !paramsOpen && !vcParamsOpen) return;
+    if (!cloudProvider || !cloudKeySet || cloudCatalog) return;
+    void loadCloudCatalog(cloudProvider);
+  }, [cloudProvider, cloudKeySet, cloudCatalog, loadCloudCatalog]);
+
+  useEffect(() => {
+    if (!cloudProvider || cloudReady) return;
+    setVoiceOpen(false);
+    setCloudParamsOpen(false);
+  }, [cloudProvider, cloudReady]);
+
+  useEffect(() => {
+    if (!voiceOpen && !toneOpen && !paramsOpen && !cloudParamsOpen && !vcParamsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setVoiceOpen(false);
       setToneOpen(false);
       setParamsOpen(false);
+      setCloudParamsOpen(false);
       setVcParamsOpen(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [voiceOpen, toneOpen, paramsOpen, vcParamsOpen]);
+  }, [voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen]);
 
   useEffect(() => {
     if (!isVc) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
-      if (voiceOpen || toneOpen || paramsOpen || vcParamsOpen) return;
+      if (voiceOpen || toneOpen || paramsOpen || cloudParamsOpen || vcParamsOpen) return;
       e.preventDefault();
+      if (!canRun) return;
       void runVc();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isVc, runVc, voiceOpen, toneOpen, paramsOpen, vcParamsOpen]);
+  }, [isVc, canRun, runVc, voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen]);
 
   const rememberCaret = () => {
     const el = taRef.current;
@@ -238,12 +267,21 @@ export function SynthPage() {
               </div>
             </div>
             <span className="synth-kbd">
-              {needsKey ? (
+              {cloudGate && cloudGate.state !== 'ready' ? (
                 <>
-                  还没有填写 {cloudName} API Key
-                  <button className="cs-text sm synth-key-link" onClick={() => setView('settings')}>
-                    去设置
-                  </button>
+                  {cloudGate.message}
+                  {cloudGate.state === 'no-key' ? (
+                    <button className="cs-text sm synth-key-link" onClick={() => setView('settings')}>
+                      去接入
+                    </button>
+                  ) : cloudGate.state === 'error' ? (
+                    <button
+                      className="cs-text sm synth-key-link"
+                      onClick={() => void loadCloudCatalog(cloudGate.provider, true)}
+                    >
+                      重新验证
+                    </button>
+                  ) : null}
                 </>
               ) : needsAsrKey ? (
                 <>
@@ -301,7 +339,12 @@ export function SynthPage() {
             onClick={rememberCaret}
             onKeyUp={rememberCaret}
             onBlur={rememberCaret}
-            onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void generate(); }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+              e.preventDefault();
+              if (!canRun) return;
+              if (isVc) void runVc(); else void generate();
+            }}
             placeholder="输入或粘贴要合成的文字…"
             aria-label="合成文本"
             spellCheck={false}
@@ -384,6 +427,17 @@ export function SynthPage() {
                 />
               )}
             </div>
+            {cloudProvider !== null && !cloudReady && cloudGate ? (
+              <CloudUnavailable
+                provider={cloudProvider}
+                state={cloudGate.state}
+                message={cloudGate.message}
+                detail={cloudGate.detail}
+                code={cloudGate.code}
+                onSettings={() => setView('settings')}
+                onRetry={() => void loadCloudCatalog(cloudProvider, true)}
+              />
+            ) : (
             <button
               className="synth-current"
               onClick={() => setVoiceOpen(true)}
@@ -420,6 +474,7 @@ export function SynthPage() {
                 <span className="synth-tone-empty">还没有可用音色</span>
               )}
             </button>
+            )}
           </section>
 
           <section className="synth-card">
@@ -434,11 +489,13 @@ export function SynthPage() {
                 voice && <span className="synth-count">{voice.name}</span>
               ) : runLabel ? (
                 <span className="synth-count">{runLabel}</span>
-              ) : (
+              ) : cloudReady ? (
                 <span className="synth-count">
                   {cloudVoiceName(engine, cloudVoiceIdOf(engine))}
                   {' · '}{cloudEngineShort(engine)}
                 </span>
+              ) : (
+                <span className="synth-count">{cloudEngineShort(engine)} · 未接入</span>
               )}
             </div>
 
@@ -504,7 +561,7 @@ export function SynthPage() {
             )}
           </section>
 
-          {isVc ? (
+          {isVc ? ((cloudProvider === null || cloudReady) ? (
           <section className="synth-quick">
             {cloudProvider !== null && (
               <div className="synth-quick-row">
@@ -555,7 +612,7 @@ export function SynthPage() {
               </span>
             </button>
           </section>
-          ) : engine === 'local' ? (
+          ) : null) : engine === 'local' ? (
           <section className="synth-quick">
             <button className="synth-quick-row" onClick={() => setParamsOpen(true)}>
               <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
@@ -589,17 +646,26 @@ export function SynthPage() {
               </span>
             </button>
           </section>
-          ) : (
-            <CloudParams />
-          )}
+          ) : cloudReady ? (
+          <section className="synth-quick">
+            <button className="synth-quick-row" onClick={() => setCloudParamsOpen(true)}>
+              <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
+              <span className="synth-quick-txt">
+                <b>合成参数</b>
+                <span>{cloudParamsDirty ? '已调整 · 语速、音量与高级参数' : '默认 · 语速、音量与高级参数'}</span>
+              </span>
+            </button>
+          </section>
+          ) : null}
         </div>
       </div>
 
-      {voiceOpen && (cloudVoiceMode ? (
+      {voiceOpen && cloudVoiceMode && cloudReady && (
         <CloudVoicePicker onClose={() => setVoiceOpen(false)} />
-      ) : (
+      )}
+      {voiceOpen && !cloudVoiceMode && (
         <VoicePicker onClose={() => setVoiceOpen(false)} />
-      ))}
+      )}
 
       {toneOpen && (
         <div className="ovl-mask dialog-ovl no-chain" onClick={() => setToneOpen(false)}>
@@ -786,6 +852,10 @@ export function SynthPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {cloudParamsOpen && cloudReady && !isVc && cloudProvider !== null && (
+        <CloudParamsModal onClose={() => setCloudParamsOpen(false)} />
       )}
 
       {vcParamsOpen && isVc && <VcParamsModal onClose={() => setVcParamsOpen(false)} />}

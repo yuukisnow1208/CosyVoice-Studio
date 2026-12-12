@@ -6,7 +6,10 @@ import * as path from 'node:path';
 import type { BrowserWindow } from 'electron';
 import type {
   AliModel,
+  AliParams,
   AsrResult,
+  CloudAuditionResult,
+  CloudCatalogResult,
   CloudCloneRequest,
   CloudCloneResult,
   CloudErrorCode,
@@ -32,6 +35,7 @@ import type { SynthOutcome, TtsSink } from './core';
 import { CloudError } from './core';
 import { aliSynthesize, aliTest, aliWsUrl } from './aliyun';
 import { asrTest, asrTranscribe, asrUrl } from './asr';
+import { cloudCatalog } from './catalog';
 import { cloudClone } from './clone';
 import { deepseekTest, polish as deepseekPolish } from './deepseek';
 import { sanitizeForEngine } from './markup';
@@ -46,9 +50,13 @@ const ASR_TIMEOUT_MS = 60_000;
 const ASR_TIMEOUT_MESSAGE = '语音识别超时，请稍后再试';
 /** Volc training can take a while; three providers share this budget. */
 const CLONE_TIMEOUT_MS = 120_000;
+const AUDITION_TIMEOUT_MS = 30_000;
+const AUDITION_TEXT = '你好，这是音色试听。';
 const EMPTY_AFTER_SANITIZE = '去掉不支持的标记后没有可合成的文字';
 const GENERIC_SYNTH_MESSAGE = '云端合成失败';
 const GENERIC_ASR_MESSAGE = '语音识别失败，请稍后再试';
+const GENERIC_CATALOG_MESSAGE = '读取账号音色失败，请稍后再试';
+const GENERIC_AUDITION_MESSAGE = '音色试听失败，请稍后再试';
 
 export interface CloudServiceDeps {
   store: ReturnType<typeof createSecretStore>;
@@ -65,6 +73,9 @@ export interface CloudService {
   asrCancel(id: string): { ok: boolean };
   asrTest(): Promise<CloudTestResult>;
   clone(req: unknown): Promise<CloudCloneResult>;
+  catalog(req: unknown): Promise<CloudCatalogResult>;
+  audition(req: unknown): Promise<CloudAuditionResult>;
+  auditionCancel(id: string): { ok: boolean };
 }
 
 // ---------------------------------------------------------------- helpers
@@ -153,6 +164,8 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
   const polishJobs = new Map<string, AbortController>();
   /** Only one transcription may run at a time; a new request cancels the old one. */
   let currentAsr: RunningJob | null = null;
+  /** Only one audition may run at a time; a new one cancels the old. */
+  let currentAudition: RunningJob | null = null;
 
   // -------------------------------------------------------------- tests
 
@@ -556,6 +569,206 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     }
   }
 
+  // -------------------------------------------------------------- account catalogue
+
+  async function runCatalog(req: unknown): Promise<CloudCatalogResult> {
+    const raw = req as { provider?: unknown; voiceId?: unknown } | null;
+    const provider = raw?.provider;
+    if (provider !== 'volc' && provider !== 'ali' && provider !== 'minimax') {
+      return {
+        ok: false, provider: 'volc', code: 'bad_request', message: '不支持的服务',
+      };
+    }
+
+    const apiKey = store.get(provider);
+    if (!apiKey) {
+      return { ok: false, provider, code: 'no_key', message: noKeyMessage(provider) };
+    }
+    const voiceId = typeof raw?.voiceId === 'string' ? raw.voiceId.trim() : '';
+    if (provider === 'volc' && !voiceId) {
+      return { ok: false, provider, code: 'bad_request', message: '音色 ID 不对' };
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, TEST_TIMEOUT_MS);
+
+    try {
+      return await cloudCatalog({
+        provider,
+        apiKey,
+        prefs: store.prefs(),
+        voiceId,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (timedOut) {
+        return { ok: false, provider, code: 'timeout', message: TEST_TIMEOUT_MESSAGE };
+      }
+      if (controller.signal.aborted) {
+        return { ok: false, provider, code: 'cancelled', message: '已取消读取音色' };
+      }
+      if (error instanceof CloudError) {
+        const fail: CloudCatalogResult = {
+          ok: false, provider, code: error.code, message: error.message,
+        };
+        if (error.detail) fail.detail = error.detail;
+        return fail;
+      }
+      return { ok: false, provider, code: 'server', message: GENERIC_CATALOG_MESSAGE };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // -------------------------------------------------------------- audition
+
+  function auditionFail(code: CloudErrorCode, message: string, detail?: string): CloudAuditionResult {
+    const fail: CloudAuditionResult = { ok: false, code, message };
+    if (detail) fail.detail = detail;
+    return fail;
+  }
+
+  async function runAudition(req: unknown): Promise<CloudAuditionResult> {
+    if (!req || typeof req !== 'object' || Array.isArray(req)) {
+      return auditionFail('bad_request', '试听请求格式不对');
+    }
+    const raw = req as Record<string, unknown>;
+    const provider = raw.provider;
+    if (provider !== 'volc' && provider !== 'ali' && provider !== 'minimax') {
+      return auditionFail('bad_request', '不支持的服务');
+    }
+    const reqId = typeof raw.reqId === 'string' ? raw.reqId : '';
+    if (!reqId || reqId.length > 64) return auditionFail('bad_request', '试听任务 ID 格式不对');
+
+    const params = raw.params;
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      return auditionFail('bad_request', '试听参数不对');
+    }
+    const p = params as Record<string, unknown>;
+    const voice = provider === 'ali' ? p.voice : p.voiceId;
+    if (typeof voice !== 'string' || !voice.trim()) {
+      return auditionFail('bad_request', '音色 ID 格式不对');
+    }
+    const rates: readonly number[] = provider === 'volc'
+      ? VOLC_SAMPLE_RATES
+      : provider === 'minimax' ? MINIMAX_SAMPLE_RATES : ALI_SAMPLE_RATES;
+    if (typeof p.sampleRate !== 'number' || !rates.includes(p.sampleRate)) {
+      return auditionFail('bad_request', '采样率不支持');
+    }
+
+    const apiKey = store.get(provider);
+    if (!apiKey) return auditionFail('no_key', noKeyMessage(provider));
+
+    const previous = currentAudition;
+    if (previous) previous.controller.abort();
+    const job: RunningJob = { jobId: reqId, controller: new AbortController() };
+    currentAudition = job;
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      job.controller.abort();
+    }, AUDITION_TIMEOUT_MS);
+
+    let sampleRate = p.sampleRate;
+    const parts: Uint8Array[] = [];
+    let carry: number | null = null;
+    let bytes = 0;
+    const sink: TtsSink = {
+      start(info) {
+        if (info.sampleRate > 0) sampleRate = info.sampleRate;
+      },
+      chunk(pcm) {
+        let buf: Uint8Array;
+        if (carry !== null) {
+          buf = new Uint8Array(1 + pcm.length);
+          buf[0] = carry;
+          buf.set(pcm, 1);
+          carry = null;
+        } else {
+          buf = pcm;
+        }
+        if (buf.length === 0) return;
+        if (buf.length % 2 === 1) {
+          carry = buf[buf.length - 1];
+          buf = buf.subarray(0, buf.length - 1);
+        }
+        if (buf.length === 0) return;
+        const copy = new Uint8Array(buf);
+        parts.push(copy);
+        bytes += copy.length;
+      },
+      progress() { /* one short sentence */ },
+    };
+
+    try {
+      if (provider === 'volc') {
+        await volcSynthesize({
+          apiKey,
+          text: AUDITION_TEXT,
+          params: p as unknown as VolcParams,
+          sink,
+          signal: job.controller.signal,
+        });
+      } else if (provider === 'minimax') {
+        const prefs = store.prefs();
+        await minimaxSynthesize({
+          apiKey,
+          groupId: prefs.minimaxGroupId,
+          region: prefs.minimaxRegion,
+          text: AUDITION_TEXT,
+          params: p as unknown as MinimaxParams,
+          sink,
+          signal: job.controller.signal,
+        });
+      } else {
+        await aliSynthesize({
+          apiKey,
+          text: AUDITION_TEXT,
+          params: p as unknown as AliParams,
+          sink,
+          signal: job.controller.signal,
+          url: aliWsUrl(store.prefs()),
+        });
+      }
+
+      if (bytes === 0) return auditionFail('protocol', '云端没有返回试听音频');
+      const pcm = new Uint8Array(bytes);
+      let at = 0;
+      for (const part of parts) {
+        pcm.set(part, at);
+        at += part.length;
+      }
+      return {
+        ok: true,
+        pcm,
+        sampleRate,
+        durationSec: bytes / 2 / sampleRate,
+        message: '试听成功',
+      };
+    } catch (error) {
+      if (timedOut) return auditionFail('timeout', '试听超时，请稍后再试');
+      if (job.controller.signal.aborted) return auditionFail('cancelled', '已取消试听');
+      if (error instanceof CloudError) {
+        return auditionFail(error.code, error.message, error.detail);
+      }
+      return auditionFail('server', GENERIC_AUDITION_MESSAGE);
+    } finally {
+      clearTimeout(timer);
+      if (currentAudition === job) currentAudition = null;
+    }
+  }
+
+  function auditionCancel(id: string): { ok: boolean } {
+    if (!currentAudition || currentAudition.jobId !== id) return { ok: false };
+    currentAudition.controller.abort();
+    return { ok: true };
+  }
+
   // -------------------------------------------------------------- cloning
 
   async function runClone(req: unknown): Promise<CloudCloneResult> {
@@ -643,6 +856,9 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     asrCancel,
     asrTest: testAsr,
     clone: runClone,
+    catalog: runCatalog,
+    audition: runAudition,
+    auditionCancel,
   };
 }
 
@@ -700,4 +916,7 @@ export function registerCloudIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('asr:cancel', (_e, reqId: string) => getService().asrCancel(reqId));
   ipcMain.handle('asr:test', () => getService().asrTest());
   ipcMain.handle('cloud:clone', (_e, req: unknown) => getService().clone(req));
+  ipcMain.handle('cloud:catalog', (_e, req: unknown) => getService().catalog(req));
+  ipcMain.handle('cloud:audition', (_e, req: unknown) => getService().audition(req));
+  ipcMain.handle('cloud:auditionCancel', (_e, reqId: string) => getService().auditionCancel(reqId));
 }

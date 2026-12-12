@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Check, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Loader2, Pause, Play, RefreshCw, Search, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { Dropdown } from './Dropdown';
@@ -8,95 +8,213 @@ import {
   langLabel, voicesForAli,
 } from '../cloud/catalog';
 import type { CloudVoice } from '../cloud/catalog';
+import { buildWavBlob } from '../cloud/engines';
 import { hashHue, voiceTags } from '../cloud/voiceMeta';
 import { cloudEngineShort } from '../cloud/engines';
-import type { AliModel, MinimaxModel } from '../types';
+import { voiceStatusKey } from '../cloud/service';
+import type {
+  AliModel, AliParams, CloudAuditionRequest, CloudCatalogVoice, CloudVoiceStatus,
+  MinimaxModel, MinimaxParams, VolcParams,
+} from '../types';
 
-function CloudTile({ v, sub, on, onClick }: {
+type PickerVoice = CloudVoice & {
+  source: 'official' | 'account' | 'local';
+  status?: CloudVoiceStatus;
+  probeDetail?: string;
+  model?: AliModel;
+  kind?: CloudCatalogVoice['kind'];
+};
+
+function CloudTile({ v, sub, on, status, audition, onSelect, onAudition }: {
   v: CloudVoice;
   sub?: string;
   on: boolean;
-  onClick(): void;
+  status?: CloudVoiceStatus;
+  audition: 'idle' | 'busy' | 'playing';
+  onSelect(): void;
+  onAudition?(): void;
 }) {
   const hue = hashHue(v.id);
+  const badge = status === 'denied' ? '无权限' : status === 'missing' ? '不存在' : '';
   return (
-    <button
-      role="option"
-      aria-selected={on}
-      className={`voice-pick-tile ${on ? 'on' : ''}`}
-      title={v.desc || v.id}
-      onClick={onClick}
-    >
-      <span className="voice-pick-art" style={coverTint(hue)}>
-        <CoverArt name={v.name} hue={hue} kind="rings" />
-      </span>
-      <span className="voice-pick-meta">
-        <b>{v.name}</b>
-        <span>{sub ?? voiceTags(v)}</span>
-      </span>
-      {on && <span className="voice-pick-check"><Check size={14} strokeWidth={3} /></span>}
-    </button>
+    <div className={`voice-pick-cell${on ? ' on' : ''}`}>
+      <button
+        role="option"
+        aria-selected={on}
+        className={`voice-pick-tile ${on ? 'on' : ''}`}
+        title={v.desc || v.id}
+        onClick={onSelect}
+      >
+        <span className="voice-pick-art" style={coverTint(hue)}>
+          <CoverArt name={v.name} hue={hue} kind="rings" />
+        </span>
+        <span className="voice-pick-meta">
+          <b>{v.name}{badge && <em className="voice-pick-badge">{badge}</em>}</b>
+          <span>{sub ?? voiceTags(v)}</span>
+        </span>
+        {on && <span className="voice-pick-check"><Check size={14} strokeWidth={3} /></span>}
+      </button>
+      {onAudition && (
+        <button
+          type="button"
+          className={`voice-pick-audition ${audition}`}
+          onClick={(e) => { e.stopPropagation(); onAudition(); }}
+          aria-label={audition === 'busy' ? `取消试听 ${v.name}` : audition === 'playing' ? `停止试听 ${v.name}` : `试听 ${v.name}`}
+          title={audition === 'busy' ? '取消试听' : audition === 'playing' ? '停止试听' : '云端试听（会计费）'}
+        >
+          {audition === 'busy'
+            ? <Loader2 size={14} className="spin" />
+            : audition === 'playing' ? <Pause size={14} /> : <Play size={14} />}
+        </button>
+      )}
+    </div>
   );
 }
 
+function toPcm16(bytes: Uint8Array): Int16Array {
+  const count = Math.floor(bytes.byteLength / 2);
+  const out = new Int16Array(count);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+  for (let i = 0; i < count; i++) out[i] = view.getInt16(i * 2, true);
+  return out;
+}
+
 /**
- * Cloud voice library as the same blurred overlay the local library uses:
- * the composer only shows the voice in use, and this is the one deliberate
- * step to change it. The selected id is written back as `voiceId` (volc)
- * or `voice` (ali).
+ * Cloud voice library. The account API is authoritative: only connected,
+ * verified accounts reach this overlay. Official rows that the provider
+ * cannot enumerate (Volc) stay visible but are marked unverified until a
+ * real audition proves otherwise.
  */
 export function CloudVoicePicker({ onClose }: { onClose(): void }) {
   const {
     engine, volcParams, aliParams, minimaxParams,
-    cloudVoices, useCloudVoice,
+    cloudVoices, cloudCatalogs, cloudVoiceStatus,
+    loadCloudCatalog, auditionCloudVoice, cancelCloudAudition,
     setVolcParams, setAliParams, setMinimaxParams,
   } = useStudio();
   const isVolc = engine === 'volc';
   const isAli = engine === 'ali';
   const isMinimax = engine === 'minimax';
   const provider = isVolc ? 'volc' : isAli ? 'ali' : 'minimax';
+  const catalog = cloudCatalogs[provider];
+  const account = catalog?.voices ?? [];
   const [search, setSearch] = useState('');
   const [gender, setGender] = useState('');
   const [lang, setLang] = useState('');
   const [category, setCategory] = useState('');
   const [custom, setCustom] = useState('');
+  const [auditionBusy, setAuditionBusy] = useState<string | null>(null);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [auditionError, setAuditionError] = useState('');
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const busyRef = useRef<{ id: string; reqId: string } | null>(null);
+  const cacheRef = useRef(new Map<string, string>());
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  const base: CloudVoice[] = useMemo(
-    () => (isVolc ? VOLC_VOICES : isAli ? voicesForAli(aliParams.model) : MINIMAX_VOICES),
-    [isVolc, isAli, aliParams.model],
-  );
   const selectedId = isVolc
     ? volcParams.voiceId
     : isAli ? aliParams.voice : minimaxParams.voiceId;
   const modelHint = isAli
     ? ALI_MODELS.find((m) => m.id === aliParams.model)?.hint ?? ''
     : isMinimax ? MINIMAX_MODELS.find((m) => m.id === minimaxParams.model)?.hint ?? '' : '';
-  const selectedRow = base.find((v) => v.id === selectedId);
-  const selectedSaved = cloudVoices.find((v) => v.engine === provider && v.id === selectedId);
-  const customRow: CloudVoice | null = selectedId && !selectedRow && !selectedSaved
-    ? { id: selectedId, name: selectedId, gender: '', langs: [], category: '自定义', desc: '' }
-    : null;
 
-  const mine = useMemo(() => {
+  const staticMeta = useCallback((id: string): CloudVoice | undefined => {
+    const list = isVolc ? VOLC_VOICES : isAli ? voicesForAli(aliParams.model) : MINIMAX_VOICES;
+    return list.find((v) => v.id === id);
+  }, [isVolc, isAli, aliParams.model]);
+
+  const statusFor = useCallback((voice: Pick<PickerVoice, 'id' | 'source' | 'status'>): CloudVoiceStatus | undefined => {
+    const probed = cloudVoiceStatus[voiceStatusKey(provider, voice.id)];
+    if (probed) return probed.status;
+    if (voice.status) return voice.status;
+    return isVolc ? 'unverified' : voice.source === 'account' ? 'available' : undefined;
+  }, [cloudVoiceStatus, provider, isVolc]);
+
+  const enrich = useCallback((row: CloudCatalogVoice, localName?: string): PickerVoice => {
+    const meta = staticMeta(row.id);
+    return {
+      id: row.id,
+      name: localName || row.name || meta?.name || row.id,
+      gender: row.gender || meta?.gender || '',
+      langs: row.langs.length ? row.langs : meta?.langs ?? [],
+      category: row.category || meta?.category || '',
+      desc: row.desc || meta?.desc || '',
+      models: row.models ?? meta?.models,
+      instruct: meta?.instruct,
+      ssml: row.ssml ?? meta?.ssml,
+      langHints: meta?.langHints,
+      model: row.model,
+      kind: row.kind,
+      source: row.source === 'official' ? 'official' : 'account',
+      status: row.status,
+    };
+  }, [staticMeta]);
+
+  const accountRows = useMemo(
+    () => account.map((row) => enrich(row)),
+    [account, enrich],
+  );
+
+  const base: PickerVoice[] = useMemo(() => {
+    if (isMinimax) {
+      return accountRows.filter((v) => v.kind === 'system').map((v) => ({
+        ...v,
+        status: statusFor(v),
+      }));
+    }
+    const official = isVolc ? VOLC_VOICES : voicesForAli(aliParams.model);
+    return official.map((v) => ({
+      ...v,
+      source: 'official' as const,
+      status: statusFor({ id: v.id, source: 'official' }),
+    }));
+  }, [isMinimax, accountRows, isVolc, aliParams.model, statusFor]);
+
+  const mine: PickerVoice[] = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return cloudVoices
-      .filter((v) => v.engine === provider)
-      .filter((v) => !q || v.name.toLowerCase().includes(q) || v.id.toLowerCase().includes(q))
-      .map((v) => ({ rec: v, row: {
-        id: v.id,
-        name: v.name,
-        gender: '',
-        langs: [],
+    const rows: PickerVoice[] = [];
+    const seen = new Set<string>();
+
+    for (const rec of cloudVoices) {
+      if (rec.engine !== provider) continue;
+      const fromAccount = accountRows.find((v) => v.id === rec.id);
+      const meta = staticMeta(rec.id);
+      rows.push({
+        id: rec.id,
+        name: rec.name,
+        gender: fromAccount?.gender || meta?.gender || '',
+        langs: fromAccount?.langs || meta?.langs || [],
         category: '我的云端音色',
-        desc: v.model ? `绑定模型 ${v.model}` : v.id,
-      } as CloudVoice }));
-  }, [cloudVoices, provider, search]);
+        desc: rec.model ? `绑定模型 ${rec.model}` : rec.id,
+        models: fromAccount?.models ?? meta?.models,
+        instruct: meta?.instruct,
+        ssml: fromAccount?.ssml ?? meta?.ssml,
+        langHints: meta?.langHints,
+        model: rec.model ?? fromAccount?.model,
+        kind: fromAccount?.kind ?? 'clone',
+        source: 'local',
+        status: statusFor({ id: rec.id, source: 'local', status: fromAccount?.status }),
+      });
+      seen.add(rec.id);
+    }
+
+    for (const row of accountRows) {
+      if (seen.has(row.id)) continue;
+      if (isMinimax && row.kind === 'system') continue;
+      if (!isMinimax && row.kind === 'system') continue;
+      rows.push({ ...row, status: statusFor(row) });
+      seen.add(row.id);
+    }
+
+    return rows
+      .filter((v) => !q || v.name.toLowerCase().includes(q) || v.id.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+  }, [cloudVoices, provider, accountRows, isMinimax, search, staticMeta, statusFor]);
+
+  const allRows = useMemo(() => [...base, ...mine], [base, mine]);
+  const selectedRow = allRows.find((v) => v.id === selectedId);
+  const customRow: PickerVoice | null = selectedId && !selectedRow
+    ? { id: selectedId, name: selectedId, gender: '', langs: [], category: '自定义', desc: '', source: 'official' }
+    : null;
 
   const langs = useMemo(() => {
     const seen = new Set<string>();
@@ -111,9 +229,6 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
     return out;
   }, [base]);
 
-  // A model switch replaces the whole option set: a language picked under the
-  // old model is usually absent, so treat it as 全部 instead of filtering to
-  // an empty list behind a pill that already reads 全部.
   const activeLang = langs.some((l) => l.value === lang) ? lang : '';
 
   const filtered = useMemo(() => {
@@ -128,40 +243,187 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
       }
       if (gender && v.gender !== gender) return false;
       if (activeLang && !v.langs.includes(activeLang)) return false;
-      // compound categories such as 视频配音/角色扮演 match either part
       if (cat && !v.category.split('/').map((s) => s.trim()).includes(cat)) return false;
       return true;
     });
-    // keep the current voice in view: a selected default buried 60 rows down
-    // looks like nothing is selected at all
     const sel = out.find((v) => v.id === selectedId);
     return sel && out[0]?.id !== selectedId
       ? [sel, ...out.filter((v) => v.id !== selectedId)]
       : out;
   }, [base, search, gender, activeLang, category, isVolc, selectedId]);
 
-  // a cloned/designed id has no catalog row; show it in the footer so a
-  // filter or model switch cannot make it look like the id was dropped
   useEffect(() => {
-    if (selectedId && !base.some((v) => v.id === selectedId)) setCustom(selectedId);
-  }, [base, selectedId]);
+    if (!catalog) void loadCloudCatalog(provider);
+  }, [catalog, provider, loadCloudCatalog]);
 
-  const select = (id: string) => {
-    if (isVolc) setVolcParams({ voiceId: id });
-    else if (isAli) setAliParams({ voice: id });
-    else setMinimaxParams({ voiceId: id });
+  const stopAudition = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audioRef.current = null;
+    }
+    setPlayingId(null);
+    const busy = busyRef.current;
+    busyRef.current = null;
+    if (busy) {
+      void cancelCloudAudition(busy.reqId);
+      setAuditionBusy(null);
+    }
+  }, [cancelCloudAudition]);
+
+  const close = useCallback(() => {
+    stopAudition();
+    onClose();
+  }, [stopAudition, onClose]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      audioRef.current?.pause();
+      audioRef.current = null;
+      const busy = busyRef.current;
+      if (busy) void cancelCloudAudition(busy.reqId);
+      for (const url of cacheRef.current.values()) URL.revokeObjectURL(url);
+      cacheRef.current.clear();
+    };
+  }, [close, cancelCloudAudition]);
+
+  const startPlayback = (url: string, id: string) => {
+    audioRef.current?.pause();
+    const audio = new Audio(url);
+    audioRef.current = audio;
+    setPlayingId(id);
+    audio.onended = () => {
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+        setPlayingId(null);
+      }
+    };
+    audio.onerror = () => {
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+        setPlayingId(null);
+      }
+      setAuditionError('试听音频无法播放');
+    };
+    void audio.play().catch(() => {
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+        setPlayingId(null);
+      }
+      setAuditionError('试听音频无法播放');
+    });
+  };
+
+  const auditionParams = (v: PickerVoice): CloudAuditionRequest => {
+    const reqId = typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `au_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    if (isVolc) {
+      const params: VolcParams = {
+        ...volcParams,
+        voiceId: v.id,
+        speed: 1,
+        volume: 1,
+        pitch: 0,
+        instructions: '',
+        fidelityBoost: false,
+        dialectBoost: false,
+        similarityBoost: false,
+        markdownFilter: false,
+        inlineTags: false,
+        silenceMs: 0,
+        pronunciation: [],
+        ssml: false,
+        sessionId: '',
+      };
+      return { reqId, provider: 'volc', params };
+    }
+    if (isAli) {
+      const model = v.model ?? aliParams.model;
+      const params: AliParams = {
+        ...aliParams,
+        model,
+        voice: v.id,
+        rate: 1,
+        pitch: 1,
+        volume: 50,
+        instruction: '',
+        seed: null,
+        languageHint: '',
+        ssml: false,
+        markdownFilter: false,
+        pronunciation: [],
+        replace: [],
+      };
+      return { reqId, provider: 'ali', params };
+    }
+    const params: MinimaxParams = {
+      ...minimaxParams,
+      voiceId: v.id,
+      speed: 1,
+      volume: 10,
+      pitch: 0,
+      emotion: '',
+      languageBoost: 'auto',
+    };
+    return { reqId, provider: 'minimax', params };
+  };
+
+  const toggleAudition = async (v: PickerVoice) => {
+    if (auditionBusy === v.id || playingId === v.id) {
+      stopAudition();
+      return;
+    }
+    stopAudition();
+    setAuditionError('');
+    const cacheKey = `${provider}:${v.id}:${isAli ? v.model ?? aliParams.model : minimaxParams.model}`;
+    const cached = cacheRef.current.get(cacheKey);
+    if (cached) {
+      startPlayback(cached, v.id);
+      return;
+    }
+
+    const req = auditionParams(v);
+    busyRef.current = { id: v.id, reqId: req.reqId };
+    setAuditionBusy(v.id);
+    const res = await auditionCloudVoice(req);
+    const busy = busyRef.current;
+    if (!busy || busy.reqId !== req.reqId) return;
+    busyRef.current = null;
+    setAuditionBusy(null);
+    if (!res.ok) {
+      if (res.code !== 'cancelled') setAuditionError(res.message);
+      return;
+    }
+    const blob = buildWavBlob([toPcm16(res.pcm)], res.sampleRate);
+    const url = URL.createObjectURL(blob);
+    cacheRef.current.set(cacheKey, url);
+    startPlayback(url, v.id);
+  };
+
+  const select = (v: PickerVoice) => {
+    stopAudition();
+    if (isVolc) setVolcParams({ voiceId: v.id });
+    else if (isAli) setAliParams({ voice: v.id, model: v.model ?? aliParams.model });
+    else setMinimaxParams({ voiceId: v.id });
     onClose();
   };
 
   const useCustom = () => {
     const id = custom.trim();
-    if (id) select(id);
+    if (!id) return;
+    select({ id, name: id, gender: '', langs: [], category: '自定义', desc: '', source: 'official' });
   };
 
   const count = filtered.length + mine.length + (customRow ? 1 : 0);
+  const selectedStatus = selectedRow ? statusFor(selectedRow) : undefined;
+  const checking = catalog?.status === 'checking';
 
   return (
-    <div className="ovl-mask voice-ovl no-chain" onClick={onClose}>
+    <div className="ovl-mask voice-ovl no-chain" onClick={close}>
       <div
         className="voice-picker cloud-voice-picker"
         role="dialog"
@@ -187,7 +449,16 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
               </button>
             )}
           </div>
-          <button className="cs-iconbtn" aria-label="关闭" onClick={onClose}>
+          <button
+            className="cs-iconbtn"
+            aria-label={isVolc ? '重新验证账号' : '刷新账号音色'}
+            title={isVolc ? '重新验证当前音色' : '重新读取账号音色'}
+            disabled={checking}
+            onClick={() => void loadCloudCatalog(provider, true)}
+          >
+            <RefreshCw size={16} className={checking ? 'spin' : undefined} />
+          </button>
+          <button className="cs-iconbtn" aria-label="关闭" onClick={close}>
             <X size={18} />
           </button>
         </div>
@@ -247,7 +518,20 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
               </div>
             )}
           </div>
+          {selectedStatus && selectedStatus !== 'available' && (
+            <span className={`cloud-voice-state ${selectedStatus}`}>
+              {selectedStatus === 'unverified'
+                ? '当前音色未验证，点试听可确认权限'
+                : selectedStatus === 'denied'
+                  ? '当前音色无权限'
+                  : selectedStatus === 'missing' ? '当前音色不存在' : '当前音色可能不可用'}
+            </span>
+          )}
         </div>
+
+        {catalog?.message && (
+          <p className={`cloud-catalog-note${selectedStatus === 'denied' ? ' bad' : ''}`}>{catalog.message}</p>
+        )}
 
         <div className="voice-pick-scroll no-chain" role="listbox" aria-label="云端音色">
           {customRow && (
@@ -258,41 +542,53 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
                   v={customRow}
                   sub={`自定义音色 · ${cloudEngineShort(provider)}`}
                   on
-                  onClick={onClose}
+                  audition={auditionBusy === customRow.id ? 'busy' : playingId === customRow.id ? 'playing' : 'idle'}
+                  onSelect={() => select(customRow)}
+                  onAudition={() => void toggleAudition(customRow)}
                 />
               </div>
             </section>
           )}
           {mine.length > 0 && (
             <section className="voice-pick-group">
-              <h3>我的云端音色</h3>
+              <h3>{isVolc ? '我的云端音色（本机）' : '我的云端音色'}</h3>
               <div className="voice-pick-grid">
-                {mine.map(({ rec, row }) => (
+                {mine.map((v) => (
                   <CloudTile
-                    key={rec.id}
-                    v={row}
-                    sub={rec.model ? `已绑定 ${rec.model}` : `我的云端音色 · ${cloudEngineShort(provider)}`}
-                    on={rec.id === selectedId}
-                    onClick={() => { useCloudVoice(rec); onClose(); }}
+                    key={v.id}
+                    v={v}
+                    sub={v.model ? `已绑定 ${v.model}` : `${v.category} · ${cloudEngineShort(provider)}`}
+                    on={v.id === selectedId}
+                    status={statusFor(v)}
+                    audition={auditionBusy === v.id ? 'busy' : playingId === v.id ? 'playing' : 'idle'}
+                    onSelect={() => select(v)}
+                    onAudition={() => void toggleAudition(v)}
                   />
                 ))}
               </div>
             </section>
           )}
           <section className="voice-pick-group">
-            <h3>{isVolc ? '火山音色' : isAli ? '百炼音色' : 'MiniMax 音色'}</h3>
+            <h3>{isVolc ? '火山官方音色' : isAli ? '百炼官方音色' : 'MiniMax 账号音色'}</h3>
             <div className="voice-pick-grid">
               {filtered.map((v) => (
                 <CloudTile
                   key={v.id}
                   v={v}
                   on={v.id === selectedId}
-                  onClick={() => select(v.id)}
+                  status={statusFor(v)}
+                  audition={auditionBusy === v.id ? 'busy' : playingId === v.id ? 'playing' : 'idle'}
+                  onSelect={() => select(v)}
+                  onAudition={() => void toggleAudition(v)}
                 />
               ))}
             </div>
             {filtered.length === 0 && (
-              <p className="synth-empty">没有匹配的音色，换个筛选条件试试。</p>
+              <p className="synth-empty">
+                {base.length === 0
+                  ? isVolc ? '账号音色无法枚举，可先在下方填写音色 ID。' : '账号里还没有可用的系统音色。'
+                  : '没有匹配的音色，换个筛选条件试试。'}
+              </p>
             )}
           </section>
         </div>
@@ -311,8 +607,12 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
           <button className="cs-tonal sm" disabled={!custom.trim()} onClick={useCustom}>
             使用
           </button>
-          <p className="cloud-hint">
-            {isAli ? '复刻/设计音色必须与所选模型一致' : '复刻音色可直接填写它的 ID'}
+          <p className={`cloud-hint${auditionError ? ' bad' : ''}`}>
+            {auditionError || (isVolc
+              ? '试听会真实调用一次云端合成；只有试听或合成成功的音色才代表当前账号有权限。'
+              : isAli
+                ? '复刻/设计音色必须与所选模型一致；试听会调用一次云端合成。'
+                : '试听会调用一次云端合成，并按字符计费。')}
           </p>
         </div>
       </div>

@@ -9,6 +9,8 @@ import type { CloudVoiceRecord } from '../cloud/cloudVoices';
 import type { AliModel, CloudEngineId } from '../types';
 import { HelpTip } from './HelpTip';
 import { Dropdown } from './Dropdown';
+import { CloudUnavailable } from './CloudUnavailable';
+import { cloudProviderName } from '../cloud/service';
 
 /** Clone endpoint reads at most 30 s; ASR matches that window exactly. */
 const ASR_SECONDS = 30;
@@ -554,6 +556,49 @@ export function ClonePage() {
     </>
   );
 
+  const providerTabs = (
+    <div className="clone-providers" role="radiogroup" aria-label="云端复刻服务">
+      {CLOUD_PROVIDERS.map((p) => (
+        <button
+          key={p.id}
+          type="button"
+          role="radio"
+          aria-checked={provider === p.id}
+          className={`clone-provider ${provider === p.id ? 'on' : ''}`}
+          onClick={() => {
+            setProvider(p.id);
+            setCloudError('');
+            setCloudSetup(false);
+            setCloudDone(null);
+          }}
+        >
+          {p.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const cloudLocked = (
+    <div className="clone-lock">
+      <div className="clone-card">
+        <h3>
+          选择服务
+          <HelpTip
+            label="云端复刻说明"
+            text="云端复刻会把样本上传到对应服务商，生成一个只属于你的音色。标签只保存在本机，服务商侧使用自动生成的 ID。"
+          />
+        </h3>
+        {providerTabs}
+        <CloudUnavailable
+          provider={provider}
+          state="no-key"
+          message={`还没有接入 ${cloudProviderName(provider)} API，云端复刻和音色列表都不可用。`}
+          onSettings={goCloudSettings}
+        />
+      </div>
+    </div>
+  );
+
   const cloudFlow = (
     <div className="clone-grid">
       <div className="clone-col">
@@ -571,25 +616,7 @@ export function ClonePage() {
             text="云端复刻会把样本上传到对应服务商，生成一个只属于你的音色。标签只保存在本机，服务商侧使用自动生成的 ID。"
           />
         </h3>
-        <div className="clone-providers" role="radiogroup" aria-label="云端复刻服务">
-          {CLOUD_PROVIDERS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              role="radio"
-              aria-checked={provider === p.id}
-              className={`clone-provider ${provider === p.id ? 'on' : ''}`}
-              onClick={() => {
-                setProvider(p.id);
-                setCloudError('');
-                setCloudSetup(false);
-                setCloudDone(null);
-              }}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
+        {providerTabs}
         <div className="clone-field">
           <label>音色名称</label>
           <input
@@ -720,7 +747,7 @@ export function ClonePage() {
         </button>
       </div>
 
-      {mode === 'local' ? localFlow : cloudFlow}
+      {mode === 'local' ? localFlow : (cloudKeySet ? cloudFlow : cloudLocked)}
     </div>
   );
 }

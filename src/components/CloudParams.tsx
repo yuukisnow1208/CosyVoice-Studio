@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronDown, Dices, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useStudio } from '../store';
-import { Collapse } from './Collapse';
 import { Dropdown } from './Dropdown';
 import { HelpTip } from './HelpTip';
 import { Switch } from './Switch';
@@ -105,11 +104,12 @@ const VOLC_SWITCHES: { key: VolcBoolKey; label: string; note: string }[] = [
 ];
 
 /**
- * 合成参数 — cloud counterpart of the local parameter card. The head keeps
- * the 已调整 / 恢复默认 pattern; every control writes straight to the store,
- * which sanitizes and persists it.
+ * 合成参数 — cloud counterpart of the local parameter dialog. The composer
+ * keeps a single entry; this modal holds every control and the 高级参数 fold,
+ * mirroring the local engine. Each control writes straight to the store, which
+ * sanitizes and persists it.
  */
-export function CloudParams() {
+export function CloudParamsModal({ onClose }: { onClose(): void }) {
   const {
     engine, volcParams, aliParams, minimaxParams,
     setVolcParams, resetVolcParams, setAliParams, resetAliParams,
@@ -122,8 +122,6 @@ export function CloudParams() {
   const defaults = isVolc ? VOLC_DEFAULTS : isAli ? ALI_DEFAULTS : MINIMAX_DEFAULTS;
   const dirty = JSON.stringify(p) !== JSON.stringify(defaults);
   const [advOpen, setAdvOpen] = useState(false);
-  const [paramsFold, setParamsFold] = useState(() => localStorage.getItem('cosy-params-fold') === '1');
-  useEffect(() => { localStorage.setItem('cosy-params-fold', paramsFold ? '1' : '0'); }, [paramsFold]);
 
   const aliVoice = ALI_VOICES.find((v) => v.id === aliParams.voice);
   // Capability flags are a property of the Ali voice, independent of which
@@ -145,36 +143,38 @@ export function CloudParams() {
       : `情绪 ${MINIMAX_EMOTIONS.find((e) => e.value === minimaxParams.emotion)?.label ?? '自动'} · 语种增强 ${MINIMAX_LANGUAGE_BOOSTS.find((l) => l.value === minimaxParams.languageBoost)?.label ?? '自动'}`;
 
   return (
-    <section className="synth-card">
-      <div className="synth-card-head">
-        <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
-        <b>合成参数</b>
-        <HelpTip
-          label="合成参数：查看说明"
-          text="这些值会随每次云端请求一起发送，只作用于本次合成。云端引擎的采样率决定导出 WAV 的采样率；方言、相似度等开关仅对支持的音色生效。"
-        />
-        <span className={`synth-flag ${dirty ? 'on' : ''}`}>
-          {dirty ? '已调整' : '默认参数'}
-        </span>
-        <button
-          className="cs-text sm synth-reset"
-          disabled={!dirty}
-          onClick={isVolc ? resetVolcParams : isAli ? resetAliParams : resetMinimaxParams}
-        >
-          <RotateCcw size={16} />恢复默认
-        </button>
-        <button
-          className={`fold-btn ${paramsFold ? '' : 'open'}`}
-          aria-label={paramsFold ? '展开合成参数' : '折叠合成参数'}
-          aria-expanded={!paramsFold}
-          onClick={() => setParamsFold(!paramsFold)}
-        >
-          <ChevronDown size={18} />
-        </button>
-      </div>
+    <div className="ovl-mask dialog-ovl no-chain" onClick={onClose}>
+      <div
+        className="params-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="合成参数"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="synth-card-head">
+          <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
+          <b>合成参数</b>
+          <HelpTip
+            label="合成参数：查看说明"
+            text="这些值会随每次云端请求一起发送，只作用于本次合成。云端引擎的采样率决定导出 WAV 的采样率；方言、相似度等开关仅对支持的音色生效。"
+          />
+          <span className={`synth-flag ${dirty ? 'on' : ''}`}>
+            {dirty ? '已调整' : '默认参数'}
+          </span>
+          <button
+            className="cs-text sm synth-reset"
+            disabled={!dirty}
+            onClick={isVolc ? resetVolcParams : isAli ? resetAliParams : resetMinimaxParams}
+          >
+            <RotateCcw size={16} />恢复默认
+          </button>
+          <button className="cs-iconbtn" aria-label="关闭" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
 
-      <Collapse open={!paramsFold}>
-        <div className="synth-params">
+        <div className="params-modal-body no-chain">
+          <div className="synth-params">
           {isVolc ? (
             <>
               <Row label="语速" value={`${volcParams.speed.toFixed(2)}×`} hint="0.50–2.00，1.00 为原速">
@@ -466,15 +466,19 @@ export function CloudParams() {
               )}
             </div>
           )}
-        </div>
+          </div>
 
-        <div className="synth-param-foot">
-          <span>只作用于本次合成</span>
-          <button className="cs-text sm" onClick={() => setView('settings')}>
-            API Key 在「设置 · 云端服务」
-          </button>
+          <div className="synth-param-foot">
+            <span>只作用于本次合成</span>
+            <button
+              className="cs-text sm"
+              onClick={() => { onClose(); setView('settings'); }}
+            >
+              API Key 在「设置 · 云端服务」
+            </button>
+          </div>
         </div>
-      </Collapse>
-    </section>
+      </div>
+    </div>
   );
 }

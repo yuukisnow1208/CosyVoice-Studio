@@ -31,3 +31,6 @@ build/_preview_*.png
 
 # versioned build output folders (release-0.4.3/ etc.)
 release-*/
+
+# build tool (rcedit for afterPack icon stamping; downloaded, not committed)
+tools/rcedit-x64.exe

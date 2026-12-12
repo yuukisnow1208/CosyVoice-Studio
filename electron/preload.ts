@@ -2,7 +2,11 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AsrRequest,
   AsrResult,
+  CloudAuditionRequest,
+  CloudAuditionResult,
   CloudBridge,
+  CloudCatalogRequest,
+  CloudCatalogResult,
   CloudCloneRequest,
   CloudCloneResult,
   CloudConfig,
@@ -47,6 +51,12 @@ const cloud: CloudBridge = {
   asrTest: () => ipcRenderer.invoke('asr:test') as Promise<CloudTestResult>,
   clone: (req: CloudCloneRequest) =>
     ipcRenderer.invoke('cloud:clone', req) as Promise<CloudCloneResult>,
+  catalog: (req: CloudCatalogRequest) =>
+    ipcRenderer.invoke('cloud:catalog', req) as Promise<CloudCatalogResult>,
+  audition: (req: CloudAuditionRequest) =>
+    ipcRenderer.invoke('cloud:audition', req) as Promise<CloudAuditionResult>,
+  auditionCancel: (reqId: string) =>
+    ipcRenderer.invoke('cloud:auditionCancel', reqId) as Promise<{ ok: boolean }>,
 };
 
 type ServerStatePayload = {

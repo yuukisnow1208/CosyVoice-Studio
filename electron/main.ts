@@ -638,10 +638,13 @@ function probeGpu(): { name: string; cuda: boolean; vramMb: number; adapters: { 
       })).filter((a: { name: string }) => a.name);
     }
   } catch { /* no WMI / locked down: report unknown */ }
-  // prefer the first real adapter; a machine whose only "GPU" is virtual still
-  // gets a name instead of silently falling back to nothing
+  // Hybrid laptops list the AMD/Intel iGPU first, so a plain "first real
+  // adapter" pick reports the iGPU and hides the NVIDIA dGPU that CUDA runs on.
+  // Prefer any NVIDIA adapter; only fall back to other vendors when none exist.
   const real = adapters.filter((a) => !a.virtual);
-  const pick = real.find((a) => /nvidia|radeon|arc|intel|amd/i.test(a.name)) || real[0] || adapters[0];
+  const pick = real.find((a) => /nvidia/i.test(a.name))
+    || real.find((a) => /radeon|arc|intel|amd/i.test(a.name))
+    || real[0] || adapters[0];
   const name = pick?.name || '';
   const cuda = /nvidia/i.test(name);
   gpuProbe = { at: Date.now(), name, cuda, vramMb: pick?.vramMb || 0, adapters };

@@ -21,6 +21,9 @@
  *   invoke  asr:cancel        (reqId)                   -> { ok }
  *   invoke  asr:test          ()                        -> CloudTestResult
  *   invoke  cloud:clone       (CloudCloneRequest)       -> CloudCloneResult
+ *   invoke  cloud:catalog     (CloudCatalogRequest)     -> CloudCatalogResult
+ *   invoke  cloud:audition    (CloudAuditionRequest)    -> CloudAuditionResult
+ *   invoke  cloud:auditionCancel (reqId)                -> { ok }
  *   event   tts:cloudEvent    main -> renderer          CloudTtsEvent
  *
  * Environment overrides (tests point these at scripts/mock-cloud.mjs):
@@ -371,6 +374,86 @@ export interface CloudCloneFail {
 
 export type CloudCloneResult = CloudCloneOk | CloudCloneFail;
 
+// ---------------------------------------------------------------- account catalogue & audition
+
+/** Renderer-side service state; no key means the provider is not connected. */
+export type CloudServiceStatus = 'no-key' | 'checking' | 'ready' | 'error' | 'empty';
+
+/** Per-voice probe result. Official Volc voices stay `unverified` until auditioned. */
+export type CloudVoiceStatus = 'available' | 'unverified' | 'denied' | 'missing' | 'error';
+
+export interface CloudCatalogRequest {
+  provider: CloudEngineId;
+  /** volc: probe this voice so the key's entitlement can be checked */
+  voiceId?: string;
+  /** ali/minimax: current model, used only for the request envelope */
+  model?: AliModel | MinimaxModel;
+}
+
+export interface CloudCatalogVoice {
+  id: string;
+  name: string;
+  /** system = provider preset; clone = account clone; design = synthesized voice design */
+  kind: 'system' | 'clone' | 'design';
+  /** account = returned by the account API; official = bundled catalogue */
+  source: 'account' | 'official';
+  gender: 'male' | 'female' | '';
+  langs: string[];
+  category: string;
+  desc: string;
+  model?: AliModel;
+  models?: AliModel[];
+  instruct?: string;
+  ssml?: boolean;
+  langHints?: string[];
+  status?: CloudVoiceStatus;
+}
+
+export interface CloudCatalogOk {
+  ok: true;
+  provider: CloudEngineId;
+  /** false for Volc: the speech key cannot enumerate account speakers */
+  supported: boolean;
+  voices: CloudCatalogVoice[];
+  fetchedAt: number;
+  message?: string;
+  /** volc: result of probing the currently selected voice */
+  probe?: { id: string; status: CloudVoiceStatus; detail?: string };
+}
+
+export interface CloudCatalogFail {
+  ok: false;
+  provider: CloudEngineId;
+  code: CloudErrorCode;
+  message: string;
+  detail?: string;
+}
+
+export type CloudCatalogResult = CloudCatalogOk | CloudCatalogFail;
+
+export type CloudAuditionRequest =
+  | { reqId: string; provider: 'volc'; params: VolcParams }
+  | { reqId: string; provider: 'ali'; params: AliParams }
+  | { reqId: string; provider: 'minimax'; params: MinimaxParams };
+
+export interface CloudAuditionOk {
+  ok: true;
+  /** 16-bit little-endian mono PCM */
+  pcm: Uint8Array;
+  sampleRate: number;
+  durationSec: number;
+  message: string;
+}
+
+export interface CloudAuditionFail {
+  ok: false;
+  code: CloudErrorCode;
+  message: string;
+  detail?: string;
+}
+
+export type CloudAuditionResult = CloudAuditionOk | CloudAuditionFail;
+
 export type CloudErrorCode =
   | 'no_key' | 'auth' | 'balance' | 'forbidden' | 'not_found' | 'bad_request'
   | 'too_long' | 'rate_limit' | 'timeout' | 'network' | 'server' | 'protocol'
@@ -414,4 +497,7 @@ export interface CloudBridge {
   asrCancel(reqId: string): Promise<{ ok: boolean }>;
   asrTest(): Promise<CloudTestResult>;
   clone(req: CloudCloneRequest): Promise<CloudCloneResult>;
+  catalog(req: CloudCatalogRequest): Promise<CloudCatalogResult>;
+  audition(req: CloudAuditionRequest): Promise<CloudAuditionResult>;
+  auditionCancel(reqId: string): Promise<{ ok: boolean }>;
 }

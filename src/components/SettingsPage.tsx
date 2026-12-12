@@ -118,7 +118,7 @@ export function SettingsPage() {
     return () => clearInterval(t);
   }, [serverOnline]);
 
-  const gpuLabel = sysInfo?.gpus.length ? (sysInfo.rocm ? 'ROCm' : 'CUDA') : '';
+  const gpuLabel = sysInfo?.gpus.length ? 'CUDA' : '';
 
   useEffect(() => {
     void loadSystemInfo();
@@ -135,7 +135,7 @@ export function SettingsPage() {
   };
 
   const DEVICE_DESC: Record<string, string> = {
-    auto: '有 GPU 就用 GPU，没有则回退 CPU',
+    auto: '有 NVIDIA 显卡（CUDA）时用 GPU，没有则用 CPU',
     cpu: '不依赖显卡，速度较慢',
   };
 
@@ -264,7 +264,7 @@ export function SettingsPage() {
             推理引擎 · 按你的硬件选择推理后端
             <HelpTip
               label="推理引擎：查看说明"
-              text="PyTorch 在有独显（N 卡 / 部分 A 卡）时自动用独显加速，速度最快；OpenVINO 改用核显或 CPU，不占用独显——打游戏时推荐。OpenVINO 需要先下载一份转换好的模型（约 2.7 GB）；切换引擎会重新加载模型，需要十几秒。核显推理比独显慢约 4–5 倍。"
+              text="PyTorch 在有 NVIDIA 显卡（CUDA）时自动用独显加速，速度最快；OpenVINO 改用核显或 CPU，不占用独显——打游戏时推荐。OpenVINO 需要先下载一份转换好的模型（约 2.7 GB）；切换引擎会重新加载模型，需要十几秒。核显推理比独显慢约 4–5 倍。"
             />
           </div>
           <div className="set-modes" role="radiogroup" aria-label="推理引擎">
@@ -333,14 +333,12 @@ export function SettingsPage() {
             </>
           )}
           <div className="set-sub">
-            推理设备 · 有独立显卡时选 GPU，速度快得多
+            推理设备 · 有 NVIDIA 显卡（CUDA）时选 GPU，速度快得多
             <HelpTip
               label="推理设备：查看说明"
               text={inferEngine !== 'torch'
                 ? 'OpenVINO 引擎自己管理设备（核显 / NPU / CPU），这里的选项不生效。'
-                : sysInfo?.rocm
-                ? '当前为 ROCm 版 PyTorch，GPU 选项运行在 AMD 显卡上。'
-                : 'AMD 显卡：Linux + ROCm 版 PyTorch 环境下，GPU 选项即走 ROCm；Windows 环境暂无官方 ROCm 轮子，AMD 显卡将以 CPU 模式运行。'}
+                : 'GPU 加速目前只支持 NVIDIA 显卡（CUDA）。AMD 与 Intel 显卡暂不支持 GPU 加速，将以 CPU 推理运行。'}
             />
           </div>
           <div className="set-modes" role="radiogroup" aria-label="推理设备">
@@ -349,7 +347,7 @@ export function SettingsPage() {
               const desc = inferEngine !== 'torch'
                 ? '由 OpenVINO 引擎接管'
                 : isCuda
-                ? (d.available ? `${d.label}${d.name ? ' · ' + d.name : ''}（${sysInfo?.rocm ? 'ROCm' : 'CUDA'} 加速）` : '未检测到可用 GPU')
+                ? (d.available ? `${d.label}${d.name ? ' · ' + d.name : ''}（CUDA 加速）` : '未检测到可用 GPU（CUDA）')
                 : DEVICE_DESC[d.id] || '';
               return (
                 <button
@@ -362,7 +360,7 @@ export function SettingsPage() {
                 >
                   <span className="set-mode-icon"><Cpu size={20} /></span>
                   <span className="set-mode-txt">
-                    <b>{isCuda ? (sysInfo?.rocm ? `ROCm${d.id.slice(4)}` : `GPU${d.id.slice(4)}`) : d.label}</b>
+                    <b>{isCuda ? `GPU${d.id.slice(4)}` : d.label}</b>
                     <span>{desc}</span>
                   </span>
                   <span className={`set-radio ${devicePref === d.id ? 'on' : ''}`} aria-hidden="true" />
@@ -442,7 +440,6 @@ export function SettingsPage() {
             />
             <SysRow label="显卡驱动" value={sysInfo?.driver || ''} />
             <SysRow label="CUDA" value={sysInfo ? (sysInfo.cuda_runtime ? `Runtime ${sysInfo.cuda_runtime}` : '未安装') : ''} />
-            <SysRow label="ROCm" value={sysInfo ? (sysInfo.rocm ? `HIP ${sysInfo.rocm}` : '未安装') : ''} />
             <SysRow label="PyTorch" value={sysInfo ? `${sysInfo.pytorch}` : ''} />
             <SysRow label="onnxruntime" value={sysInfo?.onnxruntime || ''} />
           </div>

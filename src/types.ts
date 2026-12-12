@@ -45,6 +45,17 @@ export type {
   CloudCloneOk,
   CloudCloneFail,
   CloudCloneResult,
+  CloudServiceStatus,
+  CloudVoiceStatus,
+  CloudCatalogRequest,
+  CloudCatalogVoice,
+  CloudCatalogOk,
+  CloudCatalogFail,
+  CloudCatalogResult,
+  CloudAuditionRequest,
+  CloudAuditionOk,
+  CloudAuditionFail,
+  CloudAuditionResult,
   CloudBridge,
 } from '../electron/cloud/contract';
 
