@@ -17,8 +17,9 @@ const fmtDur = (sec: number) => {
  * recording, previews it and shows what the plan will do.
  */
 export function VcSourceCard() {
-  const { vcSource, vcUploading, vcError, loadVcSource, clearVcSource, status } = useStudio();
+  const { vcSource, vcUploading, vcError, loadVcSource, clearVcSource, status, engine } = useStudio();
   const generating = status === 'generating';
+  const cloudVc = engine !== 'local';
   const [over, setOver] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSecs, setRecSecs] = useState(0);
@@ -111,7 +112,9 @@ export function VcSourceCard() {
         )}
         <HelpTip
           label="源语音：查看说明"
-          text="上传或录一段语音，保留原来的语气、停顿和内容，只把音色换成右侧选中的目标音色。模型单次最多处理 30 秒，超过 30 秒会先在音量最低的静音处切开，逐段转换后再无缝拼接。"
+          text={cloudVc
+            ? '上传或录一段语音。云端转换会先逐段识别文字，再用云端音色重新朗读，并按原时间轴拼回停顿：保留内容与停顿，不保留原韵律和情绪。'
+            : '上传或录一段语音，保留原来的语气、停顿和内容，只把音色换成右侧选中的目标音色。模型单次最多处理 30 秒，超过 30 秒会先在音量最低的静音处切开，逐段转换后再无缝拼接。'}
         />
       </div>
 
@@ -205,9 +208,11 @@ export function VcSourceCard() {
               ))}
             </div>
             <p>
-              {vcSource.segments.length > 1
-                ? `${vcSource.segments.length} 段均在 30 秒以内，段与段之间会做 10 ms 淡入淡出。`
-                : '源语音在 30 秒以内，将直接转换。'}
+              {cloudVc
+                ? `${vcSource.segments.length} 段将逐段识别并重新朗读，再按原时间轴拼回停顿。`
+                : vcSource.segments.length > 1
+                  ? `${vcSource.segments.length} 段均在 30 秒以内，段与段之间会做 10 ms 淡入淡出。`
+                  : '源语音在 30 秒以内，将直接转换。'}
             </p>
             {vcSource.segments.some((s) => s.hardSplit) && vcSource.warnings.length === 0 && (
               <div className="vc-warn">
@@ -226,8 +231,12 @@ export function VcSourceCard() {
           <div className="vc-keep">
             <span className="vc-keep-icon"><Info size={16} /></span>
             <span>
-              <b>只换音色，保留语气</b>
-              <em>内容、停顿和情绪都来自源语音；目标音色只决定声音本身。</em>
+              <b>{cloudVc ? '保留内容与停顿' : '只换音色，保留语气'}</b>
+              <em>
+                {cloudVc
+                  ? '云端重新朗读，原韵律与情绪不保留；每段会产生一次识别和一次合成调用。'
+                  : '内容、停顿和情绪都来自源语音；目标音色只决定声音本身。'}
+              </em>
             </span>
           </div>
 

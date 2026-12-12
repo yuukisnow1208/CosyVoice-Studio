@@ -29,14 +29,22 @@ export type {
   PolishRequest,
   PolishResult,
   AliModel,
+  MinimaxModel,
+  MinimaxEmotion,
+  MinimaxRegion,
   ReplaceRule,
   VolcParams,
   AliParams,
+  MinimaxParams,
   CloudTtsRequest,
   CloudErrorCode,
   CloudStartAck,
   CloudTtsMetrics,
   CloudTtsEvent,
+  CloudCloneRequest,
+  CloudCloneOk,
+  CloudCloneFail,
+  CloudCloneResult,
   CloudBridge,
 } from '../electron/cloud/contract';
 
@@ -247,8 +255,9 @@ export interface WindowStudio {
     check(): Promise<{
       ok: boolean; message?: string;
       current?: string; latest?: string; file?: string; size?: number; notes?: string;
-      updateAvailable?: boolean;
+      updateAvailable?: boolean; staged?: boolean;
     }>;
+    install(): Promise<{ ok: boolean; message?: string }>;
   };
   disk(target?: string): Promise<{ ok: boolean; free: number; total: number; message?: string }>;
 }

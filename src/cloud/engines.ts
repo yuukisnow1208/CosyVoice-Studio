@@ -8,6 +8,8 @@ import type {
   AliParams,
   CloudConfig,
   CloudEngineId,
+  MinimaxEmotion,
+  MinimaxParams,
   ReplaceRule,
   TtsEngineId,
   VolcParams,
@@ -17,17 +19,24 @@ import {
   ALI_LANGUAGE_HINTS,
   ALI_MODELS,
   ALI_VOICES,
+  MINIMAX_DEFAULT_VOICE,
+  MINIMAX_LANGUAGE_BOOSTS,
+  MINIMAX_MODELS,
+  MINIMAX_VOICES,
   VOLC_DEFAULT_VOICE,
   VOLC_LANGUAGES,
   VOLC_VOICES,
   voicesForAli,
 } from './catalog';
-import { ALI_SAMPLE_RATES, VOLC_SAMPLE_RATES } from '../../electron/cloud/contract';
+import {
+  ALI_SAMPLE_RATES, MINIMAX_SAMPLE_RATES, VOLC_SAMPLE_RATES,
+} from '../../electron/cloud/contract';
 
 export const ENGINE_OPTIONS: { id: TtsEngineId; label: string; short: string }[] = [
   { id: 'local', label: '本地 CosyVoice', short: '本地' },
   { id: 'volc', label: '火山豆包 Seed-TTS 3.0', short: '火山' },
   { id: 'ali', label: '阿里云百炼 Qwen-TTS', short: '百炼' },
+  { id: 'minimax', label: 'MiniMax Speech', short: 'MiniMax' },
 ];
 
 export const VOLC_DEFAULTS: VolcParams = {
@@ -49,6 +58,17 @@ export const VOLC_DEFAULTS: VolcParams = {
   ssml: false,
   sessionId: '',
   watermark: false,
+};
+
+export const MINIMAX_DEFAULTS: MinimaxParams = {
+  model: 'speech-02-hd',
+  voiceId: MINIMAX_DEFAULT_VOICE,
+  sampleRate: 24000,
+  speed: 1,
+  volume: 10,
+  pitch: 0,
+  emotion: '',
+  languageBoost: 'auto',
 };
 
 const ALI_DEFAULT_MODEL: AliModel = 'qwen-audio-3.1-tts-flash';
@@ -192,6 +212,38 @@ export function sanitizeAliParams(raw: unknown): AliParams {
   };
 }
 
+const MINIMAX_MODEL_IDS = new Set<string>(MINIMAX_MODELS.map((m) => m.id));
+const MINIMAX_EMOTIONS = new Set<string>(['', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised']);
+const MINIMAX_LANG_VALUES = new Set<string>(MINIMAX_LANGUAGE_BOOSTS.map((l) => l.value));
+
+export function sanitizeMinimaxParams(raw: unknown): MinimaxParams {
+  const d = MINIMAX_DEFAULTS;
+  if (!raw || typeof raw !== 'object') return { ...d };
+  const r = raw as Record<string, unknown>;
+  const model = typeof r.model === 'string' && MINIMAX_MODEL_IDS.has(r.model)
+    ? (r.model as MinimaxParams['model'])
+    : d.model;
+  const emotion = typeof r.emotion === 'string' && MINIMAX_EMOTIONS.has(r.emotion)
+    ? (r.emotion as MinimaxEmotion)
+    : d.emotion;
+  const languageBoost = typeof r.languageBoost === 'string' && MINIMAX_LANG_VALUES.has(r.languageBoost)
+    ? r.languageBoost
+    : d.languageBoost;
+  const voiceId = typeof r.voiceId === 'string' && r.voiceId.trim()
+    ? r.voiceId.trim().slice(0, 256)
+    : d.voiceId;
+  return {
+    model,
+    voiceId,
+    sampleRate: snapRate(r.sampleRate, MINIMAX_SAMPLE_RATES, d.sampleRate),
+    speed: num(r.speed, 0.5, 2, d.speed),
+    volume: int(r.volume, 0, 10, d.volume),
+    pitch: int(r.pitch, -12, 12, d.pitch),
+    emotion,
+    languageBoost,
+  };
+}
+
 // ---------------------------------------------------------------- gate / labels
 
 /** Local needs the backend; a cloud engine needs the desktop bridge and a key. */
@@ -208,8 +260,23 @@ export function canSynthesize(s: {
 
 /** Catalog name for a preset voice; custom ids are their own label. */
 export function cloudVoiceName(engine: CloudEngineId, voiceId: string): string {
-  const list = engine === 'volc' ? VOLC_VOICES : ALI_VOICES;
+  const list = engine === 'volc'
+    ? VOLC_VOICES
+    : engine === 'ali' ? ALI_VOICES : MINIMAX_VOICES;
   return list.find((v) => v.id === voiceId)?.name ?? voiceId;
+}
+
+/** Full / short provider labels used in result rows and history. */
+export function cloudEngineName(engine: CloudEngineId): string {
+  if (engine === 'volc') return '火山引擎';
+  if (engine === 'ali') return '百炼';
+  return 'MiniMax';
+}
+
+export function cloudEngineShort(engine: CloudEngineId): string {
+  if (engine === 'volc') return '火山';
+  if (engine === 'ali') return '百炼';
+  return 'MiniMax';
 }
 
 // ---------------------------------------------------------------- WAV

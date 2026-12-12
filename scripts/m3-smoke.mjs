@@ -673,10 +673,12 @@ if (await evaluate(`!!document.querySelector('.st-panel-card')`)) problems.push(
 await evaluate(`(() => { window.__cosy.getState().setView('clone'); return true; })()`, true);
 await sleep(600);
 const clone = await evaluate(`(() => ({
-  steps: [...document.querySelectorAll('.clone-step')].map((s) => s.textContent.trim()),
+  steps: [...document.querySelectorAll('.clone-steps .clone-step')].map((s) => s.textContent.trim()),
+  modes: [...document.querySelectorAll('.clone-modes .clone-step')].map((s) => s.textContent.trim()),
   cards: document.querySelectorAll('.clone-card').length,
 }))()`);
 if (clone.steps.length !== 3) problems.push('clone stepper is not labelled 3 steps: ' + clone.steps);
+if (clone.modes.length !== 2) problems.push('clone page lost its local/cloud mode switch: ' + clone.modes);
 shots.push(await shot('34-m3-clone.png'));
 
 // settings page

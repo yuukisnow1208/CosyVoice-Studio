@@ -16,7 +16,7 @@ type BackendStatus = {
 type UpdateInfo = {
   ok: boolean; message?: string;
   current?: string; latest?: string; file?: string; size?: number; notes?: string;
-  updateAvailable?: boolean;
+  updateAvailable?: boolean; staged?: boolean;
 };
 
 const fmtSize = (n: number): string => {
@@ -76,6 +76,28 @@ export function DownloadsPage() {
     });
   }, []);
 
+  // Main quits itself once the wizard is up; here we only surface a launch error.
+  const openInstaller = async () => {
+    const r = await window.studio?.updater?.install();
+    if (!r?.ok) {
+      showDialog({ tone: 'error', title: '无法启动安装程序', message: r?.message || '未知错误' });
+    }
+  };
+
+  // The installer is a normal NSIS wizard now: the user clicks through it, and
+  // runAfterFinish starts the new version. Ask first because confirming quits
+  // this app before the wizard takes over.
+  const promptInstall = () => {
+    showDialog({
+      tone: 'ok',
+      title: `新版本 v${upd?.latest ?? ''} 已就绪`,
+      message: '安装包已下载完成。点击「打开安装程序」后，本应用会先退出，请在安装向导中按提示完成安装；安装完成后会自动启动新版本。设置、已下载的模型与推理环境都会保留。',
+      confirmLabel: '打开安装程序',
+      cancelLabel: '稍后',
+      onConfirm: () => void openInstaller(),
+    });
+  };
+
   const startUpdate = async () => {
     const b = typeof window !== 'undefined' ? window.studio : undefined;
     if (!b?.dl || updBusy) return;
@@ -92,8 +114,8 @@ export function DownloadsPage() {
       showDialog({ tone: 'error', title: '更新下载失败', message: r.message || '未知错误' });
       return;
     }
-    // success: main has spawned the NSIS installer and quits the app — nothing
-    // left to do here, the window is about to close on its own
+    setUpd((u) => (u ? { ...u, staged: true } : u));
+    promptInstall();
   };
 
   // While the service is down, the status line above already says so; nothing
@@ -341,9 +363,15 @@ export function DownloadsPage() {
                   </span>
                 </div>
                 <div className="set-row-ctl">
-                  <button className="cs-tonal sm" disabled={updBusy} onClick={() => void startUpdate()}>
-                    <CloudDownload size={18} />下载并安装
-                  </button>
+                  {upd.staged ? (
+                    <button className="cs-tonal sm" disabled={updBusy} onClick={promptInstall}>
+                      <PackageCheck size={18} />打开安装程序
+                    </button>
+                  ) : (
+                    <button className="cs-tonal sm" disabled={updBusy} onClick={() => void startUpdate()}>
+                      <CloudDownload size={18} />下载并安装
+                    </button>
+                  )}
                 </div>
               </div>
               {upd.notes && (
@@ -351,7 +379,9 @@ export function DownloadsPage() {
               )}
               <div className="set-row">
                 <span className="set-note" style={{ marginTop: 0 }}>
-                  下载完成后会自动运行安装程序并关闭应用，全程无需手动操作；设置与已下载的模型、环境均保留。
+                  {upd.staged
+                    ? '安装包已下载。打开安装程序后本应用会退出，安装完成后自动启动新版本；设置、已下载的模型与推理环境均保留。'
+                    : '下载完成后会打开常规安装向导，由你手动完成安装；安装完成后自动启动新版本，设置、已下载的模型与推理环境均保留。'}
                 </span>
               </div>
             </>

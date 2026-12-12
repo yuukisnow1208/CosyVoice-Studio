@@ -1,19 +1,24 @@
 import { create } from 'zustand';
-import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, SecretId, CloudTestRequest, CloudTestResult, AsrRequest, AsrResult, VolcParams, AliParams, CloudTtsRequest, PolishOk, SynthMode, VcParams, VcSource, VcSegment } from './types';
+import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, SecretId, CloudTestRequest, CloudTestResult, AsrRequest, AsrResult, VolcParams, AliParams, MinimaxParams, CloudTtsRequest, CloudCloneRequest, CloudCloneResult, CloudEngineId, PolishOk, SynthMode, VcParams, VcSource, VcSegment } from './types';
 import type { KeepMode, DevicePref, DeviceEntry, SystemInfo, GenParams, GenMetrics, ServiceConfig, HealthPayload, EngineId, EngineEntry, StreamHandlers } from './api';
 import { INSTRUCT_CHIPS, SYNTH_DEFAULTS, VC_DEFAULTS } from './types';
 import * as api from './api';
 import { StreamPlayer } from './audio';
-import { toWavFile } from './wav';
+import { toWavFile, decodeMono, encodeWav, resampleMono } from './wav';
 import { idbPut, idbGet, idbDel, idbClear } from './idb';
 import { ALI_VOICES } from './cloud/catalog';
 import {
-  ALI_DEFAULTS, VOLC_DEFAULTS, buildWavBlob, cloudVoiceName,
-  sanitizeAliParams, sanitizeVolcParams,
+  ALI_DEFAULTS, MINIMAX_DEFAULTS, VOLC_DEFAULTS, buildWavBlob, cloudEngineShort,
+  cloudVoiceName, sanitizeAliParams, sanitizeMinimaxParams, sanitizeVolcParams,
 } from './cloud/engines';
 import { cloudStreamTts } from './cloud/stream';
+import {
+  addCloudVoiceRecord, loadCloudVoices, removeCloudVoiceRecord, saveCloudVoices,
+} from './cloud/cloudVoices';
+import type { CloudVoiceRecord } from './cloud/cloudVoices';
 import { acceptPatch, buildPolishRequest } from './cloud/polish';
 import type { PolishOpts } from './cloud/polish';
+import { planCuts } from './cloud/v2v';
 import { CLOUD_MAX_CHARS, POLISH_EXTRA_MAX, POLISH_MAX_CHARS } from '../electron/cloud/contract';
 
 type View = 'square' | 'synth' | 'stream' | 'clone' | 'history' | 'downloads' | 'settings' | 'about';
@@ -63,6 +68,64 @@ function aliParamsForRun(p: AliParams): AliParams {
     ...p,
     instruction: voice.instruct ? p.instruction : '',
     ssml: voice.ssml ? p.ssml : false,
+  };
+}
+
+interface CloudSegAudio {
+  pcm: Int16Array[];
+  rate: number;
+  firstMs: number;
+  totalMs: number;
+  duration: number;
+}
+
+/** One cloud TTS call collected into whole-segment PCM for V2V assembly. */
+function cloudSegmentTts(req: CloudTtsRequest): {
+  promise: Promise<CloudSegAudio>;
+  cancel(): void;
+} {
+  const chunks: Int16Array[] = [];
+  let rate = 0;
+  let firstMs = 0;
+  let settled = false;
+  const t0 = performance.now();
+  let resolve: (v: CloudSegAudio) => void = () => { /* replaced */ };
+  let reject: (e: Error) => void = () => { /* replaced */ };
+  const promise = new Promise<CloudSegAudio>((res, rej) => { resolve = res; reject = rej; });
+
+  const run = cloudStreamTts(req, {
+    onStart: (r) => { if (r > 0) rate = r; },
+    onChunk: (pcm) => {
+      if (!firstMs) firstMs = performance.now() - t0;
+      chunks.push(pcm);
+    },
+    onDone: (m) => {
+      if (settled) return;
+      settled = true;
+      resolve({
+        pcm: chunks,
+        rate: rate || 24000,
+        firstMs: firstMs || m.total_ms,
+        totalMs: m.total_ms,
+        duration: m.duration,
+      });
+    },
+    onError: (message) => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(message));
+    },
+  });
+
+  return {
+    promise,
+    cancel() {
+      if (!settled) {
+        settled = true;
+        reject(new Error('cancelled'));
+      }
+      run.cancel();
+    },
   };
 }
 
@@ -223,6 +286,13 @@ interface StudioState {
   cloud: CloudConfig | null;
   volcParams: VolcParams;
   aliParams: AliParams;
+  minimaxParams: MinimaxParams;
+  /** cloned cloud voices saved on this machine: label, provider and voice id */
+  cloudVoices: CloudVoiceRecord[];
+  cloneCloudVoice(req: CloudCloneRequest): Promise<CloudCloneResult>;
+  removeCloudVoice(engine: CloudEngineId, id: string): void;
+  /** make a saved cloud voice current (also restores Ali's bound model) */
+  useCloudVoice(rec: CloudVoiceRecord): void;
   /** PCM rate of the current/last run: 24 kHz locally, the engine's pick in the cloud */
   lastSampleRate: number;
   /** tags main removed before synthesis in the current run (cloud only) */
@@ -288,6 +358,8 @@ interface StudioState {
   resetVolcParams(): void;
   setAliParams(patch: Partial<AliParams>): void;
   resetAliParams(): void;
+  setMinimaxParams(patch: Partial<MinimaxParams>): void;
+  resetMinimaxParams(): void;
   setSynthMode(mode: SynthMode): void;
   setVcParams(patch: Partial<VcParams>): void;
   resetVcParams(): void;
@@ -451,6 +523,7 @@ function loadHistory(): HistoryItem[] {
     const exportedAt = num(row.exportedAt);
     const sampleRate = num(row.sampleRate);
     const engine = row.engine === 'local' || row.engine === 'volc' || row.engine === 'ali'
+      || row.engine === 'minimax'
       ? row.engine
       : undefined;
     const kind = row.kind === 'tts' || row.kind === 'vc' ? row.kind : undefined;
@@ -645,6 +718,7 @@ function saveTonePresets(items: TonePreset[]): void {
 const ENGINE_KEY = 'cosy-engine';
 const VOLC_KEY = 'cosy-volc-params';
 const ALI_KEY = 'cosy-ali-params';
+const MINIMAX_KEY = 'cosy-minimax-params';
 const LOCAL_STREAM_KEY = 'cosy-local-stream';
 
 function loadLocalStream(): boolean {
@@ -697,7 +771,7 @@ const initialVcParams = loadVcParams();
 function loadEngine(): TtsEngineId {
   try {
     const v = localStorage.getItem(ENGINE_KEY);
-    if (v === 'volc' || v === 'ali') return v;
+    if (v === 'volc' || v === 'ali' || v === 'minimax') return v;
   } catch {
     /* storage blocked */
   }
@@ -732,6 +806,7 @@ function loadStoredParams<T>(key: string, sanitize: (raw: unknown) => T, default
 const initialEngine = loadEngine();
 const initialVolcParams = loadStoredParams(VOLC_KEY, sanitizeVolcParams, VOLC_DEFAULTS);
 const initialAliParams = loadStoredParams(ALI_KEY, sanitizeAliParams, ALI_DEFAULTS);
+const initialMinimaxParams = loadStoredParams(MINIMAX_KEY, sanitizeMinimaxParams, MINIMAX_DEFAULTS);
 
 export const useStudio = create<StudioState>((set, get) => ({
   view: 'square',
@@ -832,6 +907,8 @@ export const useStudio = create<StudioState>((set, get) => ({
   cloud: null,
   volcParams: initialVolcParams,
   aliParams: initialAliParams,
+  minimaxParams: initialMinimaxParams,
+  cloudVoices: loadCloudVoices(),
   lastSampleRate: SAMPLE_RATE,
   ignoredTags: [],
   runLabel: null,
@@ -1066,6 +1143,47 @@ export const useStudio = create<StudioState>((set, get) => ({
       return { ok: false, message: '语音识别连接测试失败' };
     }
   },
+  cloneCloudVoice: async (req) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) {
+      return { ok: false, code: 'bad_request', message: '需要在桌面版中克隆云端音色' };
+    }
+    let res: CloudCloneResult;
+    try {
+      res = await bridge.clone(req);
+    } catch {
+      return { ok: false, code: 'server', message: '云端克隆失败，请稍后再试' };
+    }
+    if (res.ok) {
+      const rec: CloudVoiceRecord = {
+        id: res.voiceId,
+        name: res.name || req.name,
+        engine: res.provider,
+        createdAt: Date.now(),
+      };
+      if (res.model) rec.model = res.model;
+      const list = addCloudVoiceRecord(get().cloudVoices, rec);
+      saveCloudVoices(list);
+      set({ cloudVoices: list });
+    }
+    return res;
+  },
+  removeCloudVoice: (engine, id) => {
+    const list = removeCloudVoiceRecord(get().cloudVoices, engine, id);
+    saveCloudVoices(list);
+    set({ cloudVoices: list });
+  },
+  useCloudVoice: (rec) => {
+    get().setEngine(rec.engine);
+    if (rec.engine === 'volc') {
+      get().setVolcParams({ voiceId: rec.id });
+    } else if (rec.engine === 'ali') {
+      const model = rec.model ?? get().aliParams.model;
+      get().setAliParams({ model, voice: rec.id });
+    } else {
+      get().setMinimaxParams({ voiceId: rec.id });
+    }
+  },
   setVolcParams: (patch) => {
     // sanitize on every write: the merged object can carry a hand-edited or
     // programmatically-set value that the contract would reject
@@ -1088,6 +1206,15 @@ export const useStudio = create<StudioState>((set, get) => ({
   resetAliParams: () => {
     try { localStorage.removeItem(ALI_KEY); } catch { /* storage blocked */ }
     set({ aliParams: sanitizeAliParams(ALI_DEFAULTS) });
+  },
+  setMinimaxParams: (patch) => {
+    const next = sanitizeMinimaxParams({ ...get().minimaxParams, ...patch });
+    try { localStorage.setItem(MINIMAX_KEY, JSON.stringify(next)); } catch { /* storage full */ }
+    set({ minimaxParams: next });
+  },
+  resetMinimaxParams: () => {
+    try { localStorage.removeItem(MINIMAX_KEY); } catch { /* storage blocked */ }
+    set({ minimaxParams: sanitizeMinimaxParams(MINIMAX_DEFAULTS) });
   },
   cancelGenerate: () => {
     // a stop during the pre-await startup window must prevent the run entirely
@@ -1112,11 +1239,32 @@ export const useStudio = create<StudioState>((set, get) => ({
       if (file.type !== 'audio/wav') {
         try { upload = await toWavFile(file); } catch { /* backend will try */ }
       }
-      const info = await api.uploadVcSource(upload);
+      let sourceId = '';
+      let duration = 0;
+      let segments: VcSegment[] = [];
+      let warnings: string[] = [];
+      try {
+        const info = await api.uploadVcSource(upload);
+        sourceId = info.source_id;
+        duration = info.duration;
+        segments = info.segments.map((s) => ({
+          start: s.start, end: s.end, hardSplit: s.hard_split,
+        }));
+        warnings = info.warnings;
+      } catch (e) {
+        // Cloud conversion does not need the local backend: decode here and
+        // plan the cuts ourselves so a cloud-only machine still works.
+        if (get().engine === 'local') throw e;
+        try {
+          const decoded = await decodeMono(upload);
+          segments = planCuts(decoded.samples, decoded.rate);
+          duration = decoded.samples.length / decoded.rate;
+          warnings = ['推理服务离线：已在本地按静音点切段。'];
+        } catch {
+          throw e;
+        }
+      }
       if (prev?.url) URL.revokeObjectURL(prev.url);
-      const segments: VcSegment[] = info.segments.map((s) => ({
-        start: s.start, end: s.end, hardSplit: s.hard_split,
-      }));
       if (get().lastRunKind === 'vc' && get().status !== 'generating') {
         player.clear();
         pcmChunks = [];
@@ -1130,16 +1278,16 @@ export const useStudio = create<StudioState>((set, get) => ({
       }
       set({
         vcSource: {
-          sourceId: info.source_id,
+          sourceId,
           name: file.name,
           url: URL.createObjectURL(upload),
-          duration: info.duration,
+          duration,
           segments,
-          warnings: info.warnings,
+          warnings,
         },
         vcUploading: false,
         vcError: '',
-        vcNotice: info.warnings.join(' '),
+        vcNotice: warnings.join(' '),
       });
     } catch (e) {
       set({
@@ -1169,19 +1317,233 @@ export const useStudio = create<StudioState>((set, get) => ({
     if (st.status === 'generating') { get().cancelGenerate(); return; }
     if (startingRun !== 0) return;
     const src = st.vcSource;
+    const engine = st.engine;
+    const cloudRun = engine !== 'local';
     const voice = st.voices.find((v) => v.id === st.currentVoiceId) || st.voices[0];
     if (!src) { set({ vcError: '先添加一段源语音' }); return; }
-    if (!voice) { set({ vcError: '音色库里还没有可用音色' }); return; }
-    if (!st.serverOnline) { set({ vcError: '推理服务离线，先启动后端' }); return; }
+    if (!cloudRun && !voice) { set({ vcError: '音色库里还没有可用音色' }); return; }
+    if (!cloudRun && !st.serverOnline) { set({ vcError: '推理服务离线，先启动后端' }); return; }
+    if (!cloudRun && !src.sourceId) {
+      set({ vcError: '这段源语音是按云端方式解析的，切回本地转换前请重新添加' });
+      return;
+    }
 
+    const cloudVoiceId = engine === 'volc'
+      ? st.volcParams.voiceId
+      : engine === 'ali' ? st.aliParams.voice
+        : engine === 'minimax' ? st.minimaxParams.voiceId : '';
+    if (cloudRun) {
+      const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+      if (!bridge) { set({ vcError: '当前环境不支持云端语音转换' }); return; }
+      if (!st.cloud) { set({ vcError: '云端配置还没有加载，请稍后再试' }); return; }
+      if (!st.cloud.secrets[engine]?.set) {
+        set({ vcError: `还没有填写 ${cloudEngineShort(engine)} API Key，请先在设置中填写` });
+        return;
+      }
+      const asrKey = st.cloud.prefs.asrKeyMode === 'custom'
+        ? st.cloud.secrets.asr.set
+        : st.cloud.secrets.ali.set;
+      if (!asrKey) {
+        set({ vcError: '云端语音转换需要语音识别 API Key，请先在「设置 → 云端服务」填写' });
+        return;
+      }
+    }
+
+    const cloudRate = engine === 'volc'
+      ? st.volcParams.sampleRate
+      : engine === 'ali' ? st.aliParams.sampleRate
+        : engine === 'minimax' ? st.minimaxParams.sampleRate : SAMPLE_RATE;
     const myRun = ++runSeq;
     startingRun = myRun;
     try {
-      await player.ensure(SAMPLE_RATE);
+      await player.ensure(cloudRun ? cloudRate : SAMPLE_RATE);
     } finally {
       if (startingRun === myRun) startingRun = 0;
     }
     if (cancelledStart === myRun) return;
+
+    if (cloudRun) {
+      // Cloud V2V: recognise each source segment, re-speak it with the cloud
+      // voice, and rebuild the timeline so the original pauses survive. The
+      // voice — and therefore the prosody — is new on purpose.
+      let cancelled = false;
+      let activeAsr: string | null = null;
+      let activeTts: { cancel(): void } | null = null;
+      const startedAt = Date.now();
+      let firstAudioMs = 0;
+      let runRate = cloudRate;
+      let cursor = 0;
+      const totalSegments = src.segments.length;
+      const live = st.vcParams.stream;
+
+      histAudio.pause();
+      player.clear();
+      pcmChunks = [];
+      rmsHist = [];
+      lastBlob = null;
+      set({
+        status: 'generating', synthMode: 'vc', lastRunKind: 'vc',
+        genProgress: 0, genTotal: totalSegments, genDone: 0,
+        liveBars: 0, playedRatio: 0, paused: false,
+        hasAudio: false, lastMetrics: null, lastRunSeed: null,
+        lastSampleRate: runRate,
+        runLabel: `${cloudVoiceName(engine, cloudVoiceId)} · ${cloudEngineShort(engine)} · 云端语音转换`,
+        ignoredTags: [], vcError: '', vcNotice: '保留内容与停顿，不保留原韵律。',
+        waveBars: Array.from({ length: WAVE_BARS }, () => 0.16),
+        timeLabel: '正在解析源语音…',
+      });
+      cancelHandle = {
+        cancel() {
+          cancelled = true;
+          if (activeAsr) void get().cancelTranscribe(activeAsr);
+          activeTts?.cancel();
+        },
+      };
+
+      const addPiece = (pcm: Int16Array, speech: boolean) => {
+        if (!pcm.length) return;
+        pcmChunks.push(pcm);
+        if (live) player.push(pcm);
+        if (speech) {
+          if (!firstAudioMs) firstAudioMs = Date.now() - startedAt;
+          let sum = 0;
+          for (let i = 0; i < pcm.length; i++) sum += (pcm[i] / 32768) ** 2;
+          rmsHist.push(Math.sqrt(sum / pcm.length));
+        } else {
+          rmsHist.push(0);
+        }
+        set({ liveBars: get().liveBars + 1, hasAudio: true });
+      };
+      const pushGap = (seconds: number) => {
+        let left = Math.round(seconds * runRate);
+        while (left > 0) {
+          const n = Math.min(left, runRate);
+          addPiece(new Int16Array(n), false);
+          left -= n;
+        }
+      };
+
+      try {
+        let decoded: { samples: Float32Array; rate: number };
+        try {
+          const resp = await fetch(src.url);
+          decoded = await decodeMono(await resp.blob());
+        } catch {
+          throw new Error('这段源语音无法在本地解码，请换 WAV、MP3 或 M4A');
+        }
+        if (cancelled) return;
+
+        for (let i = 0; i < src.segments.length; i++) {
+          if (cancelled) return;
+          const seg = src.segments[i];
+          const startSec = Math.max(0, Math.min(seg.start, decoded.samples.length / decoded.rate));
+          const endSec = Math.max(startSec, Math.min(seg.end, decoded.samples.length / decoded.rate));
+          if (startSec - cursor > 0.01) pushGap(startSec - cursor);
+
+          set({ timeLabel: `识别第 ${i + 1}/${totalSegments} 段…` });
+          const a = Math.floor(startSec * decoded.rate);
+          const b = Math.min(
+            decoded.samples.length,
+            Math.ceil(Math.min(endSec, startSec + 30) * decoded.rate),
+          );
+          const slice = decoded.samples.subarray(a, b);
+          const pcm16 = await resampleMono(slice, decoded.rate, 16000);
+          const wav = new Uint8Array(await encodeWav(pcm16, 16000).arrayBuffer());
+          const reqId = `asr_${myRun}_${i}`;
+          activeAsr = reqId;
+          const asr = await get().transcribeAudio({ reqId, audio: wav, language: '' });
+          activeAsr = null;
+          if (cancelled) return;
+          if (!asr.ok) {
+            if (asr.code !== 'no_speech') throw new Error(asr.message);
+            cursor = seg.end;
+            set({ genDone: i + 1, genProgress: Math.min(0.99, (i + 1) / totalSegments) });
+            continue;
+          }
+          const text = asr.text.trim();
+          if (!text) {
+            cursor = seg.end;
+            set({ genDone: i + 1, genProgress: Math.min(0.99, (i + 1) / totalSegments) });
+            continue;
+          }
+
+          set({ timeLabel: `合成第 ${i + 1}/${totalSegments} 段…` });
+          const ttsReq: CloudTtsRequest = engine === 'volc'
+            ? { jobId: newJobId(), engine: 'volc', text, params: st.volcParams }
+            : engine === 'ali'
+              ? { jobId: newJobId(), engine: 'ali', text, params: aliParamsForRun(st.aliParams) }
+              : { jobId: newJobId(), engine: 'minimax', text, params: st.minimaxParams };
+          const segRun = cloudSegmentTts(ttsReq);
+          activeTts = segRun;
+          const audio = await segRun.promise;
+          activeTts = null;
+          if (cancelled) return;
+          if (!audio.pcm.length) throw new Error('云端没有返回音频数据，本次未记录');
+          if (audio.rate > 0 && audio.rate !== runRate) runRate = audio.rate;
+          for (const chunk of audio.pcm) addPiece(chunk, true);
+          cursor = seg.end;
+          set({
+            genDone: i + 1,
+            genProgress: Math.min(0.99, (i + 1) / totalSegments),
+            lastSampleRate: runRate,
+          });
+        }
+        if (cancelled) return;
+        if (!pcmChunks.length) throw new Error('云端没有返回音频数据，本次未记录');
+
+        lastBlob = buildWavBlob(pcmChunks, runRate);
+        if (lastBlob.size <= HEADER_ONLY) throw new Error('云端没有返回音频数据，本次未记录');
+        const totalSamples = pcmChunks.reduce((n, c) => n + c.length, 0);
+        const duration = totalSamples / runRate;
+        const historyId = `h_${Date.now()}`;
+        void idbPut(historyId, lastBlob);
+        get().addHistory({
+          id: historyId,
+          kind: 'vc',
+          engine,
+          sampleRate: runRate,
+          sourceName: src.name,
+          segments: totalSegments,
+          voiceId: `${engine}:${cloudVoiceId}`,
+          voiceName: `${cloudVoiceName(engine, cloudVoiceId)} · ${cloudEngineShort(engine)}`,
+          hue: hashHue(cloudVoiceId),
+          art: 'rings',
+          text: `云端语音转换 · ${src.name}`,
+          chips: [],
+          duration,
+          createdAt: Date.now(),
+          audio: lastBlob,
+        });
+        if (!live) pcmChunks.forEach((c) => player.push(c));
+        const totalMs = Date.now() - startedAt;
+        set({
+          status: 'playing',
+          lastMetrics: {
+            first_ms: firstAudioMs || totalMs,
+            total_ms: totalMs,
+            duration,
+            rtf: duration > 0 ? totalMs / 1000 / duration : null,
+          },
+          waveBars: buildWaveBars(rmsHist),
+          timeLabel: `00:00 / ${fmt(duration)}`,
+        });
+        const paint = () => {
+          const total = Math.max(0.1, player.receivedSec);
+          set({ playedRatio: Math.min(1, player.playedSec / total), timeLabel: `${fmt(player.playedSec)} / ${fmt(total)}` });
+          if (!player.paused && player.done) { set({ status: 'idle', paused: false }); return; }
+          rafId = requestAnimationFrame(paint);
+        };
+        rafId = requestAnimationFrame(paint);
+      } catch (e) {
+        if (!cancelled) {
+          set({ status: 'idle', vcError: e instanceof Error ? e.message : '云端语音转换失败' });
+        }
+      } finally {
+        cancelHandle = null;
+        if (cancelled && get().status === 'generating') set({ status: 'idle' });
+      }
+      return;
+    }
 
     const p = st.vcParams;
     const seed = p.seed ?? Math.floor(Math.random() * 1e8);
@@ -1309,7 +1671,8 @@ export const useStudio = create<StudioState>((set, get) => ({
     // The transport decides where the audio comes from, not where it goes.
     const rate = engine === 'volc'
       ? st.volcParams.sampleRate
-      : engine === 'ali' ? st.aliParams.sampleRate : SAMPLE_RATE;
+      : engine === 'ali' ? st.aliParams.sampleRate
+        : engine === 'minimax' ? st.minimaxParams.sampleRate : SAMPLE_RATE;
     let runRate = rate;
     // R4: mark the run in flight synchronously, before the first await, so a
     // second click can only stop it — never start a second cloud job.
@@ -1326,8 +1689,9 @@ export const useStudio = create<StudioState>((set, get) => ({
     // relabel audio that belongs to this run.
     const cloudVoiceId = engine === 'volc'
       ? st.volcParams.voiceId
-      : engine === 'ali' ? st.aliParams.voice : '';
-    const cloudShort = engine === 'volc' ? '火山' : '百炼';
+      : engine === 'ali' ? st.aliParams.voice
+        : engine === 'minimax' ? st.minimaxParams.voiceId : '';
+    const cloudShort = engine === 'local' ? '' : cloudEngineShort(engine);
     const runLabel = engine === 'local' ? null : `${cloudVoiceName(engine, cloudVoiceId)} · ${cloudShort}`;
 
     histAudio.pause();
@@ -1454,6 +1818,11 @@ export const useStudio = create<StudioState>((set, get) => ({
     } else if (engine === 'volc') {
       const req: CloudTtsRequest = {
         jobId: newJobId(), engine: 'volc', text: st.text, params: st.volcParams,
+      };
+      handle = cloudStreamTts(req, handlers);
+    } else if (engine === 'minimax') {
+      const req: CloudTtsRequest = {
+        jobId: newJobId(), engine: 'minimax', text: st.text, params: st.minimaxParams,
       };
       handle = cloudStreamTts(req, handlers);
     } else {

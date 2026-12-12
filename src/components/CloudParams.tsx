@@ -6,11 +6,14 @@ import { Collapse } from './Collapse';
 import { Dropdown } from './Dropdown';
 import { HelpTip } from './HelpTip';
 import { Switch } from './Switch';
-import { ALI_DEFAULTS, VOLC_DEFAULTS } from '../cloud/engines';
+import { ALI_DEFAULTS, MINIMAX_DEFAULTS, VOLC_DEFAULTS } from '../cloud/engines';
 import {
-  ALI_LANGUAGE_HINTS, ALI_VOICES, VOLC_LANGUAGES, langLabel,
+  ALI_LANGUAGE_HINTS, ALI_VOICES, MINIMAX_EMOTIONS, MINIMAX_LANGUAGE_BOOSTS,
+  VOLC_LANGUAGES, langLabel,
 } from '../cloud/catalog';
-import { ALI_SAMPLE_RATES, VOLC_SAMPLE_RATES } from '../../electron/cloud/contract';
+import {
+  ALI_SAMPLE_RATES, MINIMAX_SAMPLE_RATES, VOLC_SAMPLE_RATES,
+} from '../../electron/cloud/contract';
 import type { ReplaceRule } from '../types';
 
 function Row({ label, value, hint, children }: {
@@ -108,12 +111,15 @@ const VOLC_SWITCHES: { key: VolcBoolKey; label: string; note: string }[] = [
  */
 export function CloudParams() {
   const {
-    engine, volcParams, aliParams,
-    setVolcParams, resetVolcParams, setAliParams, resetAliParams, setView,
+    engine, volcParams, aliParams, minimaxParams,
+    setVolcParams, resetVolcParams, setAliParams, resetAliParams,
+    setMinimaxParams, resetMinimaxParams, setView,
   } = useStudio();
   const isVolc = engine === 'volc';
-  const p = isVolc ? volcParams : aliParams;
-  const defaults = isVolc ? VOLC_DEFAULTS : ALI_DEFAULTS;
+  const isAli = engine === 'ali';
+  const isMinimax = engine === 'minimax';
+  const p = isVolc ? volcParams : isAli ? aliParams : minimaxParams;
+  const defaults = isVolc ? VOLC_DEFAULTS : isAli ? ALI_DEFAULTS : MINIMAX_DEFAULTS;
   const dirty = JSON.stringify(p) !== JSON.stringify(defaults);
   const [advOpen, setAdvOpen] = useState(false);
   const [paramsFold, setParamsFold] = useState(() => localStorage.getItem('cosy-params-fold') === '1');
@@ -123,7 +129,7 @@ export function CloudParams() {
   // Capability flags are a property of the Ali voice, independent of which
   // engine is selected, so the reset effect cannot fire on an engine switch.
   const aliLangHintSupported = aliParams.model === 'qwen-audio-3.1-tts-flash' && !!aliVoice?.langHints;
-  const langHintEnabled = !isVolc && aliLangHintSupported;
+  const langHintEnabled = isAli && aliLangHintSupported;
   const aliSsmlSupported = !aliVoice || aliVoice.ssml !== false;
 
   // aliyun sends language_hints whenever the value is set; clear it only when
@@ -134,7 +140,9 @@ export function CloudParams() {
 
   const summary = isVolc
     ? `${volcParams.ssml ? 'SSML' : '内联标签'} · ${volcParams.fidelityBoost ? '音质优先' : '低延迟'} · 句尾静音 ${volcParams.silenceMs} ms · 词典 ${volcParams.pronunciation.length} 条`
-    : `${aliParams.ssml ? 'SSML' : '内联标签'} · 语种提示 ${aliParams.languageHint ? langLabel(aliParams.languageHint) : '关'} · 发音纠正 ${aliParams.pronunciation.length} 条 · 替换 ${aliParams.replace.length} 条`;
+    : isAli
+      ? `${aliParams.ssml ? 'SSML' : '内联标签'} · 语种提示 ${aliParams.languageHint ? langLabel(aliParams.languageHint) : '关'} · 发音纠正 ${aliParams.pronunciation.length} 条 · 替换 ${aliParams.replace.length} 条`
+      : `情绪 ${MINIMAX_EMOTIONS.find((e) => e.value === minimaxParams.emotion)?.label ?? '自动'} · 语种增强 ${MINIMAX_LANGUAGE_BOOSTS.find((l) => l.value === minimaxParams.languageBoost)?.label ?? '自动'}`;
 
   return (
     <section className="synth-card">
@@ -151,7 +159,7 @@ export function CloudParams() {
         <button
           className="cs-text sm synth-reset"
           disabled={!dirty}
-          onClick={isVolc ? resetVolcParams : resetAliParams}
+          onClick={isVolc ? resetVolcParams : isAli ? resetAliParams : resetMinimaxParams}
         >
           <RotateCcw size={16} />恢复默认
         </button>
@@ -207,7 +215,7 @@ export function CloudParams() {
                 />
               </Row>
             </>
-          ) : (
+          ) : isAli ? (
             <>
               <Row label="语速" value={`${aliParams.rate.toFixed(2)}×`} hint="0.50–2.00，1.00 为原速">
                 <input
@@ -279,6 +287,38 @@ export function CloudParams() {
                 </div>
               </Row>
             </>
+          ) : (
+            <>
+              <Row label="语速" value={`${minimaxParams.speed.toFixed(2)}×`} hint="0.50–2.00，1.00 为原速">
+                <input
+                  className="md-slider" type="range" min={0.5} max={2} step={0.05}
+                  value={minimaxParams.speed} aria-label="语速"
+                  onChange={(e) => setMinimaxParams({ speed: Number(e.target.value) })}
+                />
+              </Row>
+              <Row label="音量" value={String(minimaxParams.volume)} hint="0–10，10 为原始音量">
+                <input
+                  className="md-slider" type="range" min={0} max={10} step={1}
+                  value={minimaxParams.volume} aria-label="音量"
+                  onChange={(e) => setMinimaxParams({ volume: Number(e.target.value) })}
+                />
+              </Row>
+              <Row label="音调" value={`${minimaxParams.pitch > 0 ? '+' : ''}${minimaxParams.pitch}`} hint="半音，负数更低">
+                <input
+                  className="md-slider" type="range" min={-12} max={12} step={1}
+                  value={minimaxParams.pitch} aria-label="音调"
+                  onChange={(e) => setMinimaxParams({ pitch: Number(e.target.value) })}
+                />
+              </Row>
+              <Row label="采样率" value={rateLabel(minimaxParams.sampleRate)} hint="导出 WAV 的采样率">
+                <Dropdown
+                  value={String(minimaxParams.sampleRate)}
+                  ariaLabel="采样率"
+                  options={MINIMAX_SAMPLE_RATES.map((r) => ({ value: String(r), label: rateLabel(r) }))}
+                  onChange={(v) => setMinimaxParams({ sampleRate: Number(v) })}
+                />
+              </Row>
+            </>
           )}
 
           <button
@@ -337,7 +377,7 @@ export function CloudParams() {
                     />
                   </Row>
                 </>
-              ) : (
+              ) : isAli ? (
                 <>
                   <Row
                     label="语种提示"
@@ -393,6 +433,33 @@ export function CloudParams() {
                       onChange={(rules) => setAliParams({ replace: rules })}
                       placeholder={'每行一条，原文=替换，例如：\n今天=金天'}
                       ariaLabel="文本替换"
+                    />
+                  </Row>
+                </>
+              ) : (
+                <>
+                  <Row
+                    label="情绪"
+                    value={MINIMAX_EMOTIONS.find((e) => e.value === minimaxParams.emotion)?.label ?? '自动'}
+                    hint="部分音色支持情绪演绎，自动则跟随文本"
+                  >
+                    <Dropdown
+                      value={minimaxParams.emotion}
+                      ariaLabel="情绪"
+                      options={MINIMAX_EMOTIONS.map((e) => ({ value: e.value, label: e.label }))}
+                      onChange={(v) => setMinimaxParams({ emotion: v as typeof minimaxParams.emotion })}
+                    />
+                  </Row>
+                  <Row
+                    label="语种增强"
+                    value={MINIMAX_LANGUAGE_BOOSTS.find((l) => l.value === minimaxParams.languageBoost)?.label ?? '自动'}
+                    hint="指定朗读语言，可提升多语种发音准确度"
+                  >
+                    <Dropdown
+                      value={minimaxParams.languageBoost}
+                      ariaLabel="语种增强"
+                      options={MINIMAX_LANGUAGE_BOOSTS.map((l) => ({ value: l.value, label: l.label }))}
+                      onChange={(v) => setMinimaxParams({ languageBoost: v })}
                     />
                   </Row>
                 </>

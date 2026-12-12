@@ -7,7 +7,7 @@
 
 export const TARGET_RATE = 24000;
 
-function encodeWav(samples: Float32Array, sampleRate: number): Blob {
+export function encodeWav(samples: Float32Array, sampleRate: number): Blob {
   const total = samples.length;
   const buf = new ArrayBuffer(44 + total * 2);
   const view = new DataView(buf);
@@ -34,7 +34,8 @@ function encodeWav(samples: Float32Array, sampleRate: number): Blob {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
-async function resampleMono(mono: Float32Array, from: number, to: number): Promise<Float32Array> {
+export async function resampleMono(mono: Float32Array, from: number, to: number): Promise<Float32Array> {
+  if (from === to) return mono;
   const OfflineCtx = window.OfflineAudioContext
     || (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
   if (!OfflineCtx) throw new Error('OfflineAudioContext unavailable');
@@ -51,11 +52,12 @@ async function resampleMono(mono: Float32Array, from: number, to: number): Promi
 }
 
 /**
- * Convert any browser-decodable audio file into a mono 24 kHz PCM16 WAV File.
- * Throws when the browser itself cannot decode the input — callers should then
- * fall back to uploading the original file.
+ * Decode anything Chromium understands into mono float samples at the file's
+ * native rate. Cloud voice conversion slices these samples per segment before
+ * resampling each slice to 16 kHz for recognition.
  */
-export async function toWavFile(file: File, targetRate = TARGET_RATE): Promise<File> {  const raw = await file.arrayBuffer();
+export async function decodeMono(blob: Blob): Promise<{ samples: Float32Array; rate: number }> {
+  const raw = await blob.arrayBuffer();
   const Ctx = window.AudioContext
     || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) throw new Error('AudioContext unavailable');
@@ -74,10 +76,19 @@ export async function toWavFile(file: File, targetRate = TARGET_RATE): Promise<F
     const data = buffer.getChannelData(c);
     for (let i = 0; i < frames; i++) mono[i] += data[i] / channels;
   }
+  return { samples: mono, rate: buffer.sampleRate };
+}
 
-  const pcm = buffer.sampleRate === targetRate
+/**
+ * Convert any browser-decodable audio file into a mono 24 kHz PCM16 WAV File.
+ * Throws when the browser itself cannot decode the input — callers should then
+ * fall back to uploading the original file.
+ */
+export async function toWavFile(file: File, targetRate = TARGET_RATE): Promise<File> {
+  const { samples: mono, rate } = await decodeMono(file);
+  const pcm = rate === targetRate
     ? mono
-    : await resampleMono(mono, buffer.sampleRate, targetRate);
+    : await resampleMono(mono, rate, targetRate);
 
   const name = `${file.name.replace(/\.[^.]+$/, '') || 'sample'}.wav`;
   return new File([encodeWav(pcm, targetRate)], name, { type: 'audio/wav' });

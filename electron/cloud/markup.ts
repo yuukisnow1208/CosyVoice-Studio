@@ -164,6 +164,8 @@ const KNOWN_TOKENS = new Set<string>([
 export function tagsFor(engine: TtsEngineId, opts?: { volcClosedSet?: boolean }): TagDef[] {
   if (engine === 'local') return MARKUP.local;
   if (engine === 'ali') return MARKUP.ali;
+  // MiniMax has no inline control-tag vocabulary; known tags are stripped.
+  if (engine === 'minimax') return [];
   return opts?.volcClosedSet ? MARKUP.volc.filter((d) => d.closed === true) : MARKUP.volc;
 }
 

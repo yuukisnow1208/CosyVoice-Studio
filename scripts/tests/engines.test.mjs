@@ -5,13 +5,14 @@ import { load } from './_load.mjs';
 
 const engines = load('src/cloud/engines.ts');
 
-test('engine options name the three transports', () => {
+test('engine options name the four transports', () => {
   assert.deepEqual(
     engines.ENGINE_OPTIONS.map((o) => [o.id, o.label, o.short]),
     [
       ['local', '本地 CosyVoice', '本地'],
       ['volc', '火山豆包 Seed-TTS 3.0', '火山'],
       ['ali', '阿里云百炼 Qwen-TTS', '百炼'],
+      ['minimax', 'MiniMax Speech', 'MiniMax'],
     ],
   );
 });
@@ -25,6 +26,10 @@ test('defaults match the contract', () => {
   assert.equal(engines.ALI_DEFAULTS.voice, 'longanfengyue_v3.1');
   assert.equal(engines.ALI_DEFAULTS.volume, 50);
   assert.equal(engines.ALI_DEFAULTS.seed, null);
+  assert.equal(engines.MINIMAX_DEFAULTS.model, 'speech-02-hd');
+  assert.equal(engines.MINIMAX_DEFAULTS.voiceId, 'female-shaonv');
+  assert.equal(engines.MINIMAX_DEFAULTS.volume, 10);
+  assert.equal(engines.MINIMAX_DEFAULTS.languageBoost, 'auto');
 });
 
 test('sanitizeVolcParams clamps and snaps', () => {
@@ -63,6 +68,28 @@ test('sample rates snap to the allowed lists', () => {
   assert.equal(engines.sanitizeVolcParams({ sampleRate: 99999 }).sampleRate, 48000);
   assert.equal(engines.sanitizeAliParams({ sampleRate: 23000 }).sampleRate, 24000);
   assert.equal(engines.sanitizeAliParams({ sampleRate: 48000 }).sampleRate, 48000);
+  assert.equal(engines.sanitizeMinimaxParams({ sampleRate: 11025 }).sampleRate, 16000);
+  assert.equal(engines.sanitizeMinimaxParams({ sampleRate: 99999 }).sampleRate, 44100);
+});
+
+test('sanitizeMinimaxParams clamps and falls back', () => {
+  const p = engines.sanitizeMinimaxParams({
+    model: 'speech-03', voiceId: '', sampleRate: 23000,
+    speed: 9, volume: -3, pitch: 99, emotion: 'smug', languageBoost: 'Klingon',
+  });
+  assert.equal(p.model, engines.MINIMAX_DEFAULTS.model);
+  assert.equal(p.voiceId, engines.MINIMAX_DEFAULTS.voiceId);
+  assert.equal(p.sampleRate, 24000);
+  assert.equal(p.speed, 2);
+  assert.equal(p.volume, 0);
+  assert.equal(p.pitch, 12);
+  assert.equal(p.emotion, '');
+  assert.equal(p.languageBoost, 'auto');
+  const custom = engines.sanitizeMinimaxParams({ voiceId: 'my_clone_id', emotion: 'happy', languageBoost: 'Chinese' });
+  assert.equal(custom.voiceId, 'my_clone_id');
+  assert.equal(custom.emotion, 'happy');
+  assert.equal(custom.languageBoost, 'Chinese');
+  assert.deepEqual(engines.sanitizeMinimaxParams('junk'), engines.MINIMAX_DEFAULTS);
 });
 
 test('sanitizeVolcParams drops malformed rules and caps at 100', () => {
@@ -114,6 +141,7 @@ test('canSynthesize matrix', () => {
         deepseek: { set: false, hint: '' },
         volc: { set: true, hint: 'sk-…a1b2' },
         ali: { set: false, hint: '' },
+        minimax: { set: false, hint: '' },
       },
       prefs: { deepseekModel: 'deepseek-flash', aliRegion: 'cn-beijing', aliWorkspace: '' },
     };
@@ -126,6 +154,7 @@ test('canSynthesize matrix', () => {
     globalThis.window = { studio: { cloud: {} } };
     assert.equal(engines.canSynthesize({ engine: 'volc', serverOnline: false, cloud }), true);
     assert.equal(engines.canSynthesize({ engine: 'ali', serverOnline: true, cloud }), false);
+    assert.equal(engines.canSynthesize({ engine: 'minimax', serverOnline: true, cloud }), false);
     assert.equal(engines.canSynthesize({ engine: 'volc', serverOnline: true, cloud: null }), false);
   } finally {
     if (prev === undefined) delete globalThis.window;
@@ -138,6 +167,8 @@ test('cloudVoiceName prefers the catalog and falls back to the id', () => {
   assert.equal(engines.cloudVoiceName('volc', 'my_cloned_voice'), 'my_cloned_voice');
   assert.equal(engines.cloudVoiceName('ali', 'longanlingxin'), '龙安灵心');
   assert.equal(engines.cloudVoiceName('ali', 'my_cloned_voice'), 'my_cloned_voice');
+  assert.equal(engines.cloudVoiceName('minimax', 'female-shaonv'), '少女');
+  assert.equal(engines.cloudVoiceName('minimax', 'my_cloned_voice'), 'my_cloned_voice');
 });
 
 test('wav header uses job sample rate', async () => {

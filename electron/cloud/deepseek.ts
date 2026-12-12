@@ -72,8 +72,13 @@ export function buildPolishMessages(req: PolishRequest): { role: 'system' | 'use
     : '允许轻微的口语化改写，让文本更顺口，但必须保持原意和原语言，不得翻译。';
 
   // The negative example must itself use a sound tag from the target set.
-  const soundExample =
-    req.target === 'local' ? '[laughter]哈哈哈' : req.target === 'ali' ? '[laughing]哈哈哈' : '[laughs]哈哈哈';
+  const soundExample = req.target === 'local'
+    ? '[laughter]哈哈哈'
+    : req.target === 'ali'
+      ? '[laughing]哈哈哈'
+      : req.target === 'minimax'
+        ? '哈哈哈'
+        : '[laughs]哈哈哈';
 
   let targetRules: string;
   if (req.target === 'local') {
@@ -82,6 +87,12 @@ export function buildPolishMessages(req: PolishRequest): { role: 'system' | 'use
       '本地引擎：用 <strong>…</strong> 包裹 1–4 个需要重读的关键字，例如 <strong>重点</strong>。',
       '在长句的停顿处使用 [breath]。不要使用 [noise]。',
       `chips 只能从这些标签里选，最多 3 个，每组最多 1 个，每个标签必须原样照抄：${chips}。`,
+    ].join('\n');
+  } else if (req.target === 'minimax') {
+    targetRules = [
+      'MiniMax 不支持任何内联标记，也不要输出 [标签] 或 <标签>。',
+      '只通过标点和自然的口语措辞表达停顿与语气；情绪由合成参数控制。',
+      'chips 必须为 []，instruction 必须为空字符串。',
     ].join('\n');
   } else {
     const engineName = req.target === 'volc' ? '火山引擎' : '阿里百炼';
@@ -99,9 +110,15 @@ export function buildPolishMessages(req: PolishRequest): { role: 'system' | 'use
     example = '{"text":"[breath]今天<strong>真的</strong>太开心了！","instruction":"轻松愉快","chips":["开心"],"notes":["强调「真的」","长句开头换气"]}';
   } else if (req.target === 'ali') {
     example = '{"text":"[sad]原以为这次没机会了。[excited]刚收到通知，我们入选了！","instruction":"先低落，后惊喜","chips":[],"notes":["两个情绪转折各放一个 control 标记"]}';
+  } else if (req.target === 'minimax') {
+    example = '{"text":"原以为这次没机会了。刚收到通知，我们入选了！","instruction":"","chips":[],"notes":["用句号把情绪转折分开"]}';
   } else {
     example = '{"text":"[sad]原以为这次没机会了。[happy]刚收到通知，我们入选了！","instruction":"先低落，后惊喜","chips":[],"notes":["两个情绪转折各放一个 control 标记"]}';
   }
+
+  const rule4 = req.target === 'minimax'
+    ? '不要在文字里写"哈哈哈""唉"之类的拟声词，语气由标点与合成参数决定。'
+    : `不要在文字里重复声音，例如 ${soundExample} 是错的（声音由标记本身发出，不要再写拟声词）。`;
 
   const system = `你是一位资深配音导演，也是 TTS 文本标注师。你的目标是：在文本中标出说话人需要强调、笑、叹气、换气、停顿或情绪转折的位置，让语音引擎读得自然、有表现力。
 
@@ -117,7 +134,7 @@ ${vocabulary}
 1. 只使用上面列出的标记，一字不差；不要自创标记，不要翻译标记。
 2. 保留原文中已有的有效标记。
 3. 不要翻译原文。
-4. 不要在文字里重复声音，例如 ${soundExample} 是错的（声音由标记本身发出，不要再写拟声词）。
+4. ${rule4}
 5. ${preserve}
 6. 标记密度：${density}
 7. ${targetRules}

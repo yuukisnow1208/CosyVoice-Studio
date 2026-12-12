@@ -3,7 +3,7 @@
 // The two JSON files are generated once from pm/research/{volc,ali}-voices.json
 // and trimmed to the CloudVoice fields. Everything here is plain data: no DOM,
 // no Node, no imports at runtime besides the JSON itself.
-import type { AliModel } from '../../electron/cloud/contract';
+import type { AliModel, MinimaxModel } from '../../electron/cloud/contract';
 import volcVoicesJson from './volc-voices.json';
 import aliVoicesJson from './ali-voices.json';
 
@@ -28,6 +28,88 @@ function asVoices(rows: unknown): CloudVoice[] {
 
 export const VOLC_VOICES: CloudVoice[] = asVoices(volcVoicesJson);
 export const ALI_VOICES: CloudVoice[] = asVoices(aliVoicesJson);
+
+/** MiniMax preset T2A voices; ids are the public voice_id values. */
+export const MINIMAX_VOICES: CloudVoice[] = [
+  { id: 'female-shaonv', name: '少女', gender: 'female', langs: ['zh'], category: '通用场景', desc: '清亮少女音' },
+  { id: 'female-yujie', name: '御姐', gender: 'female', langs: ['zh'], category: '通用场景', desc: '成熟从容的女声' },
+  { id: 'female-chengshu', name: '成熟女性', gender: 'female', langs: ['zh'], category: '通用场景', desc: '沉稳知性的女声' },
+  { id: 'female-tianmei', name: '甜美女性', gender: 'female', langs: ['zh'], category: '通用场景', desc: '甜美亲切的女声' },
+  { id: 'male-qn-qingse', name: '青涩青年', gender: 'male', langs: ['zh'], category: '通用场景', desc: '青涩温和的男声' },
+  { id: 'male-qn-jingying', name: '精英青年', gender: 'male', langs: ['zh'], category: '通用场景', desc: '干练清晰的男声' },
+  { id: 'male-qn-badao', name: '霸道青年', gender: 'male', langs: ['zh'], category: '角色扮演', desc: '低沉稳重的男声' },
+  { id: 'male-qn-daxuesheng', name: '青年大学生', gender: 'male', langs: ['zh'], category: '通用场景', desc: '年轻自然的男声' },
+  { id: 'presenter_male', name: '男性主持人', gender: 'male', langs: ['zh'], category: '视频配音', desc: '播音主持风格' },
+  { id: 'presenter_female', name: '女性主持人', gender: 'female', langs: ['zh'], category: '视频配音', desc: '播音主持风格' },
+  { id: 'audiobook_male_1', name: '有声书男声', gender: 'male', langs: ['zh'], category: '有声阅读', desc: '适合长篇朗读' },
+  { id: 'audiobook_female_1', name: '有声书女声', gender: 'female', langs: ['zh'], category: '有声阅读', desc: '适合长篇朗读' },
+  { id: 'bingjiao_didi', name: '病娇弟弟', gender: 'male', langs: ['zh'], category: '角色扮演', desc: '角色扮演音色' },
+  { id: 'junlang_nanyou', name: '俊朗男友', gender: 'male', langs: ['zh'], category: '角色扮演', desc: '角色扮演音色' },
+  { id: 'chunzhen_xuedi', name: '纯真学弟', gender: 'male', langs: ['zh'], category: '角色扮演', desc: '角色扮演音色' },
+  { id: 'lengdan_xiongzhang', name: '冷淡学长', gender: 'male', langs: ['zh'], category: '角色扮演', desc: '角色扮演音色' },
+  { id: 'tianxin_xiaoling', name: '甜心小玲', gender: 'female', langs: ['zh'], category: '角色扮演', desc: '角色扮演音色' },
+  { id: 'qiaopi_mengmei', name: '俏皮萌妹', gender: 'female', langs: ['zh'], category: '角色扮演', desc: '角色扮演音色' },
+  { id: 'wumei_yujie', name: '妩媚御姐', gender: 'female', langs: ['zh'], category: '角色扮演', desc: '角色扮演音色' },
+  { id: 'danya_xuejie', name: '淡雅学姐', gender: 'female', langs: ['zh'], category: '角色扮演', desc: '角色扮演音色' },
+  { id: 'clever_boy', name: '聪明男孩', gender: 'male', langs: ['zh'], category: '角色扮演', desc: '童声角色' },
+  { id: 'cute_boy', name: '可爱男孩', gender: 'male', langs: ['zh'], category: '角色扮演', desc: '童声角色' },
+  { id: 'lovely_girl', name: '可爱女孩', gender: 'female', langs: ['zh'], category: '角色扮演', desc: '童声角色' },
+  { id: 'cartoon_pig', name: '卡通猪小琪', gender: 'female', langs: ['zh'], category: '角色扮演', desc: '卡通角色' },
+];
+
+export const MINIMAX_DEFAULT_VOICE = 'female-shaonv';
+
+export const MINIMAX_MODELS: { id: MinimaxModel; label: string; hint: string }[] = [
+  {
+    id: 'speech-02-hd',
+    label: 'Speech 02 HD · 高质量',
+    hint: '音质最好，适合成品配音与有声内容。',
+  },
+  {
+    id: 'speech-02-turbo',
+    label: 'Speech 02 Turbo · 低延迟',
+    hint: '响应更快，适合试听与批量生成。',
+  },
+  {
+    id: 'speech-2.8-hd',
+    label: 'Speech 2.8 HD · 最新高质量',
+    hint: '最新一代高质量模型，账号需已开通。',
+  },
+  {
+    id: 'speech-2.8-turbo',
+    label: 'Speech 2.8 Turbo · 最新低延迟',
+    hint: '最新一代低延迟模型，账号需已开通。',
+  },
+];
+
+export const MINIMAX_EMOTIONS: { value: string; label: string }[] = [
+  { value: '', label: '自动' },
+  { value: 'happy', label: '开心' },
+  { value: 'sad', label: '伤心' },
+  { value: 'angry', label: '生气' },
+  { value: 'fearful', label: '恐惧' },
+  { value: 'disgusted', label: '厌恶' },
+  { value: 'surprised', label: '惊讶' },
+];
+
+export const MINIMAX_LANGUAGE_BOOSTS: { value: string; label: string }[] = [
+  { value: 'auto', label: '自动' },
+  { value: 'Chinese', label: '中文' },
+  { value: 'Chinese,Yue', label: '中文 + 粤语' },
+  { value: 'English', label: '英语' },
+  { value: 'Japanese', label: '日语' },
+  { value: 'Korean', label: '韩语' },
+  { value: 'Spanish', label: '西班牙语' },
+  { value: 'French', label: '法语' },
+  { value: 'German', label: '德语' },
+  { value: 'Russian', label: '俄语' },
+  { value: 'Portuguese', label: '葡萄牙语' },
+  { value: 'Italian', label: '意大利语' },
+  { value: 'Arabic', label: '阿拉伯语' },
+  { value: 'Vietnamese', label: '越南语' },
+  { value: 'Thai', label: '泰语' },
+  { value: 'Indonesian', label: '印尼语' },
+];
 
 /** 团子 3.0: first Chinese female voice in the 通用场景 category. */
 export const VOLC_DEFAULT_VOICE = 'multi_female_tuanzi_v3_uranus_bigtts';

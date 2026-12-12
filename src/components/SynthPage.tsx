@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform, Play, Pause, Square, Download, Type, UserRound, Server,
-  SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap, Mic,
+  SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap, Mic, Cloud,
 } from 'lucide-react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
@@ -18,7 +18,8 @@ import { ToneEditor, toneSig } from './ToneEditor';
 import { VoicePicker } from './VoicePicker';
 import { VcSourceCard } from './VcSourceCard';
 import { VcParamsModal } from './VcParamsModal';
-import { ENGINE_OPTIONS, canSynthesize, cloudVoiceName } from '../cloud/engines';
+import { ENGINE_OPTIONS, canSynthesize, cloudEngineShort, cloudVoiceName } from '../cloud/engines';
+import { cloudVoiceMeta } from '../cloud/voiceMeta';
 import type { TtsEngineId } from '../types';
 
 const BARS = 48;
@@ -54,7 +55,7 @@ export function SynthPage() {
     synthParams, synthDirty, setSynthParams, resetSynthParams,
     localStream, setLocalStream,
     status, genProgress, genTotal, genDone, generate, serverOnline, lastRunSeed,
-    engine, cloud, setEngine, volcParams, aliParams, ignoredTags, runLabel,
+    engine, cloud, setEngine, volcParams, aliParams, minimaxParams, ignoredTags, runLabel,
     waveBars, playedRatio, timeLabel, paused, hasAudio,
     togglePlay, replay, downloadWav, lastMetrics, setView,
     tonePresets, theme,
@@ -79,16 +80,30 @@ export function SynthPage() {
   const resultMine = lastRunKind === synthMode;
 
   const voice = voices.find((v) => v.id === currentVoiceId) || voices[0];
+  // cloud header: engine picker left of the primary button, plus a key hint
+  const cloudProvider = engine === 'volc' || engine === 'ali' || engine === 'minimax' ? engine : null;
+  const cloudName = engine === 'volc' ? '火山引擎' : engine === 'ali' ? '百炼' : engine === 'minimax' ? 'MiniMax' : '';
+  const cloudVoiceIdOf = (e: typeof engine) =>
+    (e === 'volc' ? volcParams.voiceId : e === 'ali' ? aliParams.voice : minimaxParams.voiceId);
+  const cloudMeta = cloudProvider
+    ? cloudVoiceMeta(cloudProvider, cloudVoiceIdOf(cloudProvider))
+    : null;
+  const cloudVoiceMode = cloudMeta !== null;
+  const cloudKeySet = cloudProvider !== null && !!cloud?.secrets[cloudProvider]?.set;
+  const needsKey = cloudProvider !== null && !cloudKeySet;
+  const asrKeySet = !!cloud && (cloud.prefs.asrKeyMode === 'custom'
+    ? cloud.secrets.asr.set
+    : cloud.secrets.ali.set);
+  const needsAsrKey = isVc && cloudProvider !== null && !asrKeySet;
+  const canCloudVc = cloudProvider !== null && cloudKeySet && asrKeySet;
   const canGenerate = canSynthesize({ engine, serverOnline, cloud }) && (text.trim().length > 0 || generating);
-  const canConvert = !!vcSource && !vcUploading && serverOnline;
+  const canConvert = engine === 'local'
+    ? (!!vcSource && !vcUploading && serverOnline)
+    : (!!vcSource && !vcUploading && canCloudVc);
   const canRun = isVc ? (generating || canConvert) : canGenerate;
   const vcDirty = vcParams.speed !== VC_DEFAULTS.speed
     || vcParams.flowSteps !== VC_DEFAULTS.flowSteps
     || vcParams.seed !== VC_DEFAULTS.seed;
-  // cloud header: engine picker left of the primary button, plus a key hint
-  const cloudProvider = engine === 'volc' || engine === 'ali' ? engine : null;
-  const cloudName = engine === 'volc' ? '火山引擎' : engine === 'ali' ? '百炼' : '';
-  const needsKey = cloudProvider !== null && !cloud?.secrets[cloudProvider]?.set;
   const desktopOnly = typeof window !== 'undefined' && !window.studio;
   const engineOptions = ENGINE_OPTIONS.map((o) => ({
     value: o.id,
@@ -223,9 +238,16 @@ export function SynthPage() {
               </div>
             </div>
             <span className="synth-kbd">
-              {!isVc && needsKey ? (
+              {needsKey ? (
                 <>
                   还没有填写 {cloudName} API Key
+                  <button className="cs-text sm synth-key-link" onClick={() => setView('settings')}>
+                    去设置
+                  </button>
+                </>
+              ) : needsAsrKey ? (
+                <>
+                  云端语音转换还需要语音识别 API Key
                   <button className="cs-text sm synth-key-link" onClick={() => setView('settings')}>
                     去设置
                   </button>
@@ -234,14 +256,12 @@ export function SynthPage() {
             </span>
           </div>
           <div className="synth-head-actions">
-            {!isVc && (
-              <Dropdown
-                value={engine}
-                ariaLabel="合成引擎"
-                options={engineOptions}
-                onChange={(v) => setEngine(v as TtsEngineId)}
-              />
-            )}
+            <Dropdown
+              value={engine}
+              ariaLabel={isVc ? '转换引擎' : '合成引擎'}
+              options={engineOptions}
+              onChange={(v) => setEngine(v as TtsEngineId)}
+            />
             <button
               className={`cs-primary lg ${generating ? 'stop' : ''}`}
               disabled={!canRun}
@@ -353,14 +373,16 @@ export function SynthPage() {
 
         {/* ---------- voice + result ---------- */}
         <div className="synth-aside">
-          {isVc || engine === 'local' ? (
           <section className="synth-card">
             <div className="synth-card-head">
               <span className="synth-card-icon"><UserRound size={18} /></span>
               <b>{isVc ? '目标音色' : '音色'}</b>
-              <button className="cs-text sm synth-more" onClick={() => setView('square')}>
-                声音广场
-              </button>
+              {cloudVoiceMode && (
+                <HelpTip
+                  label="云端音色：查看说明"
+                  text="当前只显示正在使用的音色。点击音色卡打开完整音色库，可按性别、语种和场景筛选；复刻或设计的音色 ID 可在选择器底部直接填写。"
+                />
+              )}
             </div>
             <button
               className="synth-current"
@@ -368,7 +390,20 @@ export function SynthPage() {
               aria-haspopup="dialog"
               aria-label="选择音色"
             >
-              {voice ? (
+              {cloudVoiceMode && cloudMeta ? (
+                <>
+                  <span className="synth-current-cover" style={coverTint(cloudMeta.hue)}>
+                    <CoverArt name={cloudMeta.name} hue={cloudMeta.hue} kind="rings" />
+                  </span>
+                  <span className="synth-current-meta">
+                    <b>{cloudMeta.name}</b>
+                    <span>{cloudMeta.tags}</span>
+                  </span>
+                  <span className="synth-current-change">
+                    更换音色<ChevronDown size={16} />
+                  </span>
+                </>
+              ) : voice ? (
                 <>
                   <span className="synth-current-cover" style={coverTint(voice.hue)}>
                     <CoverArt name={voice.name} hue={voice.hue} kind={voice.art} />
@@ -386,9 +421,6 @@ export function SynthPage() {
               )}
             </button>
           </section>
-          ) : (
-            <CloudVoicePicker key={engine} />
-          )}
 
           <section className="synth-card">
             <div className="synth-card-head">
@@ -404,8 +436,8 @@ export function SynthPage() {
                 <span className="synth-count">{runLabel}</span>
               ) : (
                 <span className="synth-count">
-                  {cloudVoiceName(engine, engine === 'volc' ? volcParams.voiceId : aliParams.voice)}
-                  {' · '}{engine === 'volc' ? '火山' : '百炼'}
+                  {cloudVoiceName(engine, cloudVoiceIdOf(engine))}
+                  {' · '}{cloudEngineShort(engine)}
                 </span>
               )}
             </div>
@@ -474,6 +506,21 @@ export function SynthPage() {
 
           {isVc ? (
           <section className="synth-quick">
+            {cloudProvider !== null && (
+              <div className="synth-quick-row">
+                <span className="synth-card-icon"><Cloud size={18} /></span>
+                <span className="synth-quick-txt">
+                  <b>云端语音转换</b>
+                  <span>保留内容与停顿，不保留原韵律</span>
+                </span>
+                <HelpTip
+                  label="云端语音转换：查看说明"
+                  text="先逐段识别源语音的文字，再用云端音色重新朗读，并按原时间轴拼回停顿。内容与停顿保留；原说话人的音色、情绪和韵律不会保留。每段会产生一次语音识别和一次合成调用，源语音越长调用越多。"
+                />
+              </div>
+            )}
+            {engine === 'local' && (
+            <>
             <button className="synth-quick-row" onClick={() => setVcParamsOpen(true)}>
               <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
               <span className="synth-quick-txt">
@@ -498,6 +545,8 @@ export function SynthPage() {
                 label="流式转换"
               />
             </div>
+            </>
+            )}
             <button className="synth-quick-row" onClick={() => setView('clone')}>
               <span className="synth-card-icon"><Mic size={18} /></span>
               <span className="synth-quick-txt">
@@ -506,7 +555,7 @@ export function SynthPage() {
               </span>
             </button>
           </section>
-          ) : (
+          ) : engine === 'local' ? (
           <section className="synth-quick">
             <button className="synth-quick-row" onClick={() => setParamsOpen(true)}>
               <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
@@ -540,11 +589,17 @@ export function SynthPage() {
               </span>
             </button>
           </section>
+          ) : (
+            <CloudParams />
           )}
         </div>
       </div>
 
-      {voiceOpen && <VoicePicker onClose={() => setVoiceOpen(false)} />}
+      {voiceOpen && (cloudVoiceMode ? (
+        <CloudVoicePicker onClose={() => setVoiceOpen(false)} />
+      ) : (
+        <VoicePicker onClose={() => setVoiceOpen(false)} />
+      ))}
 
       {toneOpen && (
         <div className="ovl-mask dialog-ovl no-chain" onClick={() => setToneOpen(false)}>

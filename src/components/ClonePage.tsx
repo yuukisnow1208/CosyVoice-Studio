@@ -3,23 +3,57 @@ import { Upload, Mic, Square, Check, CircleCheck, TriangleAlert, Loader2, Sparkl
 import { useStudio } from '../store';
 import * as api from '../api';
 import { browserDecodable, toWavFile, trimWavFile } from '../wav';
+import { ALI_MODELS } from '../cloud/catalog';
+import { cloudEngineShort } from '../cloud/engines';
+import type { CloudVoiceRecord } from '../cloud/cloudVoices';
+import type { AliModel, CloudEngineId } from '../types';
 import { HelpTip } from './HelpTip';
+import { Dropdown } from './Dropdown';
 
 /** Clone endpoint reads at most 30 s; ASR matches that window exactly. */
 const ASR_SECONDS = 30;
+/** Every cloud provider accepts this window; the sample is trimmed to 60 s. */
+const CLOUD_MIN_SECONDS = 10;
+const CLOUD_MAX_SECONDS = 60;
 
 const STEPS = ['提供声音样本', '核对样本文本', '命名并入库'];
 
+const CLOUD_PROVIDERS: { id: CloudEngineId; label: string }[] = [
+  { id: 'volc', label: '火山引擎' },
+  { id: 'ali', label: '百炼' },
+  { id: 'minimax', label: 'MiniMax' },
+];
+
+const CLOUD_HINTS: Record<CloudEngineId, string[]> = {
+  volc: [
+    '10~60 秒清晰人声，24 kHz 单声道，不超过 10 MB。',
+    '复刻按音色槽位计费，首次用它合成时才激活并扣费。',
+  ],
+  ali: [
+    '10~60 秒清晰人声，音色会绑定到下方所选模型。',
+    '复刻音色不能跨模型使用；每次创建按次计费。',
+  ],
+  minimax: [
+    '10 秒~5 分钟清晰人声，不超过 20 MB（这里统一截取 60 秒）。',
+    '账户需完成实名认证后才能使用语音克隆。',
+  ],
+};
+
 /**
- * 克隆工作台 — a three-step flow with a labelled M3 stepper.
- * The old version showed three anonymous progress bars, which told the user
- * nothing about where they were or what came next.
+ * 克隆工作台 — local three-step wizard plus the cloud cloning flow.
+ * Cloud providers get a generated voice id and a local label; the label is
+ * what "我的云端音色" shows in the picker.
  */
 export function ClonePage() {
   const {
-    refreshVoices, setView, selectVoice,
+    refreshVoices, setView, selectVoice, engine,
     cloud, refreshCloud, transcribeAudio, cancelTranscribe,
+    cloudVoices, cloneCloudVoice, removeCloudVoice, useCloudVoice,
+    aliParams,
   } = useStudio();
+  const [mode, setMode] = useState<'local' | 'cloud'>(
+    engine === 'local' ? 'local' : 'cloud',
+  );
   const [step, setStep] = useState(1);
   const [file, setFile] = useState<File | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -40,6 +74,18 @@ export function ClonePage() {
   const [asrSetup, setAsrSetup] = useState(false);
   const [asrConfirm, setAsrConfirm] = useState(false);
   const [asrPending, setAsrPending] = useState<string | null>(null);
+
+  const [provider, setProvider] = useState<CloudEngineId>(
+    engine === 'local' ? 'volc' : engine,
+  );
+  const [cloudName, setCloudName] = useState('');
+  const [aliModel, setAliModel] = useState<AliModel>(aliParams.model);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudBusyText, setCloudBusyText] = useState('');
+  const [cloudError, setCloudError] = useState('');
+  const [cloudSetup, setCloudSetup] = useState(false);
+  const [cloudDone, setCloudDone] = useState<CloudVoiceRecord | null>(null);
+
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const asrReqRef = useRef<string | null>(null);
@@ -47,6 +93,8 @@ export function ClonePage() {
   // against the latest text rather than the closed-over state
   const promptRef = useRef(promptText);
   promptRef.current = promptText;
+
+  const cloudKeySet = !!cloud?.secrets?.[provider]?.set;
 
   const cancelAsrWork = () => {
     const id = asrReqRef.current;
@@ -71,6 +119,8 @@ export function ClonePage() {
   const acceptFile = async (f: File) => {
     resetAsr();
     setError('');
+    setCloudError('');
+    setCloudDone(null);
     setFile(f);
     setPayload(null);
     setAudioUrl(URL.createObjectURL(f));
@@ -223,18 +273,119 @@ export function ClonePage() {
     }
   };
 
-  return (
-    <div className="clone-wrap">
-      <div className="cs-page-head">
-        <h1 className="cs-h1">
-          克隆工作台
-          <HelpTip
-            label="克隆工作台：查看说明"
-            text="提供一段 3~30 秒的清晰人声和它的文字稿，就能得到一个可以反复使用的音色。文字稿必须与录音内容完全一致，用于对齐声音特征。"
-          />
-        </h1>
-      </div>
+  const submitCloud = async () => {
+    if (!file) { setCloudError('请先选择或录制一段人声'); return; }
+    if (!cloudName.trim()) { setCloudError('请填写音色名称'); return; }
+    setCloudError('');
+    setCloudSetup(false);
+    setCloudDone(null);
 
+    let cfg = cloud;
+    if (!cfg) {
+      await refreshCloud();
+      cfg = useStudio.getState().cloud;
+    }
+    if (!cfg?.secrets?.[provider]?.set) {
+      setCloudError(`还没有填写 ${cloudEngineShort(provider)} API Key。`);
+      setCloudSetup(true);
+      return;
+    }
+
+    setCloudBusy(true);
+    try {
+      setCloudBusyText('正在转码音频…');
+      let wav = await toWavFile(payload || file, 24000);
+      wav = await trimWavFile(wav, CLOUD_MAX_SECONDS);
+      const seconds = (wav.size - 44) / 2 / 24000;
+      if (seconds < CLOUD_MIN_SECONDS) {
+        setCloudError(`云端克隆需要至少 ${CLOUD_MIN_SECONDS} 秒人声（当前约 ${seconds.toFixed(1)} 秒）`);
+        return;
+      }
+      const audio = new Uint8Array(await wav.arrayBuffer());
+      setCloudBusyText('正在上传并复刻…');
+      const res = await cloneCloudVoice({
+        provider,
+        name: cloudName.trim(),
+        audio,
+        ...(provider === 'ali' ? { targetModel: aliModel } : {}),
+        ...(provider === 'volc' ? { language: 0 } : {}),
+      });
+      if (!res.ok) {
+        setCloudError(res.detail ? `${res.message}（${res.detail}）` : res.message);
+        setCloudSetup(res.code === 'no_key');
+        return;
+      }
+      const rec: CloudVoiceRecord = {
+        id: res.voiceId,
+        name: res.name,
+        engine: res.provider,
+        createdAt: Date.now(),
+      };
+      if (res.model) rec.model = res.model;
+      setCloudDone(rec);
+    } catch {
+      setCloudError('这段音频无法读取，请换一段 WAV、MP3 或 M4A');
+    } finally {
+      setCloudBusy(false);
+      setCloudBusyText('');
+    }
+  };
+
+  const sampleCard = (title: string, helpText: string) => (
+    <div className="clone-card">
+      <h3>
+        {title}
+        <HelpTip label={`${title}：查看说明`} text={helpText} />
+      </h3>
+      <div
+        className="clone-drop"
+        onDragOver={(e) => { e.preventDefault(); e.currentTarget.classList.add('over'); }}
+        onDragLeave={(e) => e.currentTarget.classList.remove('over')}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.currentTarget.classList.remove('over');
+          const f = e.dataTransfer.files[0];
+          if (f) acceptFile(f);
+        }}
+      >
+        <Upload />
+        <div>{file ? file.name : '把音频文件拖到这里，或者'}</div>
+        <div style={{ marginTop: 14, display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+          <label className="cs-tonal" style={{ cursor: 'pointer' }}>
+            选择文件
+            <input type="file" accept="audio/*" style={{ display: 'none' }}
+              onChange={(e) => e.target.files?.[0] && acceptFile(e.target.files[0])} />
+          </label>
+          <button className={`rec-btn ${recording ? 'recording' : ''}`} onClick={recording ? stopRec : startRec}>
+            {recording ? <><Square size={18} />停止录音</> : <><Mic size={18} />开始录音</>}
+          </button>
+        </div>
+      </div>
+      {audioUrl && (
+        <audio className="clone-audio-preview" src={audioUrl} controls
+          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)} />
+      )}
+      {file && (
+        <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
+          已选择 {file.name}
+          {duration > 0 && ` · ${duration.toFixed(1)} 秒`}
+        </p>
+      )}
+      {transcoding && (
+        <p className="clone-msg" style={{ marginTop: 12, marginBottom: 0 }}>
+          <Loader2 size={18} className="spin" />浏览器无法直接解码该格式，正在由后端转码…
+        </p>
+      )}
+      {!transcoding && error && (
+        <p className="clone-msg err" style={{ marginTop: 12, marginBottom: 0 }}>
+          <TriangleAlert size={18} />{error}
+        </p>
+      )}
+    </div>
+  );
+
+  const localFlow = (
+    <>
       <div className="clone-steps" role="list" aria-label="克隆步骤">
         {STEPS.map((label, i) => (
           <div key={label} role="listitem" className={`clone-step ${step >= i + 1 ? 'on' : ''}`}>
@@ -284,24 +435,24 @@ export function ClonePage() {
               <audio className="clone-audio-preview" src={audioUrl} controls
                 onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)} />
             )}
-        {file && (
-          <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
-            已选择 {file.name}
-            {duration > 0 && ` · ${duration.toFixed(1)} 秒`}
-            {duration > 30 && ' · 超过 30 秒会被截断'}
-          </p>
-        )}
-        {transcoding && (
-          <p className="clone-msg" style={{ marginTop: 12, marginBottom: 0 }}>
-            <Loader2 size={18} className="spin" />浏览器无法直接解码该格式，正在由后端转码…
-          </p>
-        )}
-        {!transcoding && step < 2 && error && (
-          <p className="clone-msg err" style={{ marginTop: 12, marginBottom: 0 }}>
-            <TriangleAlert size={18} />{error}
-          </p>
-        )}
-      </div>
+            {file && (
+              <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
+                已选择 {file.name}
+                {duration > 0 && ` · ${duration.toFixed(1)} 秒`}
+                {duration > 30 && ' · 超过 30 秒会被截断'}
+              </p>
+            )}
+            {transcoding && (
+              <p className="clone-msg" style={{ marginTop: 12, marginBottom: 0 }}>
+                <Loader2 size={18} className="spin" />浏览器无法直接解码该格式，正在由后端转码…
+              </p>
+            )}
+            {!transcoding && step < 2 && error && (
+              <p className="clone-msg err" style={{ marginTop: 12, marginBottom: 0 }}>
+                <TriangleAlert size={18} />{error}
+              </p>
+            )}
+          </div>
 
           <div className={`clone-card ${step >= 2 ? '' : 'locked'}`}>
             <div className="clone-step2-head">
@@ -400,6 +551,176 @@ export function ClonePage() {
           )}
         </div>
       </div>
+    </>
+  );
+
+  const cloudFlow = (
+    <div className="clone-grid">
+      <div className="clone-col">
+        {sampleCard(
+          '第一步 · 云端复刻样本',
+          '上传或录制 10~60 秒清晰人声。云端会截取前 60 秒，24 kHz 单声道；三种服务商共用这一段样本。',
+        )}
+      </div>
+
+      <div className="clone-card">
+        <h3>
+          第二步 · 选择服务并命名
+          <HelpTip
+            label="云端复刻说明"
+            text="云端复刻会把样本上传到对应服务商，生成一个只属于你的音色。标签只保存在本机，服务商侧使用自动生成的 ID。"
+          />
+        </h3>
+        <div className="clone-providers" role="radiogroup" aria-label="云端复刻服务">
+          {CLOUD_PROVIDERS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="radio"
+              aria-checked={provider === p.id}
+              className={`clone-provider ${provider === p.id ? 'on' : ''}`}
+              onClick={() => {
+                setProvider(p.id);
+                setCloudError('');
+                setCloudSetup(false);
+                setCloudDone(null);
+              }}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="clone-field">
+          <label>音色名称</label>
+          <input
+            type="text"
+            value={cloudName}
+            onChange={(e) => setCloudName(e.target.value)}
+            placeholder="例如：我的云端音色"
+            maxLength={40}
+          />
+        </div>
+        {provider === 'ali' && (
+          <div className="clone-field">
+            <label>绑定模型</label>
+            <Dropdown
+              value={aliModel}
+              ariaLabel="百炼绑定模型"
+              options={ALI_MODELS.map((m) => ({ value: m.id, label: m.label }))}
+              onChange={(v) => setAliModel(v as AliModel)}
+            />
+          </div>
+        )}
+        <ul className="clone-req">
+          {CLOUD_HINTS[provider].map((t) => <li key={t}>{t}</li>)}
+          <li>
+            {cloudKeySet ? 'API Key 已配置。' : (
+              <>还没有配置这个服务的 API Key，<button type="button" className="clone-req-link" onClick={goCloudSettings}>去设置</button></>
+            )}
+          </li>
+        </ul>
+        {cloudError && (
+          <p className="clone-msg err">
+            <TriangleAlert size={18} /><span>{cloudError}</span>
+            {cloudSetup && <button className="cs-text" onClick={goCloudSettings}>去设置</button>}
+          </p>
+        )}
+        {cloudDone && (
+          <p className="clone-msg ok">
+            <CircleCheck size={18} />克隆完成，已加入「我的云端音色」。
+            <button
+              className="cs-text"
+              onClick={() => { useCloudVoice(cloudDone); setView('synth'); }}
+            >
+              去合成
+            </button>
+          </p>
+        )}
+        <div className="clone-actions">
+          <button
+            className="cs-primary"
+            onClick={() => void submitCloud()}
+            disabled={cloudBusy || transcoding || !file || !cloudName.trim()}
+          >
+            {cloudBusy
+              ? <><Loader2 size={18} className="spin" />{cloudBusyText || '复刻中…'}</>
+              : <><Check size={18} />开始云端复刻</>}
+          </button>
+        </div>
+      </div>
+
+      <div className="clone-card">
+        <h3>我的云端音色</h3>
+        {cloudVoices.length === 0 ? (
+          <p className="clone-asr-hint">还没有云端音色。复刻完成后会出现在这里，并可在合成页的「更换音色」里选用。</p>
+        ) : (
+          <ul className="clone-voice-list">
+            {cloudVoices.map((v) => (
+              <li key={`${v.engine}:${v.id}`} className="clone-voice-row">
+                <div className="clone-voice-meta">
+                  <b>{v.name}</b>
+                  <span>
+                    {cloudEngineShort(v.engine)}
+                    {v.model ? ` · ${v.model}` : ''} · {v.id}
+                  </span>
+                </div>
+                <div className="clone-voice-actions">
+                  <button
+                    className="cs-text sm"
+                    onClick={() => { useCloudVoice(v); setView('synth'); }}
+                  >
+                    使用
+                  </button>
+                  <button
+                    className="cs-text sm danger"
+                    onClick={() => removeCloudVoice(v.engine, v.id)}
+                    title="只从本机列表移除，不会删除服务商侧的音色"
+                  >
+                    删除
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="clone-wrap">
+      <div className="cs-page-head">
+        <h1 className="cs-h1">
+          克隆工作台
+          <HelpTip
+            label="克隆工作台：查看说明"
+            text="本地克隆需要样本和文字稿，不产生云端费用；云端克隆把样本上传到火山引擎、百炼或 MiniMax，生成可用 API 调用的音色。"
+          />
+        </h1>
+      </div>
+
+      <div className="clone-modes" role="tablist" aria-label="克隆方式">
+        <button
+          role="tab"
+          aria-selected={mode === 'local'}
+          className={`clone-step ${mode === 'local' ? 'on' : ''}`}
+          onClick={() => { setMode('local'); setError(''); }}
+        >
+          本地克隆
+          <span>不联网 · 免费</span>
+        </button>
+        <button
+          role="tab"
+          aria-selected={mode === 'cloud'}
+          className={`clone-step ${mode === 'cloud' ? 'on' : ''}`}
+          onClick={() => { setMode('cloud'); setError(''); }}
+        >
+          云端克隆
+          <span>火山 / 百炼 / MiniMax</span>
+        </button>
+      </div>
+
+      {mode === 'local' ? localFlow : cloudFlow}
     </div>
   );
 }

@@ -1,52 +1,102 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Search, UserRound } from 'lucide-react';
+import { Check, Search, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { Dropdown } from './Dropdown';
-import { HelpTip } from './HelpTip';
 import {
-  ALI_MODELS, ALI_VOICES, VOLC_CATEGORIES, VOLC_VOICES, langLabel, voicesForAli,
+  ALI_MODELS, MINIMAX_MODELS, MINIMAX_VOICES, VOLC_CATEGORIES, VOLC_VOICES,
+  langLabel, voicesForAli,
 } from '../cloud/catalog';
 import type { CloudVoice } from '../cloud/catalog';
-import type { AliModel } from '../types';
+import { hashHue, voiceTags } from '../cloud/voiceMeta';
+import { cloudEngineShort } from '../cloud/engines';
+import type { AliModel, MinimaxModel } from '../types';
 
-/** Stable hue for a cloud voice id (cloud rows have no catalog hue). */
-function hashHue(id: string): number {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return h % 360;
-}
-
-function genderLabel(gender: CloudVoice['gender']): string {
-  return gender === 'female' ? '女' : gender === 'male' ? '男' : '';
-}
-
-function voiceTags(v: CloudVoice): string {
-  const langs = v.langs.map(langLabel).join('/');
-  return [genderLabel(v.gender), langs, v.category].filter(Boolean).join(' · ');
+function CloudTile({ v, sub, on, onClick }: {
+  v: CloudVoice;
+  sub?: string;
+  on: boolean;
+  onClick(): void;
+}) {
+  const hue = hashHue(v.id);
+  return (
+    <button
+      role="option"
+      aria-selected={on}
+      className={`voice-pick-tile ${on ? 'on' : ''}`}
+      title={v.desc || v.id}
+      onClick={onClick}
+    >
+      <span className="voice-pick-art" style={coverTint(hue)}>
+        <CoverArt name={v.name} hue={hue} kind="rings" />
+      </span>
+      <span className="voice-pick-meta">
+        <b>{v.name}</b>
+        <span>{sub ?? voiceTags(v)}</span>
+      </span>
+      {on && <span className="voice-pick-check"><Check size={14} strokeWidth={3} /></span>}
+    </button>
+  );
 }
 
 /**
- * 音色 — cloud counterpart of the local voice list. Filters run over the
- * engine's own catalog; the search matches name, id and description. The
- * selected id is written back as `voiceId` (volc) or `voice` (ali).
+ * Cloud voice library as the same blurred overlay the local library uses:
+ * the composer only shows the voice in use, and this is the one deliberate
+ * step to change it. The selected id is written back as `voiceId` (volc)
+ * or `voice` (ali).
  */
-export function CloudVoicePicker() {
-  const { engine, volcParams, aliParams, setVolcParams, setAliParams } = useStudio();
+export function CloudVoicePicker({ onClose }: { onClose(): void }) {
+  const {
+    engine, volcParams, aliParams, minimaxParams,
+    cloudVoices, useCloudVoice,
+    setVolcParams, setAliParams, setMinimaxParams,
+  } = useStudio();
   const isVolc = engine === 'volc';
+  const isAli = engine === 'ali';
+  const isMinimax = engine === 'minimax';
+  const provider = isVolc ? 'volc' : isAli ? 'ali' : 'minimax';
   const [search, setSearch] = useState('');
   const [gender, setGender] = useState('');
   const [lang, setLang] = useState('');
   const [category, setCategory] = useState('');
   const [custom, setCustom] = useState('');
-  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const base: CloudVoice[] = useMemo(
-    () => (isVolc ? VOLC_VOICES : voicesForAli(aliParams.model)),
-    [isVolc, aliParams.model],
+    () => (isVolc ? VOLC_VOICES : isAli ? voicesForAli(aliParams.model) : MINIMAX_VOICES),
+    [isVolc, isAli, aliParams.model],
   );
-  const selectedId = isVolc ? volcParams.voiceId : aliParams.voice;
-  const modelHint = ALI_MODELS.find((m) => m.id === aliParams.model)?.hint ?? '';
+  const selectedId = isVolc
+    ? volcParams.voiceId
+    : isAli ? aliParams.voice : minimaxParams.voiceId;
+  const modelHint = isAli
+    ? ALI_MODELS.find((m) => m.id === aliParams.model)?.hint ?? ''
+    : isMinimax ? MINIMAX_MODELS.find((m) => m.id === minimaxParams.model)?.hint ?? '' : '';
+  const selectedRow = base.find((v) => v.id === selectedId);
+  const selectedSaved = cloudVoices.find((v) => v.engine === provider && v.id === selectedId);
+  const customRow: CloudVoice | null = selectedId && !selectedRow && !selectedSaved
+    ? { id: selectedId, name: selectedId, gender: '', langs: [], category: '自定义', desc: '' }
+    : null;
+
+  const mine = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return cloudVoices
+      .filter((v) => v.engine === provider)
+      .filter((v) => !q || v.name.toLowerCase().includes(q) || v.id.toLowerCase().includes(q))
+      .map((v) => ({ rec: v, row: {
+        id: v.id,
+        name: v.name,
+        gender: '',
+        langs: [],
+        category: '我的云端音色',
+        desc: v.model ? `绑定模型 ${v.model}` : v.id,
+      } as CloudVoice }));
+  }, [cloudVoices, provider, search]);
 
   const langs = useMemo(() => {
     const seen = new Set<string>();
@@ -90,141 +140,169 @@ export function CloudVoicePicker() {
       : out;
   }, [base, search, gender, activeLang, category, isVolc, selectedId]);
 
-  // a cloned/designed id has no catalog row; show it in the custom field so a
-  // model switch cannot make it look like the id was dropped
+  // a cloned/designed id has no catalog row; show it in the footer so a
+  // filter or model switch cannot make it look like the id was dropped
   useEffect(() => {
-    if (isVolc || !selectedId) return;
-    if (!ALI_VOICES.some((v) => v.id === selectedId)) setCustom(selectedId);
-  }, [isVolc, selectedId]);
+    if (selectedId && !base.some((v) => v.id === selectedId)) setCustom(selectedId);
+  }, [base, selectedId]);
 
   const select = (id: string) => {
-    setNotice('');
-    if (isVolc) {
-      setVolcParams({ voiceId: id });
-      return;
-    }
-    setAliParams({ voice: id });
-    // a catalog voice from another model is replaced with that model's default
-    if (useStudio.getState().aliParams.voice !== id) {
-      setNotice('该音色不属于所选模型，已切换为该模型的默认音色');
-    }
+    if (isVolc) setVolcParams({ voiceId: id });
+    else if (isAli) setAliParams({ voice: id });
+    else setMinimaxParams({ voiceId: id });
+    onClose();
   };
 
   const useCustom = () => {
     const id = custom.trim();
-    if (!id) return;
-    select(id);
+    if (id) select(id);
   };
 
+  const count = filtered.length + mine.length + (customRow ? 1 : 0);
+
   return (
-    <section className="synth-card">
-      <div className="synth-card-head">
-        <span className="synth-card-icon"><UserRound size={18} /></span>
-        <b>音色</b>
-        <HelpTip
-          label="云端音色：查看说明"
-          text="按性别、语种和场景筛选音色。搜索会同时匹配名称、ID 和描述；复刻或设计的音色 ID 可以直接填在下方使用。"
-        />
-        <span className="synth-count">{filtered.length} 个音色</span>
-      </div>
-
-      {!isVolc && (
-        <div className="cloud-model">
-          <Dropdown
-            value={aliParams.model}
-            ariaLabel="语音模型"
-            options={ALI_MODELS.map((m) => ({ value: m.id, label: m.label }))}
-            onChange={(v) => { setNotice(''); setAliParams({ model: v as AliModel }); }}
-          />
-          {modelHint && <p className="cloud-hint">{modelHint}</p>}
-        </div>
-      )}
-
-      <div className="hist-search cloud-search">
-        <Search size={18} />
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="搜索名称、ID 或描述"
-          aria-label="搜索音色"
-        />
-      </div>
-
-      <div className="cloud-filters">
-        <div className="cloud-filter">
-          <span>性别</span>
-          <Dropdown
-            value={gender}
-            ariaLabel="性别筛选"
-            options={[
-              { value: '', label: '全部' },
-              { value: 'female', label: '女' },
-              { value: 'male', label: '男' },
-            ]}
-            onChange={setGender}
-          />
-        </div>
-        <div className="cloud-filter">
-          <span>语种</span>
-          <Dropdown
-            value={activeLang}
-            ariaLabel="语种筛选"
-            options={[{ value: '', label: '全部' }, ...langs]}
-            onChange={setLang}
-          />
-        </div>
-        {isVolc && (
-          <div className="cloud-filter">
-            <span>分类</span>
-            <Dropdown
-              value={category}
-              ariaLabel="分类筛选"
-              options={[
-                { value: '', label: '全部' },
-                ...VOLC_CATEGORIES.map((c) => ({ value: c, label: c })),
-              ]}
-              onChange={setCategory}
+    <div className="ovl-mask voice-ovl no-chain" onClick={onClose}>
+      <div
+        className="voice-picker cloud-voice-picker"
+        role="dialog"
+        aria-modal="true"
+        aria-label="选择音色"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="voice-pick-head">
+          <b>选择音色</b>
+          <span className="synth-count">{count} 个</span>
+          <div className="voice-pick-search">
+            <Search size={16} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索名称、ID 或描述"
+              aria-label="搜索音色"
+              spellCheck={false}
             />
+            {search && (
+              <button className="cs-iconbtn sm" aria-label="清除搜索" onClick={() => setSearch('')}>
+                <X size={14} />
+              </button>
+            )}
           </div>
-        )}
-      </div>
-
-      <div className="synth-voices cloud-voice-list" role="listbox" aria-label="选择云端音色">
-        {filtered.map((v) => {
-          const on = v.id === selectedId;
-          const hue = hashHue(v.id);
-          return (
-            <button
-              key={v.id}
-              role="option"
-              aria-selected={on}
-              className={`synth-voice ${on ? 'on' : ''}`}
-              title={v.desc || v.id}
-              onClick={() => select(v.id)}
-            >
-              <span className="synth-voice-cover" style={coverTint(hue)}>
-                <CoverArt name={v.name} hue={hue} kind="rings" />
-              </span>
-              <span className="synth-voice-meta">
-                <b>{v.name}</b>
-                <span>{voiceTags(v)}</span>
-              </span>
-              {on && <Check size={18} className="synth-voice-check" />}
-            </button>
-          );
-        })}
-        {filtered.length === 0 && <p className="synth-empty">没有匹配的音色，换个筛选条件试试。</p>}
-      </div>
-
-      <div className="synth-block cloud-custom">
-        <div className="synth-block-head">
-          <span>自定义音色</span>
+          <button className="cs-iconbtn" aria-label="关闭" onClick={onClose}>
+            <X size={18} />
+          </button>
         </div>
-        <div className="synth-chip-row synth-free">
+
+        <div className="cloud-pick-toolbar">
+          {!isVolc && (
+            <div className="cloud-model">
+              <Dropdown
+                value={isAli ? aliParams.model : minimaxParams.model}
+                ariaLabel="语音模型"
+                options={isAli
+                  ? ALI_MODELS.map((m) => ({ value: m.id, label: m.label }))
+                  : MINIMAX_MODELS.map((m) => ({ value: m.id, label: m.label }))}
+                onChange={(v) => {
+                  if (isAli) setAliParams({ model: v as AliModel });
+                  else setMinimaxParams({ model: v as MinimaxModel });
+                }}
+              />
+              {modelHint && <p className="cloud-hint">{modelHint}</p>}
+            </div>
+          )}
+          <div className="cloud-filters">
+            <div className="cloud-filter">
+              <span>性别</span>
+              <Dropdown
+                value={gender}
+                ariaLabel="性别筛选"
+                options={[
+                  { value: '', label: '全部' },
+                  { value: 'female', label: '女' },
+                  { value: 'male', label: '男' },
+                ]}
+                onChange={setGender}
+              />
+            </div>
+            <div className="cloud-filter">
+              <span>语种</span>
+              <Dropdown
+                value={activeLang}
+                ariaLabel="语种筛选"
+                options={[{ value: '', label: '全部' }, ...langs]}
+                onChange={setLang}
+              />
+            </div>
+            {isVolc && (
+              <div className="cloud-filter">
+                <span>分类</span>
+                <Dropdown
+                  value={category}
+                  ariaLabel="分类筛选"
+                  options={[
+                    { value: '', label: '全部' },
+                    ...VOLC_CATEGORIES.map((c) => ({ value: c, label: c })),
+                  ]}
+                  onChange={setCategory}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="voice-pick-scroll no-chain" role="listbox" aria-label="云端音色">
+          {customRow && (
+            <section className="voice-pick-group">
+              <h3>当前自定义音色</h3>
+              <div className="voice-pick-grid">
+                <CloudTile
+                  v={customRow}
+                  sub={`自定义音色 · ${cloudEngineShort(provider)}`}
+                  on
+                  onClick={onClose}
+                />
+              </div>
+            </section>
+          )}
+          {mine.length > 0 && (
+            <section className="voice-pick-group">
+              <h3>我的云端音色</h3>
+              <div className="voice-pick-grid">
+                {mine.map(({ rec, row }) => (
+                  <CloudTile
+                    key={rec.id}
+                    v={row}
+                    sub={rec.model ? `已绑定 ${rec.model}` : `我的云端音色 · ${cloudEngineShort(provider)}`}
+                    on={rec.id === selectedId}
+                    onClick={() => { useCloudVoice(rec); onClose(); }}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+          <section className="voice-pick-group">
+            <h3>{isVolc ? '火山音色' : isAli ? '百炼音色' : 'MiniMax 音色'}</h3>
+            <div className="voice-pick-grid">
+              {filtered.map((v) => (
+                <CloudTile
+                  key={v.id}
+                  v={v}
+                  on={v.id === selectedId}
+                  onClick={() => select(v.id)}
+                />
+              ))}
+            </div>
+            {filtered.length === 0 && (
+              <p className="synth-empty">没有匹配的音色，换个筛选条件试试。</p>
+            )}
+          </section>
+        </div>
+
+        <div className="cloud-pick-foot">
+          <span className="cloud-pick-label">自定义音色</span>
           <input
             className="synth-input"
             value={custom}
-            onChange={(e) => { setNotice(''); setCustom(e.target.value); }}
+            onChange={(e) => setCustom(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') useCustom(); }}
             placeholder="填写复刻或设计音色的 ID"
             aria-label="自定义音色 ID"
@@ -233,10 +311,11 @@ export function CloudVoicePicker() {
           <button className="cs-tonal sm" disabled={!custom.trim()} onClick={useCustom}>
             使用
           </button>
+          <p className="cloud-hint">
+            {isAli ? '复刻/设计音色必须与所选模型一致' : '复刻音色可直接填写它的 ID'}
+          </p>
         </div>
-        {notice && <p className="cloud-hint bad">{notice}</p>}
-        {!isVolc && <p className="cloud-hint">复刻/设计音色必须与所选模型一致</p>}
       </div>
-    </section>
+    </div>
   );
 }

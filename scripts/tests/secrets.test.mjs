@@ -15,6 +15,8 @@ const DEFAULTS = {
   aliWorkspace: '',
   asrProvider: 'ali',
   asrKeyMode: 'reuse',
+  minimaxRegion: 'cn',
+  minimaxGroupId: '',
 };
 
 const KEY = 'sk-live-SUPER-SECRET-9999';
@@ -55,7 +57,7 @@ test('persist and reload', () => {
   const empty = store.config();
   assert.equal(empty.encryption, true);
   assert.deepEqual(empty.prefs, DEFAULTS);
-  for (const id of ['deepseek', 'volc', 'ali', 'asr']) {
+  for (const id of ['deepseek', 'volc', 'ali', 'minimax', 'asr']) {
     assert.deepEqual(empty.secrets[id], { set: false, hint: '' });
   }
 
@@ -238,6 +240,9 @@ test('prefs validation', () => {
   assert.throws(() => store.setPrefs({ aliWorkspace: '../evil' }), isCloudError('bad_request'));
   assert.throws(() => store.setPrefs({ asrProvider: 'openai' }), isCloudError('bad_request'));
   assert.throws(() => store.setPrefs({ asrKeyMode: 'shared' }), isCloudError('bad_request'));
+  assert.throws(() => store.setPrefs({ minimaxRegion: 'us' }), isCloudError('bad_request'));
+  assert.throws(() => store.setPrefs({ minimaxGroupId: 'g-1' }), isCloudError('bad_request'));
+  assert.throws(() => store.setPrefs({ minimaxGroupId: '1'.repeat(33) }), isCloudError('bad_request'));
 
   const cfg = store.setPrefs({
     deepseekModel: 'deepseek-v4-pro',
@@ -249,6 +254,8 @@ test('prefs validation', () => {
     aliWorkspace: 'team-01',
     asrProvider: 'ali',
     asrKeyMode: 'reuse',
+    minimaxRegion: 'cn',
+    minimaxGroupId: '',
   });
 
   // empty workspace and the other regions are valid
@@ -257,6 +264,11 @@ test('prefs validation', () => {
   assert.equal(store.prefs().aliRegion, 'ap-southeast-1');
   store.setPrefs({ asrKeyMode: 'custom' });
   assert.equal(store.prefs().asrKeyMode, 'custom');
+  store.setPrefs({ minimaxRegion: 'intl', minimaxGroupId: '123456' });
+  assert.equal(store.prefs().minimaxRegion, 'intl');
+  assert.equal(store.prefs().minimaxGroupId, '123456');
+  store.setPrefs({ minimaxGroupId: '' });
+  assert.equal(store.prefs().minimaxGroupId, '');
 
   const reloaded = newStore(dir);
   assert.deepEqual(reloaded.prefs(), {
@@ -265,6 +277,8 @@ test('prefs validation', () => {
     aliWorkspace: '',
     asrProvider: 'ali',
     asrKeyMode: 'custom',
+    minimaxRegion: 'intl',
+    minimaxGroupId: '',
   });
 
   // stored prefs that are invalid self-heal field by field

@@ -3,6 +3,8 @@ import type {
   AsrRequest,
   AsrResult,
   CloudBridge,
+  CloudCloneRequest,
+  CloudCloneResult,
   CloudConfig,
   CloudPrefs,
   CloudStartAck,
@@ -43,6 +45,8 @@ const cloud: CloudBridge = {
   asrCancel: (reqId: string) =>
     ipcRenderer.invoke('asr:cancel', reqId) as Promise<{ ok: boolean }>,
   asrTest: () => ipcRenderer.invoke('asr:test') as Promise<CloudTestResult>,
+  clone: (req: CloudCloneRequest) =>
+    ipcRenderer.invoke('cloud:clone', req) as Promise<CloudCloneResult>,
 };
 
 type ServerStatePayload = {
@@ -176,8 +180,11 @@ contextBridge.exposeInMainWorld('studio', {
       ipcRenderer.invoke('updater:check') as Promise<{
         ok: boolean; message?: string;
         current?: string; latest?: string; file?: string; size?: number; notes?: string;
-        updateAvailable?: boolean;
+        updateAvailable?: boolean; staged?: boolean;
       }>,
+    /** open the downloaded NSIS wizard; the app quits and relaunches after install */
+    install: () =>
+      ipcRenderer.invoke('updater:install') as Promise<{ ok: boolean; message?: string }>,
   },
   disk: (target?: string) =>
     ipcRenderer.invoke('app:disk', target) as Promise<{ ok: boolean; free: number; total: number; message?: string }>,

@@ -1223,7 +1223,7 @@ function cmpVersions(a: string, b: string): number {
 async function readUpdateManifest(): Promise<{
   ok: boolean; message?: string;
   current?: string; latest?: string; file?: string; size?: number; notes?: string;
-  updateAvailable?: boolean;
+  updateAvailable?: boolean; staged?: boolean;
 }> {
   const current = app.getVersion();
   try {
@@ -1232,10 +1232,11 @@ async function readUpdateManifest(): Promise<{
       return { ok: false, message: '版本清单格式不对（latest.json）', current };
     }
     const updateAvailable = cmpVersions(m.version, current) > 0;
+    const s = stagedInstaller();
     return {
       ok: true, current, latest: m.version, file: m.file,
       size: Number(m.size) || 0, notes: m.notes || '',
-      updateAvailable,
+      updateAvailable, staged: updateAvailable && !!s && s.file === m.file,
     };
   } catch (e) {
     return { ok: false, message: `检查更新失败：${(e as Error).message}`, current };
@@ -1243,6 +1244,56 @@ async function readUpdateManifest(): Promise<{
 }
 
 ipcMain.handle('updater:check', () => readUpdateManifest());
+
+function appUpdateDir(): string {
+  return path.join(process.env.LOCALAPPDATA || '', 'CosyVoiceStudio', 'app-update');
+}
+
+/** Newest installer this app downloaded, if any. */
+function stagedInstaller(): { file: string; path: string } | null {
+  const dir = appUpdateDir();
+  try {
+    const rows = fs.readdirSync(dir)
+      .filter((f) => /\.exe$/i.test(f))
+      .map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t);
+    return rows.length ? { file: rows[0].f, path: path.join(dir, rows[0].f) } : null;
+  } catch {
+    return null;
+  }
+}
+
+// A finished install leaves its setup exe behind (~200 MB). Anything at or
+// below the running version can never be needed again.
+function cleanStaleInstallers(): void {
+  const dir = appUpdateDir();
+  let names: string[];
+  try { names = fs.readdirSync(dir); } catch { return; }
+  const current = app.getVersion();
+  for (const name of names) {
+    if (!/\.exe$/i.test(name)) continue;
+    const ver = name.match(/CosyVoice_Studio_([\d.]+)/)?.[1];
+    if (!ver || cmpVersions(ver, current) <= 0) {
+      try { fs.rmSync(path.join(dir, name), { force: true }); } catch { /* installer still running */ }
+    }
+  }
+}
+
+// The regular NSIS wizard needs the old app gone before it copies files, and
+// the user has to click through it. runAfterFinish then relaunches the new
+// version by itself; quitting here keeps our own shutdown (backend, tray)
+// graceful instead of letting NSIS kill the process mid-flight.
+ipcMain.handle('updater:install', () => {
+  const s = stagedInstaller();
+  if (!s) return { ok: false, message: '安装包不存在，请重新下载' };
+  const child = spawn(s.path, [], { detached: true, stdio: 'ignore', cwd: path.dirname(s.path) });
+  child.unref();
+  setTimeout(() => {
+    quitting = true;
+    app.quit();
+  }, 1200);
+  return { ok: true, message: '安装程序已打开，完成安装后会自动启动新版本' };
+});
 
 ipcMain.handle('dl:start', async (_e, opts: { job: 'models' | 'env-gpu' | 'env-cpu' | 'ov' | 'app-update'; variant?: ModelVariant }) => {
   if (dlJob?.isRunning) return { ok: false, message: '已有下载任务在进行' };
@@ -1302,27 +1353,19 @@ ipcMain.handle('dl:start', async (_e, opts: { job: 'models' | 'env-gpu' | 'env-c
     // stale renderer cannot push an arbitrary exe from a changed repo state.
     const m = await readUpdateManifest();
     if (!m.ok || !m.updateAvailable) return { ok: false, message: m.message || '没有可用的新版本' };
-    const dlDir = path.join(process.env.LOCALAPPDATA || '', 'CosyVoiceStudio', 'app-update');
+    // Download only. Launching is a separate, explicit step (updater:install)
+    // so the user gets the normal NSIS wizard instead of a silent /S run.
     dlJob = new RepoDownloader(
-      { job: 'app-update', kind: 'models' as RepoKind, repo: ENV_REPO, dest: dlDir, only: [m.file!] },
+      { job: 'app-update', kind: 'models' as RepoKind, repo: ENV_REPO, dest: appUpdateDir(), only: [m.file!] },
       sendDl,
     );
     const r = await dlJob.run();
     if (!r.ok) return r;
     sendDl({
       job: 'app-update', phase: 'extract', percent: 100, doneBytes: 0, totalBytes: 0,
-      speed: 0, etaSec: 0, file: m.file!, fileIndex: 1, fileCount: 1, message: '正在启动安装程序',
+      speed: 0, etaSec: 0, file: m.file!, fileIndex: 1, fileCount: 1, message: '下载完成，等待打开安装程序',
     });
-    // NSIS /S runs the whole uninstall+install silently; the old app must be
-    // gone before the installer copies files, so quit right after launching it.
-    const setup = path.join(dlDir, m.file!);
-    const child = spawn(setup, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true });
-    child.unref();
-    setTimeout(() => {
-      quitting = true;
-      app.quit();
-    }, 1500);
-    return { ok: true, message: '安装程序已启动，应用即将退出并自动更新' };
+    return { ok: true, message: '安装包已下载，点击「打开安装程序」完成安装' };
   }
   return { ok: false, message: '未知的下载任务' };
 });
@@ -1449,6 +1492,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    cleanStaleInstallers();
     createWindow();
     createTray();
     // Start immediately — the renderer reads the phase from server:state, so it

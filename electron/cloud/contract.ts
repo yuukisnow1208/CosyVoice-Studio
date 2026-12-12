@@ -20,6 +20,7 @@
  *   invoke  asr:transcribe    (AsrRequest)              -> AsrResult
  *   invoke  asr:cancel        (reqId)                   -> { ok }
  *   invoke  asr:test          ()                        -> CloudTestResult
+ *   invoke  cloud:clone       (CloudCloneRequest)       -> CloudCloneResult
  *   event   tts:cloudEvent    main -> renderer          CloudTtsEvent
  *
  * Environment overrides (tests point these at scripts/mock-cloud.mjs):
@@ -27,12 +28,14 @@
  *   COSYVOICE_VOLC_BASE      default https://voice.cn-beijing.volces.com
  *   COSYVOICE_DASHSCOPE_WS   full ws(s) URL; overrides region/workspace resolution
  *   COSYVOICE_DASHSCOPE_ASR  full HTTP URL; overrides region/workspace resolution
+ *   COSYVOICE_DASHSCOPE_HTTP full HTTP URL; overrides the voice-enrollment endpoint
+ *   COSYVOICE_MINIMAX_BASE   http(s) base URL; overrides region resolution
  */
 
-export type TtsEngineId = 'local' | 'volc' | 'ali';
+export type TtsEngineId = 'local' | 'volc' | 'ali' | 'minimax';
 export type CloudEngineId = Exclude<TtsEngineId, 'local'>;
-export type CloudProvider = 'deepseek' | 'volc' | 'ali';
-/** Secret slots: the three service keys plus the optional standalone ASR key. */
+export type CloudProvider = 'deepseek' | 'volc' | 'ali' | 'minimax';
+/** Secret slots: the four service keys plus the optional standalone ASR key. */
 export type SecretId = CloudProvider | 'asr';
 export type AsrProvider = 'ali';
 export type AsrKeyMode = 'reuse' | 'custom';
@@ -47,6 +50,7 @@ export interface SecretState {
 
 export type DeepseekModel = 'deepseek-flash' | 'deepseek-v4-pro';
 export type AliRegion = 'cn-beijing' | 'ap-southeast-1' | 'eu-central-1';
+export type MinimaxRegion = 'cn' | 'intl';
 
 export interface CloudPrefs {
   deepseekModel: DeepseekModel;
@@ -57,6 +61,10 @@ export interface CloudPrefs {
   asrProvider: AsrProvider;
   /** reuse -> the saved bailian (`ali`) key; custom -> the separate `asr` key. */
   asrKeyMode: AsrKeyMode;
+  /** MiniMax hosting region; cn = api.minimax.chat, intl = api.minimaxi.chat. */
+  minimaxRegion: MinimaxRegion;
+  /** MiniMax GroupId (numeric); '' -> omitted from the URL. */
+  minimaxGroupId: string;
 }
 
 export const CLOUD_PREFS_DEFAULT: CloudPrefs = {
@@ -65,6 +73,8 @@ export const CLOUD_PREFS_DEFAULT: CloudPrefs = {
   aliWorkspace: '',
   asrProvider: 'ali',
   asrKeyMode: 'reuse',
+  minimaxRegion: 'cn',
+  minimaxGroupId: '',
 };
 
 export interface CloudConfig {
@@ -77,7 +87,8 @@ export interface CloudConfig {
 export type CloudTestRequest =
   | { provider: 'deepseek' }
   | { provider: 'volc'; voiceId: string }
-  | { provider: 'ali'; model: AliModel; voice: string };
+  | { provider: 'ali'; model: AliModel; voice: string }
+  | { provider: 'minimax'; voiceId: string; model?: MinimaxModel };
 
 export interface CloudTestResult {
   ok: boolean;
@@ -207,6 +218,7 @@ export const CLOUD_MAX_CHARS = 100000;
 
 export const VOLC_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000] as const;
 export const ALI_SAMPLE_RATES = [8000, 16000, 22050, 24000, 44100, 48000] as const;
+export const MINIMAX_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100] as const;
 
 export type AliModel =
   | 'qwen-audio-3.1-tts-flash'
@@ -288,9 +300,76 @@ export interface AliParams {
   replace: ReplaceRule[];
 }
 
+export type MinimaxModel =
+  | 'speech-02-hd'
+  | 'speech-02-turbo'
+  | 'speech-2.8-hd'
+  | 'speech-2.8-turbo';
+
+export type MinimaxEmotion = '' | 'happy' | 'sad' | 'angry' | 'fearful' | 'disgusted' | 'surprised';
+
+/** MiniMax T2A v2 (POST /v1/t2a_v2), SSE with hex PCM. */
+export interface MinimaxParams {
+  model: MinimaxModel;
+  /** preset voice_id, a cloned id, or a voice-design id */
+  voiceId: string;
+  /** audio_setting.sample_rate, one of MINIMAX_SAMPLE_RATES (format is always pcm) */
+  sampleRate: number;
+  /** voice_setting.speed 0.5–2.0 */
+  speed: number;
+  /** voice_setting.vol 0–10 (10 = normal) */
+  volume: number;
+  /** voice_setting.pitch integer −12…12 (semitones) */
+  pitch: number;
+  /** voice_setting.emotion; '' = omit */
+  emotion: MinimaxEmotion;
+  /** language_boost; 'auto' = omit */
+  languageBoost: string;
+}
+
 export type CloudTtsRequest =
   | { jobId: string; engine: 'volc'; text: string; params: VolcParams }
-  | { jobId: string; engine: 'ali'; text: string; params: AliParams };
+  | { jobId: string; engine: 'ali'; text: string; params: AliParams }
+  | { jobId: string; engine: 'minimax'; text: string; params: MinimaxParams };
+
+// ---------------------------------------------------------------- voice cloning
+// All three providers take a 24 kHz mono PCM16 WAV. The renderer normalises and
+// trims to 60 s first; every provider requires at least 10 s.
+
+export const CLONE_MAX_AUDIO_BYTES = 20_000_000;
+export const CLONE_MIN_SECONDS = 10;
+export const CLONE_MAX_SECONDS = 60;
+
+export interface CloudCloneRequest {
+  provider: CloudEngineId;
+  /** label for 我的云端音色 (providers get a generated id, not this name) */
+  name: string;
+  /** normalised 24 kHz mono PCM16 WAV, 10–60 s */
+  audio: Uint8Array;
+  /** ali: the voice is created for and bound to this model */
+  targetModel?: AliModel;
+  /** volc: language id from the Seed-TTS 3.0 语种列表; 0 = Chinese */
+  language?: number;
+}
+
+export interface CloudCloneOk {
+  ok: true;
+  provider: CloudEngineId;
+  voiceId: string;
+  name: string;
+  /** ali: the target model the voice is bound to */
+  model?: AliModel;
+  message: string;
+}
+
+export interface CloudCloneFail {
+  ok: false;
+  code: CloudErrorCode;
+  message: string;
+  detail?: string;
+}
+
+export type CloudCloneResult = CloudCloneOk | CloudCloneFail;
 
 export type CloudErrorCode =
   | 'no_key' | 'auth' | 'balance' | 'forbidden' | 'not_found' | 'bad_request'
@@ -334,4 +413,5 @@ export interface CloudBridge {
   asrTranscribe(req: AsrRequest): Promise<AsrResult>;
   asrCancel(reqId: string): Promise<{ ok: boolean }>;
   asrTest(): Promise<CloudTestResult>;
+  clone(req: CloudCloneRequest): Promise<CloudCloneResult>;
 }

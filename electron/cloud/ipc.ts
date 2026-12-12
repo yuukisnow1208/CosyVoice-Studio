@@ -6,8 +6,10 @@ import * as path from 'node:path';
 import type { BrowserWindow } from 'electron';
 import type {
   AliModel,
-  AliParams,
   AsrResult,
+  CloudCloneRequest,
+  CloudCloneResult,
+  CloudErrorCode,
   CloudPrefs,
   CloudProvider,
   CloudStartAck,
@@ -16,18 +18,24 @@ import type {
   CloudTtsEvent,
   CloudTtsMetrics,
   CloudTtsRequest,
+  MinimaxParams,
   PolishRequest,
   PolishResult,
   SecretId,
   VolcParams,
 } from './contract';
-import { ALI_SAMPLE_RATES, ASR_MAX_AUDIO_BYTES, CLOUD_MAX_CHARS, VOLC_SAMPLE_RATES } from './contract';
+import {
+  ALI_SAMPLE_RATES, ASR_MAX_AUDIO_BYTES, CLOUD_MAX_CHARS, CLONE_MAX_AUDIO_BYTES,
+  CLONE_MAX_SECONDS, CLONE_MIN_SECONDS, MINIMAX_SAMPLE_RATES, VOLC_SAMPLE_RATES,
+} from './contract';
 import type { SynthOutcome, TtsSink } from './core';
 import { CloudError } from './core';
 import { aliSynthesize, aliTest, aliWsUrl } from './aliyun';
 import { asrTest, asrTranscribe, asrUrl } from './asr';
+import { cloudClone } from './clone';
 import { deepseekTest, polish as deepseekPolish } from './deepseek';
 import { sanitizeForEngine } from './markup';
+import { minimaxSynthesize, minimaxTest } from './minimax';
 import { createSecretStore, electronCipher } from './secrets';
 import { volcSynthesize, volcTest } from './volc';
 
@@ -36,6 +44,8 @@ const TEST_TIMEOUT_MS = 30_000;
 const TEST_TIMEOUT_MESSAGE = '连接测试超时，请检查网络后重试';
 const ASR_TIMEOUT_MS = 60_000;
 const ASR_TIMEOUT_MESSAGE = '语音识别超时，请稍后再试';
+/** Volc training can take a while; three providers share this budget. */
+const CLONE_TIMEOUT_MS = 120_000;
 const EMPTY_AFTER_SANITIZE = '去掉不支持的标记后没有可合成的文字';
 const GENERIC_SYNTH_MESSAGE = '云端合成失败';
 const GENERIC_ASR_MESSAGE = '语音识别失败，请稍后再试';
@@ -54,6 +64,7 @@ export interface CloudService {
   asrTranscribe(req: unknown): Promise<AsrResult>;
   asrCancel(id: string): { ok: boolean };
   asrTest(): Promise<CloudTestResult>;
+  clone(req: unknown): Promise<CloudCloneResult>;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -61,6 +72,7 @@ export interface CloudService {
 function providerName(id: CloudProvider): string {
   if (id === 'deepseek') return 'DeepSeek';
   if (id === 'volc') return '火山引擎';
+  if (id === 'minimax') return 'MiniMax';
   return '百炼';
 }
 
@@ -115,6 +127,21 @@ function looksLikeWav(bytes: Uint8Array): boolean {
   );
 }
 
+/** Canonical mono PCM16 WAVs (what src/wav.ts writes): rate + duration. */
+function wavInfo(bytes: Uint8Array): { rate: number; seconds: number } | null {
+  if (!looksLikeWav(bytes)) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint16(20, true) !== 1 || view.getUint16(22, true) !== 1) return null;
+  if (view.getUint16(34, true) !== 16) return null;
+  const rate = view.getUint32(24, true);
+  if (!rate) return null;
+  return { rate, seconds: (bytes.byteLength - 44) / 2 / rate };
+}
+
+function cloneFail(code: CloudErrorCode, message: string): CloudCloneResult {
+  return { ok: false, code, message };
+}
+
 // ---------------------------------------------------------------- service
 
 export function createCloudService(deps: CloudServiceDeps): CloudService {
@@ -132,7 +159,10 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
   async function test(req: CloudTestRequest): Promise<CloudTestResult> {
     const raw = req as { provider?: unknown } | null | undefined;
     const provider = raw?.provider;
-    if (provider !== 'deepseek' && provider !== 'volc' && provider !== 'ali') {
+    if (
+      provider !== 'deepseek' && provider !== 'volc' &&
+      provider !== 'ali' && provider !== 'minimax'
+    ) {
       return { ok: false, code: 'bad_request', message: '测试项不对' };
     }
 
@@ -152,6 +182,22 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
             return { ok: false, code: 'bad_request', message: '音色 ID 不对' } as CloudTestResult;
           }
           return volcTest({ apiKey, voiceId, signal });
+        }
+        if (provider === 'minimax') {
+          const mm = raw as { voiceId?: unknown; model?: unknown };
+          const voiceId = typeof mm.voiceId === 'string' ? mm.voiceId.trim() : '';
+          if (!voiceId) {
+            return { ok: false, code: 'bad_request', message: '音色 ID 不对' } as CloudTestResult;
+          }
+          const prefs = store.prefs();
+          return minimaxTest({
+            apiKey,
+            groupId: prefs.minimaxGroupId,
+            region: prefs.minimaxRegion,
+            voiceId,
+            model: typeof mm.model === 'string' ? (mm.model as MinimaxParams['model']) : undefined,
+            signal,
+          });
         }
 
         const ali = raw as { model?: unknown; voice?: unknown };
@@ -220,7 +266,7 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
       const sanitized = sanitizeForEngine(request.text, request.engine, {
         volcClosedSet:
           request.engine === 'volc' && (request.params as VolcParams).fidelityBoost === true,
-        ssml: (request.params as VolcParams | AliParams).ssml === true,
+        ssml: (request.params as { ssml?: boolean }).ssml === true,
       });
       if (!sanitized.text.trim()) {
         send({
@@ -282,6 +328,17 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
           sink,
           signal: job.controller.signal,
         });
+      } else if (request.engine === 'minimax') {
+        const prefs = store.prefs();
+        outcome = await minimaxSynthesize({
+          apiKey,
+          groupId: prefs.minimaxGroupId,
+          region: prefs.minimaxRegion,
+          text: sanitized.text,
+          params: request.params,
+          sink,
+          signal: job.controller.signal,
+        });
       } else {
         outcome = await aliSynthesize({
           apiKey,
@@ -319,7 +376,9 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     const raw = req as Record<string, unknown>;
 
     const engine = raw.engine;
-    if (engine !== 'volc' && engine !== 'ali') return badRequest('不支持的合成引擎');
+    if (engine !== 'volc' && engine !== 'ali' && engine !== 'minimax') {
+      return badRequest('不支持的合成引擎');
+    }
 
     const jobId = raw.jobId;
     if (typeof jobId !== 'string' || jobId.length === 0 || jobId.length > 64) {
@@ -335,10 +394,12 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
       return badRequest('合成参数不对');
     }
     const p = params as Record<string, unknown>;
-    const voice = engine === 'volc' ? p.voiceId : p.voice;
+    const voice = engine === 'volc' || engine === 'minimax' ? p.voiceId : p.voice;
     if (typeof voice !== 'string' || voice.trim() === '') return badRequest('音色 ID 格式不对');
 
-    const rates: readonly number[] = engine === 'volc' ? VOLC_SAMPLE_RATES : ALI_SAMPLE_RATES;
+    const rates: readonly number[] = engine === 'volc'
+      ? VOLC_SAMPLE_RATES
+      : engine === 'minimax' ? MINIMAX_SAMPLE_RATES : ALI_SAMPLE_RATES;
     if (typeof p.sampleRate !== 'number' || !rates.includes(p.sampleRate)) {
       return badRequest('采样率不支持');
     }
@@ -495,6 +556,83 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     }
   }
 
+  // -------------------------------------------------------------- cloning
+
+  async function runClone(req: unknown): Promise<CloudCloneResult> {
+    if (!req || typeof req !== 'object' || Array.isArray(req)) {
+      return cloneFail('bad_request', '克隆请求格式不对');
+    }
+    const raw = req as Record<string, unknown>;
+    const provider = raw.provider;
+    if (provider !== 'volc' && provider !== 'ali' && provider !== 'minimax') {
+      return cloneFail('bad_request', '不支持的云端克隆服务');
+    }
+
+    const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '';
+    if (!name) return cloneFail('bad_request', '请填写音色名称');
+
+    const audio = asrBytes(raw.audio);
+    const info = audio ? wavInfo(audio) : null;
+    if (!audio || !info) {
+      return cloneFail('bad_request', '克隆样本不是有效的 24 kHz 单声道 WAV');
+    }
+    if (audio.byteLength > CLONE_MAX_AUDIO_BYTES) {
+      return cloneFail('too_long', '克隆样本不能超过 20 MB');
+    }
+    if (info.seconds < CLONE_MIN_SECONDS) {
+      return cloneFail('bad_request', `云端克隆需要至少 ${CLONE_MIN_SECONDS} 秒的清晰人声`);
+    }
+    if (info.seconds > CLONE_MAX_SECONDS + 1) {
+      return cloneFail('bad_request', `云端克隆最多使用 ${CLONE_MAX_SECONDS} 秒样本`);
+    }
+
+    let targetModel: AliModel | undefined;
+    if (provider === 'ali') {
+      const model = raw.targetModel;
+      if (typeof model !== 'string' || !/^qwen-audio-3\.[01]-tts-(flash|plus)$/.test(model)) {
+        return cloneFail('bad_request', '请选择百炼音色要绑定的模型');
+      }
+      targetModel = model as AliModel;
+    }
+    const language = provider === 'volc'
+      && typeof raw.language === 'number' && Number.isFinite(raw.language)
+      ? Math.max(0, Math.round(raw.language))
+      : 0;
+
+    const apiKey = store.get(provider);
+    if (!apiKey) return cloneFail('no_key', noKeyMessage(provider));
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, CLONE_TIMEOUT_MS);
+
+    try {
+      const cloneReq: CloudCloneRequest = { provider, name, audio, targetModel, language };
+      const value = await cloudClone({
+        req: cloneReq,
+        apiKey,
+        prefs: store.prefs(),
+        signal: controller.signal,
+      });
+      return { ...value, name };
+    } catch (error) {
+      if (timedOut) return cloneFail('timeout', '云端克隆超时，请稍后再试');
+      if (error instanceof CloudError) {
+        const fail: CloudCloneResult = {
+          ok: false, code: error.code, message: error.message,
+        };
+        if (error.detail) fail.detail = error.detail;
+        return fail;
+      }
+      return cloneFail('server', '云端克隆失败，请稍后再试');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return {
     test,
     polish: runPolish,
@@ -504,6 +642,7 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     asrTranscribe: runAsr,
     asrCancel,
     asrTest: testAsr,
+    clone: runClone,
   };
 }
 
@@ -560,4 +699,5 @@ export function registerCloudIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('asr:transcribe', (_e, req: unknown) => getService().asrTranscribe(req));
   ipcMain.handle('asr:cancel', (_e, reqId: string) => getService().asrCancel(reqId));
   ipcMain.handle('asr:test', () => getService().asrTest());
+  ipcMain.handle('cloud:clone', (_e, req: unknown) => getService().clone(req));
 }

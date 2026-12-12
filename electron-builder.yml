@@ -37,6 +37,8 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  # after the wizard finishes, start the new version again
+  runAfterFinish: true
   shortcutName: CosyVoice Studio
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico

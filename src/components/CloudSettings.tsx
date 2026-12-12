@@ -5,7 +5,7 @@ import { Dropdown } from './Dropdown';
 import { HelpTip } from './HelpTip';
 import { CLOUD_PREFS_DEFAULT } from '../../electron/cloud/contract';
 import type {
-  AliRegion, AsrKeyMode, CloudProvider, CloudTestRequest, DeepseekModel,
+  AliRegion, AsrKeyMode, CloudProvider, CloudTestRequest, DeepseekModel, MinimaxRegion,
 } from '../types';
 
 interface TestState {
@@ -37,6 +37,12 @@ const PROVIDERS: { id: CloudProvider; title: string; sub: string; url: string }[
     sub: '在所选地域的百炼控制台创建 API Key，复刻音色需要与模型匹配。',
     url: 'https://bailian.console.aliyun.com/?tab=model#/api-key',
   },
+  {
+    id: 'minimax',
+    title: 'MiniMax 语音（Speech 02 / 2.8）',
+    sub: '在 MiniMax 开放平台创建 API Key；GroupId 可选，填写后按分组计费与统计',
+    url: 'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+  },
 ];
 
 const DEEPSEEK_MODELS: { value: DeepseekModel; label: string }[] = [
@@ -50,6 +56,11 @@ const ALI_REGIONS: { value: AliRegion; label: string }[] = [
   { value: 'eu-central-1', label: '法兰克福' },
 ];
 
+const MINIMAX_REGIONS: { value: MinimaxRegion; label: string }[] = [
+  { value: 'cn', label: '国内（minimax.chat）' },
+  { value: 'intl', label: '海外（minimaxi.chat）' },
+];
+
 const ASR_KEY_MODES: { value: AsrKeyMode; label: string }[] = [
   { value: 'reuse', label: '复用百炼 Key（推荐）' },
   { value: 'custom', label: '单独填写 Key' },
@@ -60,6 +71,14 @@ const ASR_KEY_URL = 'https://bailian.console.aliyun.com/?tab=model#/api-key';
 /** Same rule as electron/cloud/secrets.ts; empty means the default space. */
 const WORKSPACE_RE = /^[A-Za-z0-9-]{1,64}$/;
 const WORKSPACE_BAD = '业务空间 ID 只能包含字母、数字和连字符';
+
+const GROUP_ID_RE = /^\d{1,32}$/;
+const GROUP_ID_BAD = 'GroupId 只能包含数字';
+
+function groupIdProblem(value: string): string {
+  const v = value.trim();
+  return v === '' || GROUP_ID_RE.test(v) ? '' : GROUP_ID_BAD;
+}
 
 function workspaceProblem(value: string): string {
   const v = value.trim();
@@ -74,17 +93,19 @@ function workspaceProblem(value: string): string {
 export function CloudSettings() {
   const {
     cloud, refreshCloud, setCloudSecret, setCloudPrefs, testCloud,
-    testAsr: runAsrTest, volcParams, aliParams,
+    testAsr: runAsrTest, volcParams, aliParams, minimaxParams,
   } = useStudio();
   const [drafts, setDrafts] = useState<Record<CloudProvider, string>>({
-    deepseek: '', volc: '', ali: '',
+    deepseek: '', volc: '', ali: '', minimax: '',
   });
   const [tests, setTests] = useState<Record<CloudProvider, TestState>>({
-    deepseek: { ...EMPTY_TEST }, volc: { ...EMPTY_TEST }, ali: { ...EMPTY_TEST },
+    deepseek: { ...EMPTY_TEST }, volc: { ...EMPTY_TEST }, ali: { ...EMPTY_TEST }, minimax: { ...EMPTY_TEST },
   });
   const prefs = cloud?.prefs ?? CLOUD_PREFS_DEFAULT;
   const [workspace, setWorkspace] = useState(prefs.aliWorkspace);
   const [wsError, setWsError] = useState('');
+  const [groupId, setGroupId] = useState(prefs.minimaxGroupId);
+  const [groupIdError, setGroupIdError] = useState('');
   const [asrDraft, setAsrDraft] = useState('');
   const [asrTest, setAsrTest] = useState<TestState>({ ...EMPTY_TEST });
   const [asrPrefsError, setAsrPrefsError] = useState('');
@@ -96,6 +117,7 @@ export function CloudSettings() {
 
   // a config refresh (save / clear) is authoritative for the business space
   useEffect(() => { setWorkspace(prefs.aliWorkspace); }, [prefs.aliWorkspace]);
+  useEffect(() => { setGroupId(prefs.minimaxGroupId); }, [prefs.minimaxGroupId]);
 
   // typing pauses also persist: a user may never blur the field before closing
   // the window, and the workspace id is part of the endpoint resolution.
@@ -111,6 +133,18 @@ export function CloudSettings() {
     }, 500);
     return () => clearTimeout(t);
   }, [workspace, prefs.aliWorkspace, setCloudPrefs]);
+
+  useEffect(() => {
+    const value = groupId.trim();
+    if (groupIdProblem(value) || value === prefs.minimaxGroupId) return;
+    const t = setTimeout(() => {
+      void setCloudPrefs({ minimaxGroupId: value }).then((r) => {
+        if (!r.ok) setGroupIdError(r.message || 'GroupId 保存失败');
+        else setGroupIdError('');
+      });
+    }, 500);
+    return () => clearTimeout(t);
+  }, [groupId, prefs.minimaxGroupId, setCloudPrefs]);
 
   const patchTest = (id: CloudProvider, patch: Partial<TestState>) => {
     setTests((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
@@ -149,6 +183,9 @@ export function CloudSettings() {
   const testReq = (id: CloudProvider): CloudTestRequest => {
     if (id === 'deepseek') return { provider: 'deepseek' };
     if (id === 'volc') return { provider: 'volc', voiceId: volcParams.voiceId };
+    if (id === 'minimax') {
+      return { provider: 'minimax', voiceId: minimaxParams.voiceId, model: minimaxParams.model };
+    }
     return { provider: 'ali', model: aliParams.model, voice: aliParams.voice };
   };
 
@@ -240,7 +277,7 @@ export function CloudSettings() {
             <b>云端服务</b>
             <HelpTip
               label="云端服务：查看说明"
-              text="填写 Key 后可在合成页把引擎切换到火山或百炼。Key 只保存在本机，不会随音频或历史记录上传；费用由对应的云账号按量结算。"
+              text="填写 Key 后可在合成页把引擎切换到火山、百炼或 MiniMax。Key 只保存在本机，不会随音频或历史记录上传；费用由对应的云账号按量结算。"
             />
           </div>
           <span>可选 · 配置后可在合成页使用云端引擎与 AI 润色</span>
@@ -361,6 +398,57 @@ export function CloudSettings() {
                     </div>
                   </div>
                   {wsError && <p className="cloud-hint bad cloud-ws-error">{wsError}</p>}
+                </>
+              )}
+
+              {p.id === 'minimax' && (
+                <>
+                  <div className="set-row">
+                    <div className="set-row-txt">
+                      <b>地域</b>
+                      <span>国内与海外的 Key 不通用，按账号所在区域选择</span>
+                    </div>
+                    <div className="set-row-ctl">
+                      <Dropdown
+                        value={prefs.minimaxRegion}
+                        ariaLabel="MiniMax 地域"
+                        options={MINIMAX_REGIONS}
+                        onChange={(v) => void setCloudPrefs({ minimaxRegion: v as MinimaxRegion })}
+                      />
+                    </div>
+                  </div>
+                  <div className="set-row">
+                    <div className="set-row-txt">
+                      <b>GroupId</b>
+                      <span>可选；只包含数字，留空则使用默认分组</span>
+                    </div>
+                    <div className="set-row-ctl">
+                      <input
+                        className="synth-input cloud-ws-input"
+                        value={groupId}
+                        placeholder="留空则使用默认分组"
+                        aria-label="MiniMax GroupId"
+                        inputMode="numeric"
+                        spellCheck={false}
+                        onChange={(e) => {
+                          setGroupId(e.target.value);
+                          setGroupIdError(groupIdProblem(e.target.value));
+                        }}
+                        onBlur={() => {
+                          const value = groupId.trim();
+                          if (groupIdProblem(value)) return;
+                          setGroupIdError('');
+                          if (value !== prefs.minimaxGroupId) {
+                            void setCloudPrefs({ minimaxGroupId: value }).then((r) => {
+                              if (!r.ok) setGroupIdError(r.message || 'GroupId 保存失败');
+                            });
+                          }
+                        }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                      />
+                    </div>
+                  </div>
+                  {groupIdError && <p className="cloud-hint bad cloud-ws-error">{groupIdError}</p>}
                 </>
               )}
             </div>

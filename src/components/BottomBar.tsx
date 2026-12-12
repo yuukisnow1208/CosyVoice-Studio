@@ -5,7 +5,7 @@ import {
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { CAT_LABELS } from '../types';
-import { canSynthesize, cloudVoiceName } from '../cloud/engines';
+import { canSynthesize, cloudEngineShort, cloudVoiceName } from '../cloud/engines';
 
 const BARS = 48;
 
@@ -23,7 +23,7 @@ export function BottomBar() {
     setView,
     voices, currentVoiceId, selectVoice, text, setText, chips,
     status, genProgress, genTotal, setHistoryOpen, serverOnline,
-    engine, cloud, volcParams, aliParams,
+    engine, cloud, volcParams, aliParams, minimaxParams,
     waveBars, liveBars, playedRatio, timeLabel, paused, hasAudio,
     generate, togglePlay, replay, downloadWav,
     synthMode, vcSource, vcUploading, runVc,
@@ -65,12 +65,13 @@ export function BottomBar() {
 
   // R7: the dock is the only place a cloud-only user can start a run, so its
   // voice chip and hint have to describe the cloud engine, not the local pick.
-  const cloudEngine = engine === 'volc' || engine === 'ali' ? engine : null;
-  const cloudVoiceId = engine === 'volc' ? volcParams.voiceId : engine === 'ali' ? aliParams.voice : '';
+  const cloudEngine = engine === 'volc' || engine === 'ali' || engine === 'minimax' ? engine : null;
+  const cloudVoiceId = engine === 'volc'
+    ? volcParams.voiceId
+    : engine === 'ali' ? aliParams.voice
+      : engine === 'minimax' ? minimaxParams.voiceId : '';
   const barName = cloudEngine ? cloudVoiceName(cloudEngine, cloudVoiceId) : voice?.name;
-  const barTags = cloudEngine
-    ? [engine === 'volc' ? '火山' : '百炼']
-    : voice?.tags ?? [];
+  const barTags = cloudEngine ? [cloudEngineShort(cloudEngine)] : voice?.tags ?? [];
   const sendTitle = isVc
     ? generating
       ? '停止转换'
@@ -88,7 +89,7 @@ export function BottomBar() {
         : cloud === null
           ? '正在读取云端设置…'
           : !cloud.secrets[engine]?.set
-            ? `还没有填写${engine === 'volc' ? '火山引擎' : '百炼'} API Key`
+            ? `还没有填写${engine === 'volc' ? '火山引擎' : engine === 'ali' ? '百炼' : 'MiniMax'} API Key`
             : '开始合成';
 
   return (

@@ -41,7 +41,7 @@ const EXP_LABEL: Record<ExpKey, string> = {
 export function HistoryPage() {
   const {
     history, removeHistory, clearHistory, setView, voices, selectVoice, setText,
-    setEngine, setVolcParams, setAliParams, setSynthMode, showDialog,
+    setEngine, setVolcParams, setAliParams, setMinimaxParams, setSynthMode, showDialog,
     histId, histPlaying, histProgress, histElapsed, histDuration, histError,
     toggleHistoryPlay, stopHistory, downloadHistory, exportHistory, exportFile, markExported,
   } = useStudio();
@@ -167,14 +167,15 @@ export function HistoryPage() {
     }
     // Cloud rows store "<engine>:<voiceId>" and no local voice exists for them,
     // so restore the engine + that engine's voice instead of a square-page pick.
-    if (h.engine === 'volc' || h.engine === 'ali') {
+    if (h.engine === 'volc' || h.engine === 'ali' || h.engine === 'minimax') {
       setSynthMode('tts');
       setEngine(h.engine);
       const colon = h.voiceId.indexOf(':');
       const voiceId = colon >= 0 ? h.voiceId.slice(colon + 1) : '';
       if (voiceId) {
         if (h.engine === 'volc') setVolcParams({ voiceId });
-        else setAliParams({ voice: voiceId });
+        else if (h.engine === 'ali') setAliParams({ voice: voiceId });
+        else setMinimaxParams({ voiceId });
       }
       setText(h.text);
       setView('synth');

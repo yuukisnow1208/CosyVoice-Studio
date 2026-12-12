@@ -14,6 +14,7 @@ import type {
   CloudPrefs,
   CloudProvider,
   DeepseekModel,
+  MinimaxRegion,
   SecretId,
   SecretState,
 } from './contract';
@@ -34,14 +35,16 @@ export interface SecretStore {
   prefs(): CloudPrefs;
 }
 
-const PROVIDERS: readonly CloudProvider[] = ['deepseek', 'volc', 'ali'];
+const PROVIDERS: readonly CloudProvider[] = ['deepseek', 'volc', 'ali', 'minimax'];
 const SECRET_IDS: readonly SecretId[] = [...PROVIDERS, 'asr'];
 const ASR_PROVIDERS: readonly AsrProvider[] = ['ali'];
 const ASR_KEY_MODES: readonly AsrKeyMode[] = ['reuse', 'custom'];
 
 const DEEPSEEK_MODELS: readonly DeepseekModel[] = ['deepseek-flash', 'deepseek-v4-pro'];
 const ALI_REGIONS: readonly AliRegion[] = ['cn-beijing', 'ap-southeast-1', 'eu-central-1'];
+const MINIMAX_REGIONS: readonly MinimaxRegion[] = ['cn', 'intl'];
 const WORKSPACE_RE = /^[A-Za-z0-9-]{1,64}$/;
+const GROUP_ID_RE = /^\d{1,32}$/;
 
 const MAX_KEY_LENGTH = 512;
 const BAD_KEY = 'Key 格式不对';
@@ -105,6 +108,21 @@ function mergePrefs(current: CloudPrefs, patch: Partial<CloudPrefs>): CloudPrefs
     next.asrKeyMode = patch.asrKeyMode;
   }
 
+  if (patch.minimaxRegion !== undefined) {
+    if (!MINIMAX_REGIONS.includes(patch.minimaxRegion)) {
+      throw new CloudError('bad_request', 'MiniMax 地域选择不对');
+    }
+    next.minimaxRegion = patch.minimaxRegion;
+  }
+
+  if (patch.minimaxGroupId !== undefined) {
+    const groupId = patch.minimaxGroupId;
+    if (typeof groupId !== 'string' || (groupId !== '' && !GROUP_ID_RE.test(groupId))) {
+      throw new CloudError('bad_request', 'GroupId 只能包含数字');
+    }
+    next.minimaxGroupId = groupId;
+  }
+
   return next;
 }
 
@@ -129,6 +147,15 @@ function recoverPrefs(value: unknown): CloudPrefs {
   }
   if (ASR_KEY_MODES.includes(value.asrKeyMode as AsrKeyMode)) {
     prefs.asrKeyMode = value.asrKeyMode as AsrKeyMode;
+  }
+  if (MINIMAX_REGIONS.includes(value.minimaxRegion as MinimaxRegion)) {
+    prefs.minimaxRegion = value.minimaxRegion as MinimaxRegion;
+  }
+  if (
+    typeof value.minimaxGroupId === 'string' &&
+    (value.minimaxGroupId === '' || GROUP_ID_RE.test(value.minimaxGroupId))
+  ) {
+    prefs.minimaxGroupId = value.minimaxGroupId;
   }
   return prefs;
 }
@@ -228,6 +255,7 @@ export function createSecretStore(o: { file: string; cipher: Cipher }): SecretSt
       deepseek: secretState('deepseek'),
       volc: secretState('volc'),
       ali: secretState('ali'),
+      minimax: secretState('minimax'),
       asr: secretState('asr'),
     },
     prefs: copyPrefs(prefs),
