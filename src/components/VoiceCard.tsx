@@ -1,11 +1,11 @@
-import { Play, Square, Heart, Check, Trash2 } from 'lucide-react';
+import { Play, Square, Heart, Check, Trash2, Share2 } from 'lucide-react';
 import type { Voice } from '../types';
 import { CoverArt, coverTint } from '../art';
 import { useStudio } from '../store';
 import { favoriteVoice } from '../api';
 import { useAudition } from '../audition';
 
-export function VoiceCard({ voice }: { voice: Voice }) {
+export function VoiceCard({ voice, onExport }: { voice: Voice; onExport?: (v: Voice) => void }) {
   const { currentVoiceId, selectVoice, refreshVoices, deleteVoice, showDialog } = useStudio();
   const [auditioning, toggleAudition] = useAudition(voice.id);
   const selected = voice.id === currentVoiceId;
@@ -61,6 +61,18 @@ export function VoiceCard({ voice }: { voice: Voice }) {
             {auditioning ? <Square size={16} /> : <Play size={20} />}
           </span>
         </span>
+        {onExport && voice.source === 'user' && (
+          <button
+            type="button"
+            className="cv-share"
+            aria-label={`导出音色 ${voice.name}`}
+            title="导出为音色分享包"
+            onClick={(e) => { e.stopPropagation(); onExport(voice); }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <Share2 size={15} />
+          </button>
+        )}
         <button
           type="button"
           className="cv-del"

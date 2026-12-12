@@ -60,6 +60,14 @@ export type {
 } from '../electron/cloud/contract';
 
 import type { CloudBridge, TtsEngineId } from '../electron/cloud/contract';
+import type { CheckItem, SharePreview } from '../electron/voiceShareTypes';
+
+export interface VoiceOrigin {
+  schema?: string;
+  imported_at?: number;
+  audio_sha256?: string;
+  author?: string;
+}
 
 export interface Voice {
   id: string;
@@ -71,6 +79,8 @@ export interface Voice {
   duration: number;
   favorite: boolean;
   source: 'preset' | 'user';
+  /** Present when the voice arrived through an imported .cvvoice package. */
+  origin?: VoiceOrigin | null;
 }
 
 export interface ModelEntry {
@@ -240,6 +250,26 @@ export interface WindowStudio {
       canceled: boolean;
       dir?: string;
     }>;
+  };
+  voiceSharing: {
+    exportVoice(voiceId: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; message?: string }>;
+    pickPackage(): Promise<{ picked: boolean; path?: string }>;
+    inspect(filePath: string): Promise<{
+      ok: boolean;
+      error?: string;
+      token?: string;
+      report?: CheckItem[];
+      preview?: SharePreview;
+      duplicate?: { id: string; name: string; source: 'user' | 'preset' } | null;
+    }>;
+    import(req: {
+      token: string;
+      skipCheck?: boolean;
+      duplicateAction?: 'new' | 'replace';
+      replaceId?: string;
+    }): Promise<{ ok: boolean; voice?: { id: string; name: string }; message?: string }>;
+    discard(token: string): Promise<{ ok: boolean }>;
+    onProgress(cb: (p: { token: string; phase: string; message: string }) => void): () => void;
   };
   dl: {
     plan(refresh?: boolean): Promise<{ ok: boolean; files?: number; lite?: number; full?: number; ov?: number; message?: string }>;

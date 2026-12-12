@@ -1,7 +1,9 @@
-import { AudioWaveform, Mic, Search, X, Sparkles, Undo2 } from 'lucide-react';
+import { useState } from 'react';
+import { AudioWaveform, Mic, Search, X, Sparkles, Undo2, Upload } from 'lucide-react';
 import { useStudio } from '../store';
-import { CAT_LABELS } from '../types';
+import { CAT_LABELS, type Voice } from '../types';
 import { VoiceCard } from './VoiceCard';
+import { VoiceImportDialog } from './VoiceImportDialog';
 import { HelpTip } from './HelpTip';
 
 /**
@@ -13,7 +15,9 @@ import { HelpTip } from './HelpTip';
  *    the rest of the voices, not in a 248px rail nobody scrolls.
  */
 export function VoiceSquare() {
-  const { voices, hiddenVoices, restorePresets, search, setSearch, setView } = useStudio();
+  const { voices, hiddenVoices, restorePresets, search, setSearch, setView, showDialog } = useStudio();
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportingId, setExportingId] = useState<string | null>(null);
   const q = search.trim().toLowerCase();
   const filtered = q
     ? voices.filter((v) => v.name.toLowerCase().includes(q) || v.tags.join(' ').toLowerCase().includes(q))
@@ -23,16 +27,40 @@ export function VoiceSquare() {
   const cats = ['hot', 'dialect', 'lang', 'emo'].filter((c) => filtered.some((v) => v.cat === c));
   const searching = q.length > 0;
 
+  const exportVoice = async (v: Voice): Promise<void> => {
+    if (exportingId === v.id) return;
+    const bridge = window.studio?.voiceSharing;
+    if (!bridge) {
+      showDialog({ tone: 'warn', title: '仅桌面版可用', message: '音色分享需要在桌面应用中使用。' });
+      return;
+    }
+    setExportingId(v.id);
+    try {
+      const r = await bridge.exportVoice(v.id);
+      if (r.canceled) return;
+      if (r.ok) {
+        showDialog({ tone: 'ok', title: '分享包已导出', message: `已保存到：\n${r.path}` });
+      } else {
+        showDialog({ tone: 'error', title: '导出失败', message: r.message || '未知错误' });
+      }
+    } finally {
+      setExportingId(null);
+    }
+  };
+
   return (
     <div className="cs-page">
-      <div className="cs-page-head">
+      <div className="cs-page-head cs-page-head-row">
         <h1 className="cs-h1">
           让文字栩栩如「声」
           <HelpTip
             label="声音广场：查看说明"
-            text="挑一个音色，在下方输入一句话就能合成。标有「我的音色」的是你收藏或自己克隆的。克隆新音色只要一段 3 秒以上的样本。"
+            text="挑一个音色，在下方输入一句话就能合成。标有「我的音色」的是你收藏或自己克隆的。克隆新音色只要一段 3 秒以上的样本；自己克隆的音色可以用卡片上的分享按钮导出，也可以在这里导入别人分享的音色包。"
           />
         </h1>
+        <button className="cs-tonal voice-share-open" onClick={() => setImportOpen(true)}>
+          <Upload size={16} />导入音色
+        </button>
       </div>
 
       <div className="cs-banners">
@@ -92,7 +120,7 @@ export function VoiceSquare() {
             <span>克隆与收藏 · {mine.length} 个</span>
           </div>
           <div className="cs-grid">
-            {mine.map((v) => <VoiceCard key={`mine-${v.id}`} voice={v} />)}
+            {mine.map((v) => <VoiceCard key={`mine-${v.id}`} voice={v} onExport={(x) => void exportVoice(x)} />)}
           </div>
         </section>
       )}
@@ -117,6 +145,8 @@ export function VoiceSquare() {
           <button className="cs-primary" onClick={() => setView('clone')}>去克隆</button>
         </div>
       )}
+
+      {importOpen && <VoiceImportDialog onClose={() => setImportOpen(false)} />}
     </div>
   );
 }

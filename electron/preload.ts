@@ -20,6 +20,7 @@ import type {
   PolishResult,
   SecretId,
 } from './cloud/contract';
+import type { CheckItem, SharePreview } from './voicePackage';
 
 const cloud: CloudBridge = {
   config: () => ipcRenderer.invoke('cloud:config') as Promise<CloudConfig>,
@@ -156,6 +157,32 @@ contextBridge.exposeInMainWorld('studio', {
         canceled: boolean;
         dir?: string;
       }>,
+  },
+  voiceSharing: {
+    exportVoice: (voiceId: string) =>
+      ipcRenderer.invoke('voice:shareExport', voiceId) as Promise<{
+        ok: boolean; canceled?: boolean; path?: string; message?: string;
+      }>,
+    pickPackage: () =>
+      ipcRenderer.invoke('voice:sharePick') as Promise<{ picked: boolean; path?: string }>,
+    inspect: (filePath: string) =>
+      ipcRenderer.invoke('voice:shareInspect', filePath) as Promise<{
+        ok: boolean; error?: string; token?: string; report?: CheckItem[];
+        preview?: SharePreview; duplicate?: { id: string; name: string; source: 'user' | 'preset' } | null;
+      }>,
+    import: (req: { token: string; skipCheck?: boolean; duplicateAction?: 'new' | 'replace'; replaceId?: string }) =>
+      ipcRenderer.invoke('voice:shareImport', req) as Promise<{
+        ok: boolean; voice?: { id: string; name: string }; message?: string;
+      }>,
+    discard: (token: string) =>
+      ipcRenderer.invoke('voice:shareDiscard', token) as Promise<{ ok: boolean }>,
+    onProgress: (cb: (p: { token: string; phase: string; message: string }) => void) => {
+      const handler = (_e: unknown, p: { token: string; phase: string; message: string }): void => cb(p);
+      ipcRenderer.on('voice:shareProgress', handler);
+      return () => {
+        ipcRenderer.removeListener('voice:shareProgress', handler);
+      };
+    },
   },
   dl: {
     plan: (refresh?: boolean) =>

@@ -1,10 +1,21 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, Tray, Menu, nativeImage } from 'electron';
 import { spawn, ChildProcess } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import { RepoDownloader, listRepo, variantBytes, cleanPartials, fetchRepoJson, DlProgress, RepoKind, ModelVariant } from './downloader';
 import { registerCloudIpc } from './cloud/ipc';
+import {
+  PACKAGE_EXT,
+  PACKAGE_SCHEMA,
+  buildExportStaging,
+  createZip,
+  inspectPackage,
+  parseWav,
+  sha256,
+  type VoicePackageManifest,
+} from './voicePackage';
 
 const IS_DEV = !!process.env.VITE_DEV;
 
@@ -854,6 +865,259 @@ ipcMain.handle('media:exportBatch', async (_e, items: unknown) => {
   }
   if (ok > 0) void shell.openPath(dir);
   return { ok, failed, canceled: false, dir };
+});
+
+// ---- voice sharing (.cvvoice) ----
+// A package is foreign input: inspectPackage only extracts allow-listed entry
+// names and checks every hash before any audio reaches the backend.
+interface ShareSession {
+  dir: string;
+  promptPath: string;
+  manifest: VoicePackageManifest;
+  createdAt: number;
+}
+const shareSessions = new Map<string, ShareSession>();
+const SHARE_SESSION_TTL = 30 * 60_000;
+
+function shareErr(e: unknown): string {
+  if (e instanceof Error && e.name === 'AbortError') return '操作超时，请重试';
+  return e instanceof Error ? e.message : String(e);
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function backendDetail(res: Response): Promise<string> {
+  try {
+    const body = await res.json() as { detail?: unknown };
+    if (typeof body.detail === 'string' && body.detail) return body.detail;
+  } catch { /* not json */ }
+  return `HTTP ${res.status}`;
+}
+
+async function findDuplicateVoice(sha: string): Promise<{ id: string; name: string; source: 'user' | 'preset' } | null> {
+  // Only user voices can be replaced; a package matching a shipped preset is
+  // simply a new clone, so presets are not part of the duplicate scan.
+  const roots: Array<{ root: string; source: 'user' | 'preset' }> = [
+    { root: path.join(userDir(), 'voices'), source: 'user' },
+  ];
+  for (const { root, source } of roots) {
+    let ids: string[] = [];
+    try { ids = fs.readdirSync(root); } catch { continue; }
+    for (const id of ids) {
+      const dir = path.join(root, id);
+      const wav = path.join(dir, 'prompt.wav');
+      if (!fs.existsSync(wav)) continue;
+      let digest = '';
+      try { digest = sha256(fs.readFileSync(wav)); } catch { continue; }
+      if (digest !== sha) continue;
+      let name = id;
+      try {
+        const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')) as { name?: unknown };
+        if (typeof meta.name === 'string' && meta.name) name = meta.name;
+      } catch { /* keep id */ }
+      return { id, name, source };
+    }
+  }
+  return null;
+}
+
+ipcMain.handle('voice:shareExport', async (e, voiceId: unknown) => {
+  if (typeof voiceId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(voiceId)) {
+    return { ok: false, message: '无效的音色 ID' };
+  }
+  const dir = path.join(userDir(), 'voices', voiceId);
+  const metaPath = path.join(dir, 'meta.json');
+  if (!fs.existsSync(metaPath)) return { ok: false, message: '只能导出你自己克隆的音色' };
+  const seven = sevenZipTool();
+  if (!seven || !fs.existsSync(seven)) return { ok: false, message: '内置打包工具缺失' };
+
+  let baseName = '我的音色';
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { name?: unknown };
+    if (typeof meta.name === 'string' && meta.name.trim()) baseName = meta.name;
+  } catch { /* fall back to default */ }
+  baseName = baseName.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || '我的音色';
+
+  const owner = BrowserWindow.fromWebContents(e.sender) ?? win;
+  const saveOpts = {
+    title: '导出音色分享包',
+    defaultPath: path.join(app.getPath('documents'), `${baseName}${PACKAGE_EXT}`),
+    filters: [{ name: '音色分享包', extensions: ['cvvoice'] }],
+  };
+  const picked = owner ? await dialog.showSaveDialog(owner, saveOpts) : await dialog.showSaveDialog(saveOpts);
+  if (picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+
+  const stage = await fs.promises.mkdtemp(path.join(app.getPath('temp'), 'cvvoice-export-'));
+  try {
+    const plan = buildExportStaging({ voiceDir: dir, stageDir: stage, appVersion: app.getVersion() });
+    const zip = path.join(stage, 'voice.zip');
+    await createZip(seven, stage, zip, plan.files);
+    const dest = picked.filePath.toLowerCase().endsWith(PACKAGE_EXT) ? picked.filePath : `${picked.filePath}${PACKAGE_EXT}`;
+    const part = `${dest}.part`;
+    await fs.promises.copyFile(zip, part);
+    try {
+      await fs.promises.rename(part, dest);
+    } catch (err) {
+      await fs.promises.rm(part, { force: true }).catch(() => {});
+      throw err;
+    }
+    return { ok: true, path: dest };
+  } catch (err) {
+    console.error('[main] share export failed', err);
+    return { ok: false, message: shareErr(err) };
+  } finally {
+    fs.promises.rm(stage, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+ipcMain.handle('voice:sharePick', async () => {
+  const opts = {
+    title: '导入音色分享包',
+    properties: ['openFile' as const],
+    filters: [{ name: '音色分享包', extensions: ['cvvoice'] }],
+  };
+  const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+  if (res.canceled || !res.filePaths[0]) return { picked: false };
+  return { picked: true, path: res.filePaths[0] };
+});
+
+ipcMain.handle('voice:shareInspect', async (_e, filePath: unknown) => {
+  if (typeof filePath !== 'string' || !filePath) return { ok: false, error: '无效的文件路径' };
+  if (!filePath.toLowerCase().endsWith(PACKAGE_EXT)) {
+    return { ok: false, error: '请选择 .cvvoice 音色分享包' };
+  }
+  if (!fs.existsSync(filePath)) return { ok: false, error: '文件不存在或已被移动' };
+  const seven = sevenZipTool();
+  if (!seven || !fs.existsSync(seven)) return { ok: false, error: '内置解压工具缺失' };
+
+  const work = await fs.promises.mkdtemp(path.join(app.getPath('temp'), 'cvvoice-import-'));
+  try {
+    const res = await inspectPackage({ archivePath: filePath, sevenZip: seven, workDir: work });
+    if (!res.ok || !res.manifest || !res.promptPath || !res.promptSha) {
+      await fs.promises.rm(work, { recursive: true, force: true }).catch(() => {});
+      return { ok: false, error: '分享包未通过校验', report: res.report };
+    }
+    const duplicate = await findDuplicateVoice(res.promptSha);
+    const token = crypto.randomUUID();
+    shareSessions.set(token, {
+      dir: work,
+      promptPath: res.promptPath,
+      manifest: res.manifest,
+      createdAt: Date.now(),
+    });
+    for (const [key, sess] of shareSessions) {
+      if (Date.now() - sess.createdAt > SHARE_SESSION_TTL) {
+        shareSessions.delete(key);
+        fs.promises.rm(sess.dir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+    return { ok: true, token, report: res.report, preview: res.preview, duplicate };
+  } catch (err) {
+    await fs.promises.rm(work, { recursive: true, force: true }).catch(() => {});
+    return { ok: false, error: shareErr(err) };
+  }
+});
+
+ipcMain.handle('voice:shareImport', async (e, req: unknown) => {
+  const body = (req ?? {}) as { token?: unknown; skipCheck?: unknown; duplicateAction?: unknown; replaceId?: unknown };
+  const token = typeof body.token === 'string' ? body.token : '';
+  const sess = shareSessions.get(token);
+  if (!sess) return { ok: false, message: '分享会话已过期，请重新选择文件' };
+  if (!(await healthCheck(2500))) {
+    return { ok: false, message: '推理服务未运行，请先在合成页等待服务就绪' };
+  }
+  const sender = e.sender;
+  const send = (phase: string, message: string): void => {
+    try { sender.send('voice:shareProgress', { token, phase, message }); } catch { /* window closed */ }
+  };
+  let createdId: string | null = null;
+  const rollback = async (): Promise<void> => {
+    if (!createdId) return;
+    const id = createdId;
+    createdId = null;
+    await fetchWithTimeout(`${serverUrlNow()}/api/voices/${encodeURIComponent(id)}?purge=1`, { method: 'DELETE' }, 15_000)
+      .catch(() => undefined);
+  };
+
+  // The old voice is only removed after the new one is fully validated, so a
+  // failed import can never cost the user the voice it was meant to replace.
+  const replaceId = body.duplicateAction === 'replace' && typeof body.replaceId === 'string'
+    && /^[A-Za-z0-9_-]{1,64}$/.test(body.replaceId) ? body.replaceId : null;
+
+  try {
+    send('install', '正在写入音色…');
+    const prompt = await fs.promises.readFile(sess.promptPath);
+    const form = new FormData();
+    form.append('wav', new Blob([prompt], { type: 'audio/wav' }), 'prompt.wav');
+    form.append('prompt_text', sess.manifest.voice.prompt_text);
+    form.append('name', sess.manifest.voice.name);
+    form.append('tags', sess.manifest.voice.tags.join(' '));
+    form.append('origin', JSON.stringify({
+      schema: PACKAGE_SCHEMA,
+      imported_at: Date.now(),
+      audio_sha256: sess.manifest.audio.sha256,
+      author: sess.manifest.author || '',
+    }));
+    const res = await fetchWithTimeout(`${serverUrlNow()}/api/clone`, { method: 'POST', body: form }, 120_000);
+    if (!res.ok) return { ok: false, message: `写入失败：${await backendDetail(res)}` };
+    const meta = await res.json() as { id: string; name: string };
+    createdId = meta.id;
+
+    if (body.skipCheck !== true) {
+      send('synth', '正在用该音色试合成，验证是否可用…');
+      const check = await fetchWithTimeout(
+        `${serverUrlNow()}/api/tts?voice_id=${encodeURIComponent(meta.id)}`
+        + `&text=${encodeURIComponent('你好，这是音色分享导入测试。')}&speed=1&seed=0`,
+        { method: 'POST' }, 300_000,
+      );
+      if (!check.ok) {
+        const detail = await backendDetail(check);
+        await rollback();
+        return { ok: false, message: `试合成失败：${detail}` };
+      }
+      const info = parseWav(Buffer.from(await check.arrayBuffer()));
+      if (!info.ok || info.durationS < 0.4 || info.rms < 0.003) {
+        await rollback();
+        return { ok: false, message: '试合成产出无效（空音频），这个音色可能无法正常使用' };
+      }
+      send('done', `试合成通过 · ${info.durationS.toFixed(1)} 秒`);
+    }
+
+    if (replaceId && replaceId !== meta.id) {
+      send('install', '正在替换旧音色…');
+      const del = await fetchWithTimeout(
+        `${serverUrlNow()}/api/voices/${encodeURIComponent(replaceId)}?purge=1`,
+        { method: 'DELETE' }, 20_000,
+      ).catch(() => null);
+      if (!del || (!del.ok && del.status !== 404)) {
+        console.warn('[main] share import: could not remove replaced voice', replaceId, del?.status);
+      }
+    }
+
+    shareSessions.delete(token);
+    fs.promises.rm(sess.dir, { recursive: true, force: true }).catch(() => {});
+    return { ok: true, voice: { id: meta.id, name: meta.name } };
+  } catch (err) {
+    await rollback();
+    return { ok: false, message: shareErr(err) };
+  }
+});
+
+ipcMain.handle('voice:shareDiscard', async (_e, token: unknown) => {
+  if (typeof token !== 'string') return { ok: false };
+  const sess = shareSessions.get(token);
+  if (!sess) return { ok: true };
+  shareSessions.delete(token);
+  await fs.promises.rm(sess.dir, { recursive: true, force: true }).catch(() => {});
+  return { ok: true };
 });
 
 // One-time GPU inference env installation: extract .7z/.zip into
