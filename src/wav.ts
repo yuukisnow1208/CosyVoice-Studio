@@ -84,6 +84,39 @@ export async function toWavFile(file: File, targetRate = TARGET_RATE): Promise<F
 }
 
 /**
+ * Cut a PCM16 WAV produced by `toWavFile` (or any canonical 44-byte-header
+ * WAV) down to `maxSeconds`. Used before ASR so the transcript matches the
+ * first 30 seconds that the clone endpoint actually consumes.
+ */
+export async function trimWavFile(file: File, maxSeconds: number): Promise<File> {
+  const raw = await file.arrayBuffer();
+  if (raw.byteLength < 44) return file;
+  const view = new DataView(raw);
+  const magic = String.fromCharCode(
+    view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3),
+    view.getUint8(8), view.getUint8(9), view.getUint8(10), view.getUint8(11),
+  );
+  if (magic !== 'RIFFWAVE') return file;
+
+  const sampleRate = view.getUint32(24, true);
+  const blockAlign = view.getUint16(32, true);
+  const dataOffset = 44;
+  const dataBytes = Math.min(view.getUint32(40, true), raw.byteLength - dataOffset);
+  if (!sampleRate || !blockAlign || dataBytes <= 0) return file;
+
+  const keep = Math.min(dataBytes, Math.floor(maxSeconds * sampleRate) * blockAlign);
+  if (keep >= dataBytes) return file;
+
+  const out = new Uint8Array(dataOffset + keep);
+  out.set(new Uint8Array(raw, 0, dataOffset), 0);
+  out.set(new Uint8Array(raw, dataOffset, keep), dataOffset);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(4, 36 + keep, true);
+  outView.setUint32(40, keep, true);
+  return new File([out], file.name, { type: 'audio/wav' });
+}
+
+/**
  * True when Chromium itself can decode this file. The browser covers
  * wav/mp3/flac/m4a/ogg/webm but NOT Windows containers like wma/wmv — those
  * need the backend's decode chain (ffmpeg) instead.

@@ -74,9 +74,13 @@ const CLOUD = {
   secrets: {
     deepseek: { set: true, hint: 'sk-…a1b2' },
     volc: { set: true, hint: '…7f3c' },
-    ali: { set: false, hint: '' },
+    ali: { set: true, hint: '…4d8e' },
+    asr: { set: false, hint: '' },
   },
-  prefs: { deepseekModel: 'deepseek-flash', aliRegion: 'cn-beijing', aliWorkspace: '' },
+  prefs: {
+    deepseekModel: 'deepseek-flash', aliRegion: 'cn-beijing', aliWorkspace: '',
+    asrProvider: 'ali', asrKeyMode: 'reuse',
+  },
 };
 
 const BASE = {
@@ -195,8 +199,27 @@ await shot('s-square.png');
 await bootMain('synth');
 await shot('s-synth.png');
 
-// 克隆工作台
+// 克隆工作台 — drop a small wav so steps 2 and 3 unlock and the ASR button is live
 await bootMain('clone');
+await evaluate(`(async () => {
+  const SR = 16000, SEC = 3, total = SR * SEC;
+  const buf = new ArrayBuffer(44 + total * 2);
+  const dv = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); dv.setUint32(4, 36 + total * 2, true); w(8, 'WAVE');
+  w(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, SR, true); dv.setUint32(28, SR * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, 'data'); dv.setUint32(40, total * 2, true);
+  for (let i = 0; i < total; i++) dv.setInt16(44 + i * 2, Math.round(Math.sin(i / SR * 440 * Math.PI * 2) * 6000), true);
+  const file = new File([buf], 'sample.wav', { type: 'audio/wav' });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  const drop = document.querySelector('.clone-drop');
+  drop?.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  await new Promise((r) => setTimeout(r, 500));
+  return !!document.querySelector('.clone-audio-preview');
+})()`, true);
+await sleep(700);
 await shot('s-clone.png');
 
 // 对外服务 — the panel bridge only exists in Electron; stub it so the preview
@@ -250,8 +273,8 @@ await bootMain('synth', `
 `, 1080);
 await shot('s-polish.png');
 
-// 设置 · 云端服务
-await bootMain('settings', '', 1020);
+// 设置 · 云端服务（含语音识别卡）
+await bootMain('settings', '', 1240);
 await evaluate(`(() => {
   const main = document.querySelector('.cs-main');
   const block = document.querySelector('.cloud-cards')?.closest('.set-block');

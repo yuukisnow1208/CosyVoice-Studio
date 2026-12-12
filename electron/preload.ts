@@ -1,9 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AsrRequest,
+  AsrResult,
   CloudBridge,
   CloudConfig,
   CloudPrefs,
-  CloudProvider,
   CloudStartAck,
   CloudTestRequest,
   CloudTestResult,
@@ -11,11 +12,12 @@ import type {
   CloudTtsRequest,
   PolishRequest,
   PolishResult,
+  SecretId,
 } from './cloud/contract';
 
 const cloud: CloudBridge = {
   config: () => ipcRenderer.invoke('cloud:config') as Promise<CloudConfig>,
-  setSecret: (id: CloudProvider, value: string | null) =>
+  setSecret: (id: SecretId, value: string | null) =>
     ipcRenderer.invoke('cloud:setSecret', id, value) as Promise<CloudConfig>,
   setPrefs: (patch: Partial<CloudPrefs>) =>
     ipcRenderer.invoke('cloud:setPrefs', patch) as Promise<CloudConfig>,
@@ -36,6 +38,11 @@ const cloud: CloudBridge = {
       ipcRenderer.removeListener('tts:cloudEvent', handler);
     };
   },
+  asrTranscribe: (req: AsrRequest) =>
+    ipcRenderer.invoke('asr:transcribe', req) as Promise<AsrResult>,
+  asrCancel: (reqId: string) =>
+    ipcRenderer.invoke('asr:cancel', reqId) as Promise<{ ok: boolean }>,
+  asrTest: () => ipcRenderer.invoke('asr:test') as Promise<CloudTestResult>,
 };
 
 type ServerStatePayload = {

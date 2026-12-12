@@ -9,10 +9,21 @@ import { load } from './_load.mjs';
 const { createCloudService } = load('electron/cloud/ipc.ts');
 const { CLOUD_MAX_CHARS } = load('electron/cloud/contract.ts');
 
-const PREFS = { deepseekModel: 'deepseek-flash', aliRegion: 'cn-beijing', aliWorkspace: '' };
+const PREFS = {
+  deepseekModel: 'deepseek-flash',
+  aliRegion: 'cn-beijing',
+  aliWorkspace: '',
+  asrProvider: 'ali',
+  asrKeyMode: 'reuse',
+};
 
 const envBefore = {};
-const ENV_KEYS = ['COSYVOICE_DEEPSEEK_BASE', 'COSYVOICE_VOLC_BASE', 'COSYVOICE_DASHSCOPE_WS'];
+const ENV_KEYS = [
+  'COSYVOICE_DEEPSEEK_BASE',
+  'COSYVOICE_VOLC_BASE',
+  'COSYVOICE_DASHSCOPE_WS',
+  'COSYVOICE_DASHSCOPE_ASR',
+];
 
 let mock;
 
@@ -22,6 +33,7 @@ before(async () => {
   process.env.COSYVOICE_DEEPSEEK_BASE = mock.deepseekBase;
   process.env.COSYVOICE_VOLC_BASE = mock.volcBase;
   process.env.COSYVOICE_DASHSCOPE_WS = mock.dashscopeWs;
+  process.env.COSYVOICE_DASHSCOPE_ASR = mock.asrUrl;
 });
 
 after(async () => {
@@ -34,18 +46,18 @@ after(async () => {
 
 // ---------------------------------------------------------------- helpers
 
-function makeStore(keys = {}) {
+function makeStore(keys = {}, prefs = {}) {
   const state = { ...keys };
   return {
     keys: state,
     get: (id) => state[id] ?? null,
-    prefs: () => ({ ...PREFS }),
+    prefs: () => ({ ...PREFS, ...prefs }),
   };
 }
 
-function makeService(keys = {}) {
+function makeService(keys = {}, prefs = {}) {
   const events = [];
-  const store = makeStore(keys);
+  const store = makeStore(keys, prefs);
   const service = createCloudService({ store, send: (e) => events.push(e) });
   return { service, events, store };
 }
@@ -403,4 +415,136 @@ test('test reaches each provider', async () => {
   });
   assert.equal(ali.ok, true);
   assert.match(ali.message, /^连接成功，已合成 0\.6 秒测试音频$/);
+});
+
+// ---------------------------------------------------------------- ASR
+
+const ASR_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
+
+/** 16 kHz mono PCM16 WAV; only the header bytes matter to the IPC layer. */
+function wavBytes(frames = 1600) {
+  const buf = Buffer.alloc(44 + frames * 2);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + frames * 2, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(16000, 24);
+  buf.writeUInt32LE(32000, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(frames * 2, 40);
+  return new Uint8Array(buf);
+}
+
+test('asr transcribes with the Bailian key', async () => {
+  const { service } = makeService({ ali: 'mock-ok' });
+  const audio = wavBytes();
+  const result = await service.asrTranscribe({ reqId: 'asr-1', audio, language: 'zh' });
+  assert.equal(result.ok, true);
+  assert.equal(result.text, '这是模拟识别的文字。');
+  assert.equal(result.language, 'zh');
+  assert.equal(result.durationSec, 1);
+  assert.match(result.requestId, /^asr-mock-/);
+
+  const rec = [...mock.requests].reverse().find((r) => r.provider === 'asr');
+  assert.ok(rec, 'the ASR request must reach the mock');
+  assert.equal(rec.path, ASR_PATH);
+  assert.equal(rec.body.model, 'qwen3-asr-flash');
+  assert.deepEqual(rec.body.parameters, { asr_options: { enable_itn: false, language: 'zh' } });
+  const data = rec.body.input.messages[0].content[0].audio;
+  assert.match(data, /^data:audio\/wav;base64,/);
+  assert.equal(Buffer.from(data.slice(data.indexOf(',') + 1), 'base64').length, audio.byteLength);
+});
+
+test('asr key mode uses the custom slot', async () => {
+  const reuse = makeService({ ali: 'mock-bad', asr: 'mock-ok' });
+  const auth = await reuse.service.asrTranscribe({ reqId: 'asr-auth', audio: wavBytes(), language: '' });
+  assert.equal(auth.ok, false);
+  assert.equal(auth.code, 'auth');
+
+  const custom = makeService({ ali: 'mock-bad', asr: 'mock-ok' }, { asrKeyMode: 'custom' });
+  const ok = await custom.service.asrTranscribe({ reqId: 'asr-custom', audio: wavBytes(), language: '' });
+  assert.equal(ok.ok, true);
+
+  const missing = makeService({}, { asrKeyMode: 'custom' });
+  assert.deepEqual(
+    await missing.service.asrTranscribe({ reqId: 'asr-none', audio: wavBytes(), language: '' }),
+    { ok: false, code: 'no_key', message: '还没有填写语音识别 API Key' },
+  );
+
+  const reuseMissing = makeService();
+  assert.deepEqual(
+    await reuseMissing.service.asrTranscribe({ reqId: 'asr-reuse-none', audio: wavBytes(), language: '' }),
+    { ok: false, code: 'no_key', message: '还没有填写百炼 API Key' },
+  );
+});
+
+test('asr rejects bad requests and maps errors', async () => {
+  const { service } = makeService({ ali: 'mock-ok' });
+  const good = wavBytes();
+
+  const invalid = [
+    null,
+    {},
+    { reqId: '', audio: good, language: '' },
+    { reqId: 'x'.repeat(65), audio: good, language: '' },
+    { reqId: 'a', audio: new Uint8Array(20), language: '' },
+    { reqId: 'a', audio: new TextEncoder().encode('not a wav file at all'.repeat(4)), language: '' },
+    { reqId: 'a', audio: good, language: 'zhongwen' },
+  ];
+  for (const req of invalid) {
+    const result = await service.asrTranscribe(req);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'bad_request', JSON.stringify(req)?.slice(0, 60));
+  }
+
+  const silent = makeService({ ali: 'mock-silent' });
+  const noSpeech = await silent.service.asrTranscribe({ reqId: 'asr-silent', audio: good, language: '' });
+  assert.equal(noSpeech.ok, false);
+  assert.equal(noSpeech.code, 'no_speech');
+  assert.equal(noSpeech.message, '没有识别到语音，请换一段清晰人声');
+
+  const poor = makeService({ ali: 'mock-poor' });
+  assert.equal(
+    (await poor.service.asrTranscribe({ reqId: 'asr-poor', audio: good, language: '' })).code,
+    'balance',
+  );
+
+  const busy = makeService({ ali: 'mock-busy' });
+  assert.equal(
+    (await busy.service.asrTranscribe({ reqId: 'asr-busy', audio: good, language: '' })).code,
+    'rate_limit',
+  );
+});
+
+test('asr cancel stops the in-flight request', async () => {
+  const { service } = makeService({ ali: 'mock-slow' });
+  const pending = service.asrTranscribe({ reqId: 'asr-slow', audio: wavBytes(), language: '' });
+  assert.equal(service.asrCancel('asr-slow').ok, true);
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'cancelled');
+  assert.equal(service.asrCancel('asr-slow').ok, false);
+});
+
+test('asr test uses the bundled sample', async () => {
+  const { service } = makeService({ ali: 'mock-ok' });
+  const result = await service.asrTest();
+  assert.equal(result.ok, true);
+  assert.match(result.message, /^连接成功，识别结果：这是模拟识别的文字/);
+  assert.match(result.detail, /^请求 ID：asr-mock-/);
+
+  const empty = makeService();
+  assert.deepEqual(await empty.service.asrTest(), {
+    ok: false,
+    code: 'no_key',
+    message: '还没有填写百炼 API Key',
+  });
+
+  const custom = makeService({ ali: 'mock-bad', asr: 'mock-ok' }, { asrKeyMode: 'custom' });
+  assert.equal((await custom.service.asrTest()).ok, true);
 });

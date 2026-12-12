@@ -1,9 +1,10 @@
 import { create } from 'zustand';
-import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, CloudProvider, CloudTestRequest, CloudTestResult, VolcParams, AliParams, CloudTtsRequest, PolishOk } from './types';
+import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, SecretId, CloudTestRequest, CloudTestResult, AsrRequest, AsrResult, VolcParams, AliParams, CloudTtsRequest, PolishOk, SynthMode, VcParams, VcSource, VcSegment } from './types';
 import type { KeepMode, DevicePref, DeviceEntry, SystemInfo, GenParams, GenMetrics, ServiceConfig, HealthPayload, EngineId, EngineEntry, StreamHandlers } from './api';
-import { INSTRUCT_CHIPS, SYNTH_DEFAULTS } from './types';
+import { INSTRUCT_CHIPS, SYNTH_DEFAULTS, VC_DEFAULTS } from './types';
 import * as api from './api';
 import { StreamPlayer } from './audio';
+import { toWavFile } from './wav';
 import { idbPut, idbGet, idbDel, idbClear } from './idb';
 import { ALI_VOICES } from './cloud/catalog';
 import {
@@ -183,13 +184,23 @@ interface StudioState {
   chips: string[]; // selected chip labels
   /** free-form instruct line, appended after the chips */
   customInstruct: string;
+  /** 合成 page sub-page: text-to-speech or voice conversion */
+  synthMode: SynthMode;
   synthParams: SynthParams;
   /** true once the user touched a knob: the panel then stops mirroring the server defaults */
   synthDirty: boolean;
   /** local runs: send sentence PCM as it is generated instead of buffering all */
   localStream: boolean;
+  /** voice-conversion source; only the derived upload metadata is kept here */
+  vcSource: VcSource | null;
+  vcUploading: boolean;
+  vcError: string;
+  vcNotice: string;
+  vcParams: VcParams;
   /** seed actually used by the last run (kept for "reproduce this clip") */
   lastRunSeed: number | null;
+  /** which sub-page produced the current result; prevents cross-tab bleed */
+  lastRunKind: SynthMode | null;
   status: GenStatus;
   genProgress: number; // 0..1 finished sentences
   genTotal: number; // sentences the server plans to synthesize (0 = unknown)
@@ -267,13 +278,23 @@ interface StudioState {
   /** switch the synthesis transport (local / volc / ali); renderer-only */
   setEngine(e: TtsEngineId): void;
   refreshCloud(): Promise<void>;
-  setCloudSecret(id: CloudProvider, value: string | null): Promise<{ ok: boolean; message: string }>;
+  setCloudSecret(id: SecretId, value: string | null): Promise<{ ok: boolean; message: string }>;
   setCloudPrefs(patch: Partial<CloudPrefs>): Promise<{ ok: boolean; message: string }>;
   testCloud(req: CloudTestRequest): Promise<CloudTestResult>;
+  transcribeAudio(req: AsrRequest): Promise<AsrResult>;
+  cancelTranscribe(reqId: string): Promise<boolean>;
+  testAsr(): Promise<CloudTestResult>;
   setVolcParams(patch: Partial<VolcParams>): void;
   resetVolcParams(): void;
   setAliParams(patch: Partial<AliParams>): void;
   resetAliParams(): void;
+  setSynthMode(mode: SynthMode): void;
+  setVcParams(patch: Partial<VcParams>): void;
+  resetVcParams(): void;
+  /** Decode/normalise (when possible) and upload a source; builds the segment plan. */
+  loadVcSource(file: File): Promise<void>;
+  clearVcSource(): void;
+  runVc(): Promise<void>;
   generate(): Promise<void>;
   cancelGenerate(): void;
   togglePlay(): Promise<void>;
@@ -432,6 +453,8 @@ function loadHistory(): HistoryItem[] {
     const engine = row.engine === 'local' || row.engine === 'volc' || row.engine === 'ali'
       ? row.engine
       : undefined;
+    const kind = row.kind === 'tts' || row.kind === 'vc' ? row.kind : undefined;
+    const segments = num(row.segments);
     out.push({
       id,
       text,
@@ -443,6 +466,9 @@ function loadHistory(): HistoryItem[] {
       duration: typeof duration === 'number' ? Math.max(0, duration) : 0,
       createdAt: typeof createdAt === 'number' ? createdAt : Date.now(),
       ...(engine ? { engine } : {}),
+      ...(kind ? { kind } : {}),
+      ...(kind === 'vc' && typeof row.sourceName === 'string' ? { sourceName: row.sourceName } : {}),
+      ...(kind === 'vc' && typeof segments === 'number' ? { segments: Math.max(0, Math.floor(segments)) } : {}),
       ...(typeof sampleRate === 'number' && sampleRate >= 1000 && sampleRate <= 384000 ? { sampleRate } : {}),
       ...(typeof exportedAt === 'number' ? { exportedAt } : {}),
     });
@@ -629,6 +655,45 @@ function loadLocalStream(): boolean {
   }
 }
 
+const SYNTH_MODE_KEY = 'cosy-synth-mode';
+const VC_PARAMS_KEY = 'cosy-vc-params';
+
+function loadSynthMode(): SynthMode {
+  try {
+    return localStorage.getItem(SYNTH_MODE_KEY) === 'vc' ? 'vc' : 'tts';
+  } catch {
+    return 'tts';
+  }
+}
+
+function sanitizeVcParams(raw: unknown): VcParams {
+  const d = VC_DEFAULTS;
+  if (!raw || typeof raw !== 'object') return { ...d };
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown, lo: number, hi: number, fb: number) =>
+    (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb);
+  const seed = r.seed;
+  return {
+    speed: Math.round(num(r.speed, 0.5, 2, d.speed) * 100) / 100,
+    flowSteps: Math.round(num(r.flowSteps, 2, 40, d.flowSteps)),
+    seed: typeof seed === 'number' && Number.isFinite(seed) ? Math.max(0, Math.floor(seed)) : null,
+    stream: typeof r.stream === 'boolean' ? r.stream : d.stream,
+  };
+}
+
+function loadVcParams(): VcParams {
+  let raw: unknown = null;
+  try {
+    raw = JSON.parse(localStorage.getItem(VC_PARAMS_KEY) || 'null');
+  } catch {
+    return { ...VC_DEFAULTS };
+  }
+  return sanitizeVcParams(raw);
+}
+
+const initialSynthMode = loadSynthMode();
+const initialVcParams = loadVcParams();
+
 function loadEngine(): TtsEngineId {
   try {
     const v = localStorage.getItem(ENGINE_KEY);
@@ -728,6 +793,13 @@ export const useStudio = create<StudioState>((set, get) => ({
   text: initialSession.text,
   chips: initialSession.chips,
   customInstruct: initialSession.customInstruct,
+  synthMode: initialSynthMode,
+  vcSource: null,
+  vcUploading: false,
+  vcError: '',
+  vcNotice: '',
+  vcParams: initialVcParams,
+  lastRunKind: null,
   polishOpts: initialPolishOpts,
   polish: {
     status: 'idle', reqId: '', target: 'local', source: '', result: null, error: '', startedAt: 0,
@@ -965,6 +1037,35 @@ export const useStudio = create<StudioState>((set, get) => ({
       return { ok: false, message: '测试失败，请稍后再试' };
     }
   },
+  transcribeAudio: async (req) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) {
+      return { ok: false, code: 'bad_request', message: '需要在桌面版中使用云语音识别' };
+    }
+    try {
+      return await bridge.asrTranscribe(req);
+    } catch {
+      return { ok: false, code: 'server', message: '语音识别失败，请稍后再试' };
+    }
+  },
+  cancelTranscribe: async (reqId) => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) return false;
+    try {
+      return (await bridge.asrCancel(reqId)).ok;
+    } catch {
+      return false;
+    }
+  },
+  testAsr: async () => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.cloud : undefined;
+    if (!bridge) return { ok: false, message: '需要在桌面版中测试语音识别' };
+    try {
+      return await bridge.asrTest();
+    } catch {
+      return { ok: false, message: '语音识别连接测试失败' };
+    }
+  },
   setVolcParams: (patch) => {
     // sanitize on every write: the merged object can carry a hand-edited or
     // programmatically-set value that the contract would reject
@@ -999,6 +1100,188 @@ export const useStudio = create<StudioState>((set, get) => ({
     if (genTick) { clearInterval(genTick); genTick = null; }
     cancelAnimationFrame(rafId);
     set({ status: 'idle', genProgress: 0, genTotal: 0, genDone: 0, timeLabel: '00:00 / 00:00' });
+  },
+  loadVcSource: async (file) => {
+    const prev = get().vcSource;
+    set({ vcUploading: true, vcError: '', vcNotice: '' });
+    try {
+      // The browser covers wav/mp3/m4a/ogg/webm; normalise those locally so a
+      // clean install without ffmpeg still works. Exotic containers go raw and
+      // the backend decode chain gets a chance.
+      let upload = file;
+      if (file.type !== 'audio/wav') {
+        try { upload = await toWavFile(file); } catch { /* backend will try */ }
+      }
+      const info = await api.uploadVcSource(upload);
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      const segments: VcSegment[] = info.segments.map((s) => ({
+        start: s.start, end: s.end, hardSplit: s.hard_split,
+      }));
+      if (get().lastRunKind === 'vc' && get().status !== 'generating') {
+        player.clear();
+        pcmChunks = [];
+        rmsHist = [];
+        lastBlob = null;
+        cancelAnimationFrame(rafId);
+        set({
+          hasAudio: false, lastRunKind: null, status: 'idle', paused: false,
+          timeLabel: '00:00 / 00:00', waveBars: Array.from({ length: WAVE_BARS }, () => 0.16),
+        });
+      }
+      set({
+        vcSource: {
+          sourceId: info.source_id,
+          name: file.name,
+          url: URL.createObjectURL(upload),
+          duration: info.duration,
+          segments,
+          warnings: info.warnings,
+        },
+        vcUploading: false,
+        vcError: '',
+        vcNotice: info.warnings.join(' '),
+      });
+    } catch (e) {
+      set({
+        vcUploading: false,
+        vcError: e instanceof Error ? e.message : '源音频处理失败',
+      });
+    }
+  },
+  clearVcSource: () => {
+    const src = get().vcSource;
+    if (src?.url) URL.revokeObjectURL(src.url);
+    if (get().lastRunKind === 'vc' && get().status !== 'generating') {
+      player.clear();
+      pcmChunks = [];
+      rmsHist = [];
+      lastBlob = null;
+      cancelAnimationFrame(rafId);
+      set({
+        hasAudio: false, lastRunKind: null, status: 'idle', paused: false,
+        timeLabel: '00:00 / 00:00', waveBars: Array.from({ length: WAVE_BARS }, () => 0.16),
+      });
+    }
+    set({ vcSource: null, vcError: '', vcNotice: '' });
+  },
+  runVc: async () => {
+    const st = get();
+    if (st.status === 'generating') { get().cancelGenerate(); return; }
+    if (startingRun !== 0) return;
+    const src = st.vcSource;
+    const voice = st.voices.find((v) => v.id === st.currentVoiceId) || st.voices[0];
+    if (!src) { set({ vcError: '先添加一段源语音' }); return; }
+    if (!voice) { set({ vcError: '音色库里还没有可用音色' }); return; }
+    if (!st.serverOnline) { set({ vcError: '推理服务离线，先启动后端' }); return; }
+
+    const myRun = ++runSeq;
+    startingRun = myRun;
+    try {
+      await player.ensure(SAMPLE_RATE);
+    } finally {
+      if (startingRun === myRun) startingRun = 0;
+    }
+    if (cancelledStart === myRun) return;
+
+    const p = st.vcParams;
+    const seed = p.seed ?? Math.floor(Math.random() * 1e8);
+    histAudio.pause();
+    player.clear();
+    pcmChunks = [];
+    rmsHist = [];
+    lastBlob = null;
+    const totalSegments = src.segments.length;
+    set({
+      status: 'generating', synthMode: 'vc', lastRunKind: 'vc',
+      genProgress: 0, genTotal: totalSegments, genDone: 0,
+      liveBars: 0, playedRatio: 0, paused: false,
+      hasAudio: false, lastMetrics: null, lastRunSeed: seed,
+      lastSampleRate: SAMPLE_RATE, runLabel: `${voice.name} · 语音转换`,
+      ignoredTags: [], vcError: '', vcNotice: src.warnings.join(' '),
+      waveBars: Array.from({ length: WAVE_BARS }, () => 0.16),
+      timeLabel: '生成中 0.0 秒',
+    });
+
+    const t0 = Date.now();
+    if (genTick) clearInterval(genTick);
+    genTick = setInterval(() => {
+      if (get().status !== 'generating') return;
+      set({ timeLabel: `生成中 ${((Date.now() - t0) / 1000).toFixed(1)} 秒` });
+    }, 200);
+
+    let runRate = SAMPLE_RATE;
+    const handlers: StreamHandlers = {
+      onStart: (sampleRate, total) => {
+        if (sampleRate > 0) runRate = sampleRate;
+        set({
+          genTotal: total || totalSegments,
+          lastSampleRate: runRate,
+        });
+      },
+      onWarning: (message) => set({ vcNotice: message }),
+      onSentence: (done, total) => set({
+        genDone: done, genTotal: total,
+        genProgress: total > 0 ? Math.min(0.99, done / total) : 0,
+      }),
+      onChunk: (pcm) => {
+        pcmChunks.push(pcm);
+        player.push(pcm);
+        let sum = 0;
+        for (let i = 0; i < pcm.length; i++) sum += (pcm[i] / 32768) ** 2;
+        rmsHist.push(Math.sqrt(sum / pcm.length));
+        set({ liveBars: get().liveBars + 1, hasAudio: true });
+      },
+      onDone: (metrics) => {
+        if (genTick) { clearInterval(genTick); genTick = null; }
+        lastBlob = buildWavBlob(pcmChunks, runRate);
+        if (lastBlob.size <= HEADER_ONLY) {
+          set({ status: 'idle', vcError: '后端没有返回音频数据，本次未记录' });
+          return;
+        }
+        const historyId = `h_${Date.now()}`;
+        void idbPut(historyId, lastBlob);
+        get().addHistory({
+          id: historyId,
+          kind: 'vc',
+          sourceName: src.name,
+          segments: totalSegments,
+          voiceId: voice.id, voiceName: voice.name, hue: voice.hue, art: voice.art,
+          text: `语音转换 · ${src.name}`,
+          chips: [], duration: metrics.duration,
+          createdAt: Date.now(), audio: lastBlob,
+        });
+        set({
+          status: 'playing', lastMetrics: metrics,
+          waveBars: buildWaveBars(rmsHist),
+          timeLabel: `00:00 / ${fmt(metrics.duration)}`,
+        });
+        const paint = () => {
+          const total = Math.max(0.1, player.receivedSec);
+          set({ playedRatio: Math.min(1, player.playedSec / total), timeLabel: `${fmt(player.playedSec)} / ${fmt(total)}` });
+          if (!player.paused && player.done) { set({ status: 'idle', paused: false }); return; }
+          rafId = requestAnimationFrame(paint);
+        };
+        rafId = requestAnimationFrame(paint);
+      },
+      onError: (msg) => {
+        if (genTick) { clearInterval(genTick); genTick = null; }
+        set({ status: 'idle', vcError: msg, timeLabel: msg });
+      },
+    };
+
+    const handle = api.streamVc({
+      source_id: src.sourceId,
+      voice_id: voice.id,
+      speed: p.speed,
+      seed,
+      flow_steps: p.flowSteps,
+      stream: p.stream,
+    }, handlers);
+    cancelHandle = handle;
+    void handle.promise.then(() => {
+      if (genTick) { clearInterval(genTick); genTick = null; }
+      if (get().status === 'generating') set({ status: 'idle' });
+    });
   },
   generate: async () => {
     const st = get();
@@ -1053,7 +1336,8 @@ export const useStudio = create<StudioState>((set, get) => ({
     rmsHist = [];
     lastBlob = null;
     set({
-      status: 'generating', genProgress: 0, genTotal: 0, genDone: 0,
+      status: 'generating', synthMode: 'tts', lastRunKind: 'tts',
+      genProgress: 0, genTotal: 0, genDone: 0,
       liveBars: 0, playedRatio: 0, paused: false,
       hasAudio: false, lastMetrics: null, lastRunSeed: null,
       lastSampleRate: rate,
@@ -1572,6 +1856,20 @@ export const useStudio = create<StudioState>((set, get) => ({
     });
     get().setVolcParams({ instructions: undo.volcInstructions });
     get().setAliParams({ instruction: undo.aliInstruction });
+  },
+  setSynthMode: (mode) => {
+    if (get().status === 'generating') return;
+    try { localStorage.setItem(SYNTH_MODE_KEY, mode); } catch { /* storage blocked */ }
+    set({ synthMode: mode, vcError: '' });
+  },
+  setVcParams: (patch) => {
+    const next = { ...get().vcParams, ...patch };
+    try { localStorage.setItem(VC_PARAMS_KEY, JSON.stringify(next)); } catch { /* storage blocked */ }
+    set({ vcParams: next });
+  },
+  resetVcParams: () => {
+    try { localStorage.removeItem(VC_PARAMS_KEY); } catch { /* storage blocked */ }
+    set({ vcParams: { ...VC_DEFAULTS } });
   },
   setSynthParams: (patch) => {
     const next = { ...get().synthParams, ...patch };

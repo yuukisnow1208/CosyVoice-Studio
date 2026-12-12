@@ -13,6 +13,8 @@ const DEFAULTS = {
   deepseekModel: 'deepseek-flash',
   aliRegion: 'cn-beijing',
   aliWorkspace: '',
+  asrProvider: 'ali',
+  asrKeyMode: 'reuse',
 };
 
 const KEY = 'sk-live-SUPER-SECRET-9999';
@@ -53,7 +55,7 @@ test('persist and reload', () => {
   const empty = store.config();
   assert.equal(empty.encryption, true);
   assert.deepEqual(empty.prefs, DEFAULTS);
-  for (const id of ['deepseek', 'volc', 'ali']) {
+  for (const id of ['deepseek', 'volc', 'ali', 'asr']) {
     assert.deepEqual(empty.secrets[id], { set: false, hint: '' });
   }
 
@@ -87,6 +89,14 @@ test('persist and reload', () => {
   reloaded.set('volc', 'sk-volc-1234');
   reloaded.set('volc', null);
   assert.equal(reloaded.get('volc'), null);
+
+  // the ASR slot is independent of the TTS keys and survives a reload
+  reloaded.set('asr', 'sk-asr-5678');
+  assert.equal(reloaded.config().secrets.asr.set, true);
+  assert.equal(reloaded.config().secrets.asr.hint, 'sk-…5678');
+  const asrReloaded = newStore(dir);
+  assert.equal(asrReloaded.get('asr'), 'sk-asr-5678');
+  assert.equal(asrReloaded.get('ali'), null);
 });
 
 test('corrupt file falls back to defaults', () => {
@@ -120,16 +130,19 @@ test('no secret in config payload', () => {
   store.set('deepseek', KEY);
   store.set('volc', 'sk-volc-ANOTHER-SECRET-7777');
   store.set('ali', 'sk-ali-THIRD-SECRET-5555');
+  store.set('asr', 'sk-asr-FOURTH-SECRET-3333');
 
   const payload = JSON.stringify(store.config());
   assert.equal(payload.includes(KEY), false);
   assert.equal(payload.includes('ANOTHER-SECRET'), false);
   assert.equal(payload.includes('THIRD-SECRET'), false);
+  assert.equal(payload.includes('FOURTH-SECRET'), false);
   assert.equal(payload.includes('sk-live'), false);
   // hints are masked previews only
   assert.ok(payload.includes('sk-…9999'));
   assert.ok(payload.includes('sk-…7777'));
   assert.ok(payload.includes('sk-…5555'));
+  assert.ok(payload.includes('sk-…3333'));
 });
 
 test('cipher unavailable keeps memory only', () => {
@@ -223,6 +236,8 @@ test('prefs validation', () => {
   assert.throws(() => store.setPrefs({ aliWorkspace: 'bad workspace' }), isCloudError('bad_request'));
   assert.throws(() => store.setPrefs({ aliWorkspace: 'a'.repeat(65) }), isCloudError('bad_request'));
   assert.throws(() => store.setPrefs({ aliWorkspace: '../evil' }), isCloudError('bad_request'));
+  assert.throws(() => store.setPrefs({ asrProvider: 'openai' }), isCloudError('bad_request'));
+  assert.throws(() => store.setPrefs({ asrKeyMode: 'shared' }), isCloudError('bad_request'));
 
   const cfg = store.setPrefs({
     deepseekModel: 'deepseek-v4-pro',
@@ -232,18 +247,24 @@ test('prefs validation', () => {
     deepseekModel: 'deepseek-v4-pro',
     aliRegion: 'cn-beijing',
     aliWorkspace: 'team-01',
+    asrProvider: 'ali',
+    asrKeyMode: 'reuse',
   });
 
   // empty workspace and the other regions are valid
   store.setPrefs({ aliWorkspace: '', aliRegion: 'ap-southeast-1' });
   assert.equal(store.prefs().aliWorkspace, '');
   assert.equal(store.prefs().aliRegion, 'ap-southeast-1');
+  store.setPrefs({ asrKeyMode: 'custom' });
+  assert.equal(store.prefs().asrKeyMode, 'custom');
 
   const reloaded = newStore(dir);
   assert.deepEqual(reloaded.prefs(), {
     deepseekModel: 'deepseek-v4-pro',
     aliRegion: 'ap-southeast-1',
     aliWorkspace: '',
+    asrProvider: 'ali',
+    asrKeyMode: 'custom',
   });
 
   // stored prefs that are invalid self-heal field by field
@@ -252,7 +273,10 @@ test('prefs validation', () => {
     JSON.stringify({
       v: 1,
       secrets: {},
-      prefs: { deepseekModel: 'nope', aliRegion: 'mars', aliWorkspace: '../evil' },
+      prefs: {
+        deepseekModel: 'nope', aliRegion: 'mars', aliWorkspace: '../evil',
+        asrProvider: 'openai', asrKeyMode: 'shared',
+      },
     }),
   );
   const healed = newStore(dir);

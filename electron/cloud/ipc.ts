@@ -7,6 +7,7 @@ import type { BrowserWindow } from 'electron';
 import type {
   AliModel,
   AliParams,
+  AsrResult,
   CloudPrefs,
   CloudProvider,
   CloudStartAck,
@@ -17,12 +18,14 @@ import type {
   CloudTtsRequest,
   PolishRequest,
   PolishResult,
+  SecretId,
   VolcParams,
 } from './contract';
-import { ALI_SAMPLE_RATES, CLOUD_MAX_CHARS, VOLC_SAMPLE_RATES } from './contract';
+import { ALI_SAMPLE_RATES, ASR_MAX_AUDIO_BYTES, CLOUD_MAX_CHARS, VOLC_SAMPLE_RATES } from './contract';
 import type { SynthOutcome, TtsSink } from './core';
 import { CloudError } from './core';
 import { aliSynthesize, aliTest, aliWsUrl } from './aliyun';
+import { asrTest, asrTranscribe, asrUrl } from './asr';
 import { deepseekTest, polish as deepseekPolish } from './deepseek';
 import { sanitizeForEngine } from './markup';
 import { createSecretStore, electronCipher } from './secrets';
@@ -31,8 +34,11 @@ import { volcSynthesize, volcTest } from './volc';
 /** Every connectivity test gets this long before its AbortSignal fires. */
 const TEST_TIMEOUT_MS = 30_000;
 const TEST_TIMEOUT_MESSAGE = '连接测试超时，请检查网络后重试';
+const ASR_TIMEOUT_MS = 60_000;
+const ASR_TIMEOUT_MESSAGE = '语音识别超时，请稍后再试';
 const EMPTY_AFTER_SANITIZE = '去掉不支持的标记后没有可合成的文字';
 const GENERIC_SYNTH_MESSAGE = '云端合成失败';
+const GENERIC_ASR_MESSAGE = '语音识别失败，请稍后再试';
 
 export interface CloudServiceDeps {
   store: ReturnType<typeof createSecretStore>;
@@ -45,6 +51,9 @@ export interface CloudService {
   cancelPolish(id: string): { ok: boolean };
   ttsStart(req: unknown): CloudStartAck;
   ttsCancel(id: string): { ok: boolean };
+  asrTranscribe(req: unknown): Promise<AsrResult>;
+  asrCancel(id: string): { ok: boolean };
+  asrTest(): Promise<CloudTestResult>;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -85,6 +94,27 @@ interface RunningJob {
   controller: AbortController;
 }
 
+function asrBytes(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (Array.isArray(value)) {
+    try {
+      return Uint8Array.from(value as number[]);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function looksLikeWav(bytes: Uint8Array): boolean {
+  if (bytes.length < 44) return false;
+  return (
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45
+  );
+}
+
 // ---------------------------------------------------------------- service
 
 export function createCloudService(deps: CloudServiceDeps): CloudService {
@@ -94,6 +124,8 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
   let currentJob: RunningJob | null = null;
   /** One AbortController per polish reqId; ai:polishCancel aborts the entry. */
   const polishJobs = new Map<string, AbortController>();
+  /** Only one transcription may run at a time; a new request cancels the old one. */
+  let currentAsr: RunningJob | null = null;
 
   // -------------------------------------------------------------- tests
 
@@ -331,7 +363,148 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     return { ok: true };
   }
 
-  return { test, polish: runPolish, cancelPolish, ttsStart, ttsCancel };
+  // -------------------------------------------------------------- ASR
+
+  function asrKey(): { apiKey: string | null; source: 'ali' | 'asr' } {
+    const custom = store.prefs().asrKeyMode === 'custom';
+    return custom
+      ? { apiKey: store.get('asr'), source: 'asr' }
+      : { apiKey: store.get('ali'), source: 'ali' };
+  }
+
+  async function runAsr(req: unknown): Promise<AsrResult> {
+    const raw = req as {
+      reqId?: unknown;
+      audio?: unknown;
+      language?: unknown;
+    } | null;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, code: 'bad_request', message: '识别请求格式不对' };
+    }
+
+    const reqId = typeof raw.reqId === 'string' ? raw.reqId : '';
+    if (!reqId || reqId.length > 64) {
+      return { ok: false, code: 'bad_request', message: '识别任务 ID 格式不对' };
+    }
+
+    const audio = asrBytes(raw.audio);
+    if (!audio || audio.byteLength <= 44 || !looksLikeWav(audio)) {
+      return { ok: false, code: 'bad_request', message: '识别音频不是有效的 WAV' };
+    }
+    if (audio.byteLength > ASR_MAX_AUDIO_BYTES) {
+      return { ok: false, code: 'too_long', message: '音频太大，请使用 30 秒以内的样本' };
+    }
+
+    const language = typeof raw.language === 'string' ? raw.language.trim() : '';
+    if (language && !/^[a-z]{2,3}$/.test(language)) {
+      return { ok: false, code: 'bad_request', message: '语种代码格式不对' };
+    }
+
+    const { apiKey, source } = asrKey();
+    if (!apiKey) {
+      return {
+        ok: false,
+        code: 'no_key',
+        message: source === 'asr' ? '还没有填写语音识别 API Key' : '还没有填写百炼 API Key',
+      };
+    }
+
+    let url: string;
+    try {
+      url = asrUrl(store.prefs());
+    } catch (error) {
+      if (error instanceof CloudError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      return { ok: false, code: 'bad_request', message: '语音识别地址解析失败' };
+    }
+
+    const previous = currentAsr;
+    if (previous) previous.controller.abort();
+
+    const job: RunningJob = { jobId: reqId, controller: new AbortController() };
+    currentAsr = job;
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      job.controller.abort();
+    }, ASR_TIMEOUT_MS);
+
+    try {
+      const result = await asrTranscribe({
+        apiKey,
+        audio,
+        language,
+        signal: job.controller.signal,
+        url,
+      });
+      const ok: AsrResult = {
+        ok: true,
+        text: result.text,
+        durationSec: result.durationSec,
+        language: result.language,
+      };
+      if (result.requestId) ok.requestId = result.requestId;
+      return ok;
+    } catch (error) {
+      if (timedOut) return { ok: false, code: 'timeout', message: ASR_TIMEOUT_MESSAGE };
+      if (job.controller.signal.aborted) {
+        return { ok: false, code: 'cancelled', message: '已取消识别' };
+      }
+      if (error instanceof CloudError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      return { ok: false, code: 'server', message: GENERIC_ASR_MESSAGE };
+    } finally {
+      clearTimeout(timer);
+      if (currentAsr === job) currentAsr = null;
+    }
+  }
+
+  function asrCancel(id: string): { ok: boolean } {
+    if (!currentAsr || currentAsr.jobId !== id) return { ok: false };
+    currentAsr.controller.abort();
+    return { ok: true };
+  }
+
+  async function testAsr(): Promise<CloudTestResult> {
+    const { apiKey, source } = asrKey();
+    if (!apiKey) {
+      return {
+        ok: false,
+        code: 'no_key',
+        message: source === 'asr' ? '还没有填写语音识别 API Key' : '还没有填写百炼 API Key',
+      };
+    }
+
+    try {
+      const url = asrUrl(store.prefs());
+      const { value, timedOut } = await withTimeout(TEST_TIMEOUT_MS, (signal) =>
+        asrTest({ apiKey, signal, url }),
+      );
+      if (timedOut && !value.ok) {
+        return { ok: false, code: 'timeout', message: TEST_TIMEOUT_MESSAGE };
+      }
+      return value;
+    } catch (error) {
+      if (error instanceof CloudError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      return { ok: false, code: 'server', message: '语音识别连接测试失败' };
+    }
+  }
+
+  return {
+    test,
+    polish: runPolish,
+    cancelPolish,
+    ttsStart,
+    ttsCancel,
+    asrTranscribe: runAsr,
+    asrCancel,
+    asrTest: testAsr,
+  };
 }
 
 // ---------------------------------------------------------------- Electron wiring
@@ -375,7 +548,7 @@ export function registerCloudIpc(getWin: () => BrowserWindow | null): void {
   };
 
   ipcMain.handle('cloud:config', () => getStore().config());
-  ipcMain.handle('cloud:setSecret', (_e, id: CloudProvider, value: string | null) =>
+  ipcMain.handle('cloud:setSecret', (_e, id: SecretId, value: string | null) =>
     getStore().set(id, value),
   );
   ipcMain.handle('cloud:setPrefs', (_e, patch: Partial<CloudPrefs>) => getStore().setPrefs(patch));
@@ -384,4 +557,7 @@ export function registerCloudIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('ai:polishCancel', (_e, reqId: string) => getService().cancelPolish(reqId));
   ipcMain.handle('tts:cloudStart', (_e, req: unknown) => getService().ttsStart(req));
   ipcMain.handle('tts:cloudCancel', (_e, jobId: string) => getService().ttsCancel(jobId));
+  ipcMain.handle('asr:transcribe', (_e, req: unknown) => getService().asrTranscribe(req));
+  ipcMain.handle('asr:cancel', (_e, reqId: string) => getService().asrCancel(reqId));
+  ipcMain.handle('asr:test', () => getService().asrTest());
 }

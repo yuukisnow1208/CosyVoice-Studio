@@ -278,18 +278,64 @@ export interface GenMetrics {
 }
 
 export interface StreamHandlers {
-  /** sentences = how many sentences the server will synthesize (0 = unknown).
-   *  ignoredTags = cloud markup removed before synthesis; main reports it on start. */
+  /** sentences = how many sentences the server will synthesize (0 = unknown);
+   *  VC uses the same field for its segments. ignoredTags = cloud markup removed
+   *  before synthesis; main reports it on start. */
   onStart(sampleRate: number, sentences: number, ignoredTags?: string[]): void;
   onChunk(pcm: Int16Array): void;
-  /** a whole sentence is out: the only unit of work the model actually has. */
+  /** a whole sentence / VC segment is out. */
   onSentence?(done: number, total: number): void;
+  /** non-fatal advice from the server (e.g. a hard split with no silence). */
+  onWarning?(message: string): void;
   onDone(metrics: GenMetrics): void;
   onError(message: string): void;
 }
 
-export function streamTts(
-  req: GenParams,
+export interface VcSegmentInfo {
+  start: number;
+  end: number;
+  hard_split: boolean;
+}
+
+export interface VcSourceInfo {
+  source_id: string;
+  name: string;
+  duration: number;
+  sample_rate: number;
+  segments: VcSegmentInfo[];
+  warnings: string[];
+}
+
+export interface VcRequest {
+  source_id: string;
+  voice_id: string;
+  speed?: number;
+  seed?: number;
+  flow_steps?: number;
+  stream?: boolean;
+}
+
+/** Upload a source clip; the server decodes it, checks 2 s–10 min and returns
+ *  the final segment plan before the user starts converting. */
+export async function uploadVcSource(file: File): Promise<VcSourceInfo> {
+  const fd = new FormData();
+  fd.append('file', file);
+  const r = await fetch(`${base}/api/vc/source`, {
+    method: 'POST',
+    body: fd,
+    headers: authHeaders(),
+  });
+  if (!r.ok) {
+    const j = await r.json().catch(() => null);
+    const detail = j?.detail;
+    throw new Error(typeof detail === 'string' ? detail : '源音频处理失败');
+  }
+  return r.json();
+}
+
+function streamWs(
+  type: 'tts' | 'vc',
+  req: GenParams | VcRequest,
   h: StreamHandlers,
 ): { promise: Promise<void>; cancel(): void } {
   const tokenQ = apiKey ? `?token=${encodeURIComponent(apiKey)}` : '';
@@ -303,14 +349,19 @@ export function streamTts(
   // chunks still run through one ordered queue so they always land before done
   let queue: Promise<void> = Promise.resolve();
   const promise = new Promise<void>((resolve) => {
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'tts', ...req }));
+    ws.onopen = () => ws.send(JSON.stringify({ type, ...req }));
     ws.onmessage = (ev) => {
       if (cancelled) return;
       if (typeof ev.data === 'string') {
         const msg = JSON.parse(ev.data);
-        if (msg.type === 'start') h.onStart(msg.sample_rate, msg.sentences ?? 0);
-        else if (msg.type === 'progress') h.onSentence?.(msg.done ?? 0, msg.total ?? 0);
-        else if (msg.type === 'done') {
+        if (msg.type === 'start') {
+          h.onStart(msg.sample_rate, msg.sentences ?? msg.segments ?? 0, msg.ignored_tags);
+          (Array.isArray(msg.warnings) ? msg.warnings : []).forEach((w: string) => h.onWarning?.(w));
+        } else if (msg.type === 'progress') {
+          h.onSentence?.(msg.done ?? 0, msg.total ?? 0);
+        } else if (msg.type === 'warning') {
+          h.onWarning?.(msg.message || '');
+        } else if (msg.type === 'done') {
           queue.then(() => {
             if (cancelled) return;
             h.onDone({
@@ -346,4 +397,18 @@ export function streamTts(
       try { ws.close(); } catch { /* noop */ }
     },
   };
+}
+
+export function streamTts(
+  req: GenParams,
+  h: StreamHandlers,
+): { promise: Promise<void>; cancel(): void } {
+  return streamWs('tts', req, h);
+}
+
+export function streamVc(
+  req: VcRequest,
+  h: StreamHandlers,
+): { promise: Promise<void>; cancel(): void } {
+  return streamWs('vc', req, h);
 }

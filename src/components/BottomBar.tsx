@@ -26,6 +26,7 @@ export function BottomBar() {
     engine, cloud, volcParams, aliParams,
     waveBars, liveBars, playedRatio, timeLabel, paused, hasAudio,
     generate, togglePlay, replay, downloadWav,
+    synthMode, vcSource, vcUploading, runVc,
   } = useStudio();
 
   const voice = voices.find((v) => v.id === currentVoiceId) || voices[0];
@@ -57,7 +58,10 @@ export function BottomBar() {
     { id: 'emo', label: CAT_LABELS.emo, items: voices.filter((v) => v.cat === 'emo') },
   ].filter((s) => s.items.length > 0);
 
-  const canGenerate = canSynthesize({ engine, serverOnline, cloud }) && (text.trim().length > 0 || generating);
+  const isVc = synthMode === 'vc';
+  const canGenerate = isVc
+    ? (generating || (!!vcSource && !vcUploading && serverOnline))
+    : canSynthesize({ engine, serverOnline, cloud }) && (text.trim().length > 0 || generating);
 
   // R7: the dock is the only place a cloud-only user can start a run, so its
   // voice chip and hint have to describe the cloud engine, not the local pick.
@@ -67,15 +71,25 @@ export function BottomBar() {
   const barTags = cloudEngine
     ? [engine === 'volc' ? '火山' : '百炼']
     : voice?.tags ?? [];
-  const sendTitle = generating
-    ? '停止合成'
-    : engine === 'local'
-      ? (serverOnline ? '开始合成' : '后端未连接')
-      : cloud === null
-        ? '正在读取云端设置…'
-        : !cloud.secrets[engine]?.set
-          ? `还没有填写${engine === 'volc' ? '火山引擎' : '百炼'} API Key`
-          : '开始合成';
+  const sendTitle = isVc
+    ? generating
+      ? '停止转换'
+      : vcUploading
+        ? '正在解析源语音'
+        : !vcSource
+          ? '先添加一段源语音'
+          : !serverOnline
+            ? '后端未连接'
+            : '开始转换'
+    : generating
+      ? '停止合成'
+      : engine === 'local'
+        ? (serverOnline ? '开始合成' : '后端未连接')
+        : cloud === null
+          ? '正在读取云端设置…'
+          : !cloud.secrets[engine]?.set
+            ? `还没有填写${engine === 'volc' ? '火山引擎' : '百炼'} API Key`
+            : '开始合成';
 
   return (
     <div className="cs-bar">
@@ -135,22 +149,24 @@ export function BottomBar() {
 
       <div className="cs-mid">
         <div className="cs-input">
-          <PenLine size={18} />
+          {isVc ? <AudioWaveform size={18} /> : <PenLine size={18} />}
           <input
             className="cs-input-field"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
+            value={isVc ? (vcSource?.name ?? '') : text}
+            readOnly={isVc}
+            onChange={isVc ? undefined : (e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void generate();
+                if (isVc) void runVc();
+                else void generate();
               }
             }}
-            placeholder="写下要合成的文字，回车开始合成…"
-            aria-label="要合成的文字"
+            placeholder={isVc ? '语音转语音：先添加一段源语音…' : '写下要合成的文字，回车开始合成…'}
+            aria-label={isVc ? '语音转语音源文件' : '要合成的文字'}
             spellCheck={false}
           />
-          {chips.length > 0 && (
+          {!isVc && chips.length > 0 && (
             <span className="cs-input-chips">
               {chips.slice(0, 2).map((c) => <span key={c} className="cs-tag hl">{c}</span>)}
             </span>
@@ -159,16 +175,16 @@ export function BottomBar() {
             className="cs-expand"
             onClick={() => setView('synth')}
             aria-label="展开合成工作台"
-            title="展开：音色、语气与合成参数"
+            title={isVc ? '展开：源语音、目标音色与转换参数' : '展开：音色、语气与合成参数'}
           >
             <Maximize2 size={18} />
           </button>
           <button
             className={`cs-send ${generating ? 'stop' : ''}`}
             disabled={!canGenerate}
-            onClick={() => void generate()}
-            aria-label={generating ? '停止合成' : '开始合成'}
-            title={generating ? '停止合成' : sendTitle}
+            onClick={() => (isVc ? void runVc() : void generate())}
+            aria-label={generating ? (isVc ? '停止转换' : '停止合成') : isVc ? '开始转换' : '开始合成'}
+            title={isVc && generating ? '停止转换' : sendTitle}
           >
             {generating ? <span className="sq" /> : <AudioWaveform size={20} />}
           </button>

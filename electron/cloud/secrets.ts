@@ -8,10 +8,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
   AliRegion,
+  AsrKeyMode,
+  AsrProvider,
   CloudConfig,
   CloudPrefs,
   CloudProvider,
   DeepseekModel,
+  SecretId,
   SecretState,
 } from './contract';
 import { CLOUD_PREFS_DEFAULT } from './contract';
@@ -25,13 +28,16 @@ export interface Cipher {
 
 export interface SecretStore {
   config(): CloudConfig;
-  get(id: CloudProvider): string | null;
-  set(id: CloudProvider, value: string | null): CloudConfig;
+  get(id: SecretId): string | null;
+  set(id: SecretId, value: string | null): CloudConfig;
   setPrefs(patch: Partial<CloudPrefs>): CloudConfig;
   prefs(): CloudPrefs;
 }
 
 const PROVIDERS: readonly CloudProvider[] = ['deepseek', 'volc', 'ali'];
+const SECRET_IDS: readonly SecretId[] = [...PROVIDERS, 'asr'];
+const ASR_PROVIDERS: readonly AsrProvider[] = ['ali'];
+const ASR_KEY_MODES: readonly AsrKeyMode[] = ['reuse', 'custom'];
 
 const DEEPSEEK_MODELS: readonly DeepseekModel[] = ['deepseek-flash', 'deepseek-v4-pro'];
 const ALI_REGIONS: readonly AliRegion[] = ['cn-beijing', 'ap-southeast-1', 'eu-central-1'];
@@ -43,7 +49,7 @@ const BAD_KEY = 'Key 格式不对';
 /** The on-disk shape. `v` exists so a future change can migrate deliberately. */
 interface StoredFile {
   v: 1;
-  secrets: Partial<Record<CloudProvider, string>>;
+  secrets: Partial<Record<SecretId, string>>;
   prefs: CloudPrefs;
 }
 
@@ -85,6 +91,20 @@ function mergePrefs(current: CloudPrefs, patch: Partial<CloudPrefs>): CloudPrefs
     next.aliWorkspace = workspace;
   }
 
+  if (patch.asrProvider !== undefined) {
+    if (!ASR_PROVIDERS.includes(patch.asrProvider)) {
+      throw new CloudError('bad_request', '语音识别服务选择不对');
+    }
+    next.asrProvider = patch.asrProvider;
+  }
+
+  if (patch.asrKeyMode !== undefined) {
+    if (!ASR_KEY_MODES.includes(patch.asrKeyMode)) {
+      throw new CloudError('bad_request', '语音识别 Key 方式不对');
+    }
+    next.asrKeyMode = patch.asrKeyMode;
+  }
+
   return next;
 }
 
@@ -104,6 +124,12 @@ function recoverPrefs(value: unknown): CloudPrefs {
   ) {
     prefs.aliWorkspace = value.aliWorkspace;
   }
+  if (ASR_PROVIDERS.includes(value.asrProvider as AsrProvider)) {
+    prefs.asrProvider = value.asrProvider as AsrProvider;
+  }
+  if (ASR_KEY_MODES.includes(value.asrKeyMode as AsrKeyMode)) {
+    prefs.asrKeyMode = value.asrKeyMode as AsrKeyMode;
+  }
   return prefs;
 }
 
@@ -112,9 +138,9 @@ export function createSecretStore(o: { file: string; cipher: Cipher }): SecretSt
   const cipher = o.cipher;
 
   /** Plaintext secrets for this process. Never leaves the main process. */
-  const values: Partial<Record<CloudProvider, string>> = {};
+  const values: Partial<Record<SecretId, string>> = {};
   /** Raw ciphertexts read from disk, preserved untouched when encryption is unavailable. */
-  const storedSecrets: Partial<Record<CloudProvider, string>> = {};
+  const storedSecrets: Partial<Record<SecretId, string>> = {};
   let prefs: CloudPrefs = copyPrefs(CLOUD_PREFS_DEFAULT);
 
   const canEncrypt = (): boolean => {
@@ -134,14 +160,14 @@ export function createSecretStore(o: { file: string; cipher: Cipher }): SecretSt
       prefs = recoverPrefs(parsed.prefs);
       const stored = parsed.secrets;
       if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
-        for (const id of PROVIDERS) {
+        for (const id of SECRET_IDS) {
           const ciphertext = stored[id];
           if (typeof ciphertext === 'string' && ciphertext !== '') {
             storedSecrets[id] = ciphertext;
           }
         }
         if (canEncrypt()) {
-          for (const id of PROVIDERS) {
+          for (const id of SECRET_IDS) {
             const ciphertext = storedSecrets[id];
             if (typeof ciphertext !== 'string' || ciphertext === '') continue;
             try {
@@ -165,14 +191,14 @@ export function createSecretStore(o: { file: string; cipher: Cipher }): SecretSt
     // prefs so model/region/workspace survive a restart, but carry the raw
     // ciphertext found on disk through untouched: a plaintext secret must never
     // be written, and secrets set this run stay memory-only.
-    const secrets: Partial<Record<CloudProvider, string>> = {};
+    const secrets: Partial<Record<SecretId, string>> = {};
     if (canEncrypt()) {
-      for (const id of PROVIDERS) {
+      for (const id of SECRET_IDS) {
         const value = values[id];
         if (value) secrets[id] = cipher.encrypt(value);
       }
     } else {
-      for (const id of PROVIDERS) {
+      for (const id of SECRET_IDS) {
         const ciphertext = storedSecrets[id];
         if (typeof ciphertext === 'string' && ciphertext !== '') secrets[id] = ciphertext;
       }
@@ -191,7 +217,7 @@ export function createSecretStore(o: { file: string; cipher: Cipher }): SecretSt
 
   // ---------------------------------------------------------------- public
 
-  const secretState = (id: CloudProvider): SecretState => {
+  const secretState = (id: SecretId): SecretState => {
     const value = values[id];
     return value ? { set: true, hint: maskSecret(value) } : { set: false, hint: '' };
   };
@@ -202,17 +228,18 @@ export function createSecretStore(o: { file: string; cipher: Cipher }): SecretSt
       deepseek: secretState('deepseek'),
       volc: secretState('volc'),
       ali: secretState('ali'),
+      asr: secretState('asr'),
     },
     prefs: copyPrefs(prefs),
   });
 
-  const get = (id: CloudProvider): string | null => {
+  const get = (id: SecretId): string | null => {
     const value = values[id];
     return value ? value : null;
   };
 
-  const set = (id: CloudProvider, value: string | null): CloudConfig => {
-    if (!PROVIDERS.includes(id)) throw new CloudError('bad_request', '提供方不对');
+  const set = (id: SecretId, value: string | null): CloudConfig => {
+    if (!SECRET_IDS.includes(id)) throw new CloudError('bad_request', '提供方不对');
 
     if (value === null || value === undefined || value === '') {
       delete values[id];

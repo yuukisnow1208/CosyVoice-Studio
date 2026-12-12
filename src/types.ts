@@ -4,6 +4,9 @@ export type {
   TtsEngineId,
   CloudEngineId,
   CloudProvider,
+  SecretId,
+  AsrProvider,
+  AsrKeyMode,
   SecretState,
   DeepseekModel,
   AliRegion,
@@ -11,6 +14,10 @@ export type {
   CloudConfig,
   CloudTestRequest,
   CloudTestResult,
+  AsrRequest,
+  AsrOk,
+  AsrFail,
+  AsrResult,
   TagDef,
   LocalChipGroup,
   ChipRef,
@@ -66,12 +73,49 @@ export interface HistoryItem {
   createdAt: number;
   /** Which engine produced the clip; absent means the local engine (older rows). */
   engine?: TtsEngineId;
+  /** Text-to-speech (absent for older rows) or voice conversion. */
+  kind?: 'tts' | 'vc';
+  /** VC only: the source file name that was converted. */
+  sourceName?: string;
+  /** VC only: how many slices the long source was split into. */
+  segments?: number;
   /** PCM rate of the stored WAV; absent means 24000 (older local rows). */
   sampleRate?: number;
   /** Set when this clip has been written out (WAV batch or CSV/JSON side-car). */
   exportedAt?: number;
   audio?: Blob;
 }
+
+export type SynthMode = 'tts' | 'vc';
+
+export interface VcSegment {
+  start: number;
+  end: number;
+  hardSplit: boolean;
+}
+
+export interface VcSource {
+  sourceId: string;
+  name: string;
+  url: string;
+  duration: number;
+  segments: VcSegment[];
+  warnings: string[];
+}
+
+export interface VcParams {
+  speed: number;
+  flowSteps: number;
+  seed: number | null;
+  stream: boolean;
+}
+
+export const VC_DEFAULTS: VcParams = {
+  speed: 1,
+  flowSteps: 10,
+  seed: null,
+  stream: true,
+};
 
 export type GenStatus = 'idle' | 'generating' | 'playing';
 

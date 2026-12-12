@@ -17,17 +17,25 @@
  *   invoke  ai:polishCancel   (reqId)                   -> { ok }
  *   invoke  tts:cloudStart    (CloudTtsRequest)         -> CloudStartAck   (returns at once; work streams as events)
  *   invoke  tts:cloudCancel   (jobId)                   -> { ok }
+ *   invoke  asr:transcribe    (AsrRequest)              -> AsrResult
+ *   invoke  asr:cancel        (reqId)                   -> { ok }
+ *   invoke  asr:test          ()                        -> CloudTestResult
  *   event   tts:cloudEvent    main -> renderer          CloudTtsEvent
  *
  * Environment overrides (tests point these at scripts/mock-cloud.mjs):
  *   COSYVOICE_DEEPSEEK_BASE  default https://api.deepseek.com
  *   COSYVOICE_VOLC_BASE      default https://voice.cn-beijing.volces.com
  *   COSYVOICE_DASHSCOPE_WS   full ws(s) URL; overrides region/workspace resolution
+ *   COSYVOICE_DASHSCOPE_ASR  full HTTP URL; overrides region/workspace resolution
  */
 
 export type TtsEngineId = 'local' | 'volc' | 'ali';
 export type CloudEngineId = Exclude<TtsEngineId, 'local'>;
 export type CloudProvider = 'deepseek' | 'volc' | 'ali';
+/** Secret slots: the three service keys plus the optional standalone ASR key. */
+export type SecretId = CloudProvider | 'asr';
+export type AsrProvider = 'ali';
+export type AsrKeyMode = 'reuse' | 'custom';
 
 // ---------------------------------------------------------------- settings
 
@@ -45,18 +53,24 @@ export interface CloudPrefs {
   aliRegion: AliRegion;
   /** Bailian business-space (业务空间) id; '' -> legacy dashscope host (Beijing / Singapore only). */
   aliWorkspace: string;
+  /** ASR provider; only Ali Qwen3-ASR-Flash for now. */
+  asrProvider: AsrProvider;
+  /** reuse -> the saved bailian (`ali`) key; custom -> the separate `asr` key. */
+  asrKeyMode: AsrKeyMode;
 }
 
 export const CLOUD_PREFS_DEFAULT: CloudPrefs = {
   deepseekModel: 'deepseek-flash',
   aliRegion: 'cn-beijing',
   aliWorkspace: '',
+  asrProvider: 'ali',
+  asrKeyMode: 'reuse',
 };
 
 export interface CloudConfig {
   /** true -> keys persist encrypted with safeStorage (DPAPI); false -> kept in memory for this run only */
   encryption: boolean;
-  secrets: Record<CloudProvider, SecretState>;
+  secrets: Record<SecretId, SecretState>;
   prefs: CloudPrefs;
 }
 
@@ -73,6 +87,37 @@ export interface CloudTestResult {
   detail?: string;
   code?: CloudErrorCode;
 }
+
+// ---------------------------------------------------------------- speech recognition
+
+/** Qwen3-ASR-Flash accepts Base64 audio up to 10 MB (5 minutes). */
+export const ASR_MAX_AUDIO_BYTES = 10_000_000;
+
+export interface AsrRequest {
+  reqId: string;
+  /** 16 kHz mono PCM16 WAV, already trimmed to the clone's 30-second window. */
+  audio: Uint8Array;
+  /** BCP-47-ish Qwen language code such as 'zh'; '' = auto-detect. */
+  language: string;
+}
+
+export interface AsrOk {
+  ok: true;
+  text: string;
+  /** audio seconds reported by the service */
+  durationSec: number;
+  /** detected language, e.g. 'zh'; '' when absent */
+  language: string;
+  requestId?: string;
+}
+
+export interface AsrFail {
+  ok: false;
+  code: CloudErrorCode;
+  message: string;
+}
+
+export type AsrResult = AsrOk | AsrFail;
 
 // ---------------------------------------------------------------- markup vocabulary
 // electron/cloud/markup.json holds the data (MarkupSpec); both main and renderer import it.
@@ -249,7 +294,8 @@ export type CloudTtsRequest =
 
 export type CloudErrorCode =
   | 'no_key' | 'auth' | 'balance' | 'forbidden' | 'not_found' | 'bad_request'
-  | 'too_long' | 'rate_limit' | 'timeout' | 'network' | 'server' | 'protocol' | 'cancelled';
+  | 'too_long' | 'rate_limit' | 'timeout' | 'network' | 'server' | 'protocol'
+  | 'cancelled' | 'no_speech';
 
 export interface CloudStartAck {
   ok: boolean;
@@ -276,7 +322,7 @@ export type CloudTtsEvent =
 /** window.studio.cloud, exposed by electron/preload.ts */
 export interface CloudBridge {
   config(): Promise<CloudConfig>;
-  setSecret(id: CloudProvider, value: string | null): Promise<CloudConfig>;
+  setSecret(id: SecretId, value: string | null): Promise<CloudConfig>;
   setPrefs(patch: Partial<CloudPrefs>): Promise<CloudConfig>;
   test(req: CloudTestRequest): Promise<CloudTestResult>;
   polish(req: PolishRequest): Promise<PolishResult>;
@@ -285,4 +331,7 @@ export interface CloudBridge {
   ttsCancel(jobId: string): Promise<{ ok: boolean }>;
   /** returns an unsubscribe function */
   onTtsEvent(cb: (e: CloudTtsEvent) => void): () => void;
+  asrTranscribe(req: AsrRequest): Promise<AsrResult>;
+  asrCancel(reqId: string): Promise<{ ok: boolean }>;
+  asrTest(): Promise<CloudTestResult>;
 }

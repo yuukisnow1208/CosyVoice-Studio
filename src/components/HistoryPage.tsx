@@ -41,7 +41,7 @@ const EXP_LABEL: Record<ExpKey, string> = {
 export function HistoryPage() {
   const {
     history, removeHistory, clearHistory, setView, voices, selectVoice, setText,
-    setEngine, setVolcParams, setAliParams,
+    setEngine, setVolcParams, setAliParams, setSynthMode, showDialog,
     histId, histPlaying, histProgress, histElapsed, histDuration, histError,
     toggleHistoryPlay, stopHistory, downloadHistory, exportHistory, exportFile, markExported,
   } = useStudio();
@@ -153,9 +153,22 @@ export function HistoryPage() {
   const totalSec = history.reduce((a, h) => a + (h.duration || 0), 0);
 
   const reuse = (h: HistoryItem) => {
+    // VC sources are temporary uploads; only the converted result is stored.
+    if (h.kind === 'vc') {
+      if (voices.some((v) => v.id === h.voiceId)) selectVoice(h.voiceId);
+      setSynthMode('vc');
+      setView('synth');
+      showDialog({
+        tone: 'warn',
+        title: '源语音没有保留',
+        message: `「${h.sourceName || '上次的源语音'}」只在转换时临时保存。回到「语音转语音」后重新添加同一段语音，目标音色已经替你选好。`,
+      });
+      return;
+    }
     // Cloud rows store "<engine>:<voiceId>" and no local voice exists for them,
     // so restore the engine + that engine's voice instead of a square-page pick.
     if (h.engine === 'volc' || h.engine === 'ali') {
+      setSynthMode('tts');
       setEngine(h.engine);
       const colon = h.voiceId.indexOf(':');
       const voiceId = colon >= 0 ? h.voiceId.slice(colon + 1) : '';
@@ -168,6 +181,7 @@ export function HistoryPage() {
       return;
     }
     if (voices.some((v) => v.id === h.voiceId)) selectVoice(h.voiceId);
+    setSynthMode('tts');
     setText(h.text);
     setView('square');
   };
@@ -203,7 +217,7 @@ export function HistoryPage() {
     if (kind === 'csv') {
       const cell = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
       const rows = [
-        ['时间', '音色', '文本', '指令', '时长(秒)', '音频文件', 'ID'].join(','),
+        ['时间', '音色', '文本', '指令', '时长(秒)', '音频文件', 'ID', '类型', '源文件'].join(','),
         ...list.map((h) => [
           cell(iso(h.createdAt)),
           cell(h.voiceName),
@@ -212,6 +226,8 @@ export function HistoryPage() {
           h.duration || 0,
           cell(wavName(h)),
           cell(h.id),
+          cell(h.kind === 'vc' ? '语音转换' : '文字合成'),
+          cell(h.sourceName || ''),
         ].join(',')),
       ];
       name = `cosyvoice_history_${stamp}.csv`;
@@ -230,6 +246,9 @@ export function HistoryPage() {
           duration: h.duration || 0,
           createdAt: new Date(h.createdAt).toISOString(),
           audio: wavName(h),
+          kind: h.kind || 'tts',
+          sourceName: h.sourceName,
+          segments: h.segments,
         })),
       }, null, 2);
     }
@@ -452,8 +471,13 @@ export function HistoryPage() {
                   <div className="hist-main" onClick={() => void toggleHistoryPlay(h.id)}>
                     <div className="hist-text" title={h.text}>{h.text}</div>
                     <div className="hist-meta">
+                      {h.kind === 'vc' && <span className="hist-kind">语音转换</span>}
                       <span className="hist-voice">{h.voiceName}</span>
+                      {h.kind === 'vc' && h.sourceName && (
+                        <span className="hist-source" title={h.sourceName}>{h.sourceName}</span>
+                      )}
                       <span>{fmtDur(h.duration)}</span>
+                      {h.kind === 'vc' && h.segments ? <span>{h.segments} 段</span> : null}
                       {h.chips.length > 0 && <span className="hist-chips">{h.chips.join(' · ')}</span>}
                       {h.exportedAt && (
                         <span className="hist-exported" title={`已导出 · ${clock(h.exportedAt)}`}>已导出</span>
@@ -471,8 +495,12 @@ export function HistoryPage() {
                   </div>
 
                   <div className="hist-actions">
-                    <button className="cs-iconbtn" aria-label="用同样内容再合成一次" title="用同样内容再合成"
-                      onClick={() => reuse(h)}><Repeat size={15} /></button>
+                    <button
+                      className="cs-iconbtn"
+                      aria-label={h.kind === 'vc' ? '回到语音转语音' : '用同样内容再合成一次'}
+                      title={h.kind === 'vc' ? '回到语音转语音（源语音需重新添加）' : '用同样内容再合成'}
+                      onClick={() => reuse(h)}
+                    ><Repeat size={15} /></button>
                     <button className="cs-iconbtn" aria-label="下载 WAV" title="下载 WAV"
                       onClick={() => void downloadHistory(h.id)}><Download size={15} /></button>
                     <button className="cs-iconbtn" aria-label="删除" title="删除"

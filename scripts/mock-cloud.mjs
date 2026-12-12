@@ -25,9 +25,11 @@ const VOLC_SAMPLE_RATES = new Set([8000, 16000, 22050, 24000, 32000, 44100, 4800
 // DashScope allows 8000/16000/22050/24000/44100/48000 (no 32000), per aliyun-tts.md §3.8.
 const ALI_SAMPLE_RATES = new Set([8000, 16000, 22050, 24000, 44100, 48000]);
 const MAGIC_KEYS = new Set([
-  'mock-ok', 'mock-bad', 'mock-poor', 'mock-busy', 'mock-slow', 'mock-drop', 'mock-trunc'
+  'mock-ok', 'mock-bad', 'mock-poor', 'mock-busy', 'mock-slow', 'mock-drop', 'mock-trunc', 'mock-silent'
 ]);
 const ALI_WS_PATH = '/api-ws/v1/inference';
+const ASR_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
+const ASR_TEXT = '这是模拟识别的文字。';
 const CJK = /[㐀-䶿一-鿿豈-﫿]/;
 
 // ---------------------------------------------------------------- helpers
@@ -348,6 +350,79 @@ export async function startMockCloud({ port = 0 } = {}) {
     return sendJson(res, 200, completion);
   }
 
+  // -------------------------------------------------------------- DashScope ASR
+
+  async function handleAsr(req, res, pathname) {
+    const { raw, json } = await readJson(req);
+    const body = json === undefined ? raw : json;
+    record('asr', pathname, req.headers, body);
+
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, { code: 'InvalidParameter', message: 'Method not allowed' });
+    }
+    const key = bearerKey(req.headers);
+    if (!key) {
+      return sendJson(res, 401, { code: 'InvalidApiKey', message: 'Invalid API-key provided.' });
+    }
+    const kind = keyKind(key);
+    if (kind === 'mock-bad') {
+      return sendJson(res, 401, { code: 'InvalidApiKey', message: 'Invalid API-key provided.' });
+    }
+    if (kind === 'mock-poor') {
+      return sendJson(res, 402, {
+        code: 'Arrearage',
+        message: 'Access denied, please make sure your account is in good standing.'
+      });
+    }
+    if (kind === 'mock-busy') {
+      return sendJson(res, 429, {
+        code: 'Throttling.RateQuota',
+        message: 'Requests rate limit exceeded, please try again later.'
+      });
+    }
+    if (json === undefined || !json || typeof json !== 'object') {
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'Request body is not valid JSON' });
+    }
+    if (json.model !== 'qwen3-asr-flash') {
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'model is not supported' });
+    }
+    const content = json.input && json.input.messages && json.input.messages[0]
+      ? json.input.messages[0].content
+      : null;
+    const audio = Array.isArray(content)
+      ? content.map((p) => (p && typeof p.audio === 'string' ? p.audio : '')).find(Boolean)
+      : '';
+    const match = typeof audio === 'string'
+      ? /^data:audio\/wav;base64,([A-Za-z0-9+/=]+)$/.exec(audio)
+      : null;
+    const audioBytes = match ? Buffer.from(match[1], 'base64').length : 0;
+    if (!audioBytes) {
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'audio is required' });
+    }
+
+    if (kind === 'mock-slow') {
+      await sleep(60000, res);
+      if (closed || res.destroyed) return;
+    }
+
+    const text = kind === 'mock-silent' ? '' : ASR_TEXT;
+    return sendJson(res, 200, {
+      request_id: 'asr-mock-' + randomUUID().slice(0, 8),
+      output: {
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: [{ text }],
+              annotations: [{ language: 'zh' }]
+            }
+          }
+        ]
+      },
+      usage: { seconds: 1, input_tokens: 24, output_tokens: 12, total_tokens: 36 }
+    });
+  }
+
   // -------------------------------------------------------------- Volcengine
 
   async function handleVolc(req, res, pathname) {
@@ -472,6 +547,10 @@ export async function startMockCloud({ port = 0 } = {}) {
 
       if (pathname === '/chat/completions' || pathname === '/user/balance' || pathname === '/models') {
         return await handleDeepSeek(req, res, pathname);
+      }
+
+      if (pathname === ASR_PATH) {
+        return await handleAsr(req, res, pathname);
       }
 
       const volc = /^\/api\/v3\/text-to-speech\/([^/]+)\/streaming$/.exec(pathname);
@@ -849,6 +928,7 @@ export async function startMockCloud({ port = 0 } = {}) {
     volcBase: origin,
     deepseekBase: origin,
     dashscopeWs: `ws://127.0.0.1:${actualPort}${ALI_WS_PATH}`,
+    asrUrl: `${origin}${ASR_PATH}`,
     requests,
     close
   };

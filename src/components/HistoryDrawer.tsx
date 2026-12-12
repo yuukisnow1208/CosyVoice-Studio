@@ -43,7 +43,10 @@ export function HistoryDrawer() {
                 </span>
                 <span className="cs-hmeta">
                   <b>{h.text}</b>
-                  <span>{h.voiceName} · {fmtDur(h.duration)} · {ago(h.createdAt)}</span>
+                  <span>
+                    {h.kind === 'vc' && <em className="hist-kind">语音转换</em>}
+                    {h.voiceName} · {fmtDur(h.duration)} · {ago(h.createdAt)}
+                  </span>
                 </span>
                 <button className="cs-iconbtn" aria-label={playing ? '暂停' : '重播'}
                   onClick={(e) => { e.stopPropagation(); void toggleHistoryPlay(h.id); }}>

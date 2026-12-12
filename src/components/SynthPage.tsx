@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform, Play, Pause, Square, Download, Type, UserRound, Server,
-  SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap,
+  SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap, Mic,
 } from 'lucide-react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
-import { TAG_INSERTS } from '../types';
+import { TAG_INSERTS, VC_DEFAULTS } from '../types';
 import type { TonePreset } from '../types';
 import { HelpTip } from './HelpTip';
 import { Dropdown } from './Dropdown';
@@ -16,6 +16,8 @@ import { CloudVoicePicker } from './CloudVoicePicker';
 import { PolishButton, PolishPanel } from './PolishPanel';
 import { ToneEditor, toneSig } from './ToneEditor';
 import { VoicePicker } from './VoicePicker';
+import { VcSourceCard } from './VcSourceCard';
+import { VcParamsModal } from './VcParamsModal';
 import { ENGINE_OPTIONS, canSynthesize, cloudVoiceName } from '../cloud/engines';
 import type { TtsEngineId } from '../types';
 
@@ -56,6 +58,9 @@ export function SynthPage() {
     waveBars, playedRatio, timeLabel, paused, hasAudio,
     togglePlay, replay, downloadWav, lastMetrics, setView,
     tonePresets, theme,
+    synthMode, setSynthMode,
+    vcSource, vcUploading, vcParams, setVcParams, runVc,
+    lastRunKind,
   } = useStudio();
 
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -66,12 +71,20 @@ export function SynthPage() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [toneOpen, setToneOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
+  const [vcParamsOpen, setVcParamsOpen] = useState(false);
   const generating = status === 'generating';
   const playing = status === 'playing';
   const hasPanel = typeof window !== 'undefined' && !!window.studio?.panel;
+  const isVc = synthMode === 'vc';
+  const resultMine = lastRunKind === synthMode;
 
   const voice = voices.find((v) => v.id === currentVoiceId) || voices[0];
   const canGenerate = canSynthesize({ engine, serverOnline, cloud }) && (text.trim().length > 0 || generating);
+  const canConvert = !!vcSource && !vcUploading && serverOnline;
+  const canRun = isVc ? (generating || canConvert) : canGenerate;
+  const vcDirty = vcParams.speed !== VC_DEFAULTS.speed
+    || vcParams.flowSteps !== VC_DEFAULTS.flowSteps
+    || vcParams.seed !== VC_DEFAULTS.seed;
   // cloud header: engine picker left of the primary button, plus a key hint
   const cloudProvider = engine === 'volc' || engine === 'ali' ? engine : null;
   const cloudName = engine === 'volc' ? '火山引擎' : engine === 'ali' ? '百炼' : '';
@@ -95,16 +108,29 @@ export function SynthPage() {
   };
 
   useEffect(() => {
-    if (!voiceOpen && !toneOpen && !paramsOpen) return;
+    if (!voiceOpen && !toneOpen && !paramsOpen && !vcParamsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setVoiceOpen(false);
       setToneOpen(false);
       setParamsOpen(false);
+      setVcParamsOpen(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [voiceOpen, toneOpen, paramsOpen]);
+  }, [voiceOpen, toneOpen, paramsOpen, vcParamsOpen]);
+
+  useEffect(() => {
+    if (!isVc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+      if (voiceOpen || toneOpen || paramsOpen || vcParamsOpen) return;
+      e.preventDefault();
+      void runVc();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isVc, runVc, voiceOpen, toneOpen, paramsOpen, vcParamsOpen]);
 
   const rememberCaret = () => {
     const el = taRef.current;
@@ -142,7 +168,7 @@ export function SynthPage() {
 
   const rollSeed = () => setSynthParams({ seed: Math.floor(Math.random() * 1e8) });
 
-  const note = generating
+  const ttsNote = generating
     ? genTotal > 1
       ? engine === 'local'
         ? `正在逐句生成 · 第 ${Math.max(1, genDone)}/${genTotal} 句`
@@ -151,21 +177,53 @@ export function SynthPage() {
     : text.trim()
       ? 'Ctrl + Enter 立即合成'
       : '先写下要合成的文字';
+  const vcNote = generating
+    ? genTotal > 1
+      ? `正在逐段转换 · 第 ${Math.max(1, genDone)}/${genTotal} 段`
+      : '正在转换…'
+    : vcUploading
+      ? '正在解析源语音…'
+      : vcSource
+        ? 'Ctrl + Enter 立即转换'
+        : '先添加一段源语音';
+  const note = isVc ? vcNote : ttsNote;
 
   return (
     <div className="synth-wrap">
       <div className="cs-page-head synth-head">
         <div className="synth-head-row">
           <div className="synth-head-title">
-            <h1 className="cs-h1">
-              合成工作台
-              <HelpTip
-                label="合成工作台：查看说明"
-                text="选一个音色，写下要说的内容，点右上角「开始合成」即可（或按 Ctrl + Enter）。语气与插入标记会作为指令交给模型；同一组语气只能选一个。语气调音会单独开一个小窗口，可以固定在最上方；合成参数只作用于本次合成，结果会立刻播放并存入合成历史。"
-              />
-            </h1>
+            <div className="synth-title-line">
+              <h1 className="cs-h1">
+                合成工作台
+                <HelpTip
+                  label="合成工作台：查看说明"
+                  text="左上角可以在「文字转语音」和「语音转语音」之间切换。文字转语音：选一个音色，写下内容，点右上角「开始合成」或按 Ctrl + Enter。语音转语音：添加一段源语音，保留它的语气和内容，只把音色换成右侧选中的目标音色；超过 30 秒会自动按静音切段。结果会立刻播放并存入合成历史。"
+                />
+              </h1>
+              <div className="synth-tabs" role="tablist" aria-label="合成方式">
+                <button
+                  role="tab"
+                  aria-selected={!isVc}
+                  className={`synth-tab${!isVc ? ' on' : ''}`}
+                  disabled={generating}
+                  onClick={() => setSynthMode('tts')}
+                >
+                  <Type size={15} />文字转语音
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={isVc}
+                  className={`synth-tab${isVc ? ' on' : ''}`}
+                  disabled={generating}
+                  onClick={() => setSynthMode('vc')}
+                >
+                  <AudioWaveform size={15} />语音转语音
+                </button>
+              </div>
+            </div>
             <span className="synth-kbd">
-              {needsKey ? (
+              {!isVc && needsKey ? (
                 <>
                   还没有填写 {cloudName} API Key
                   <button className="cs-text sm synth-key-link" onClick={() => setView('settings')}>
@@ -176,18 +234,26 @@ export function SynthPage() {
             </span>
           </div>
           <div className="synth-head-actions">
-            <Dropdown
-              value={engine}
-              ariaLabel="合成引擎"
-              options={engineOptions}
-              onChange={(v) => setEngine(v as TtsEngineId)}
-            />
+            {!isVc && (
+              <Dropdown
+                value={engine}
+                ariaLabel="合成引擎"
+                options={engineOptions}
+                onChange={(v) => setEngine(v as TtsEngineId)}
+              />
+            )}
             <button
               className={`cs-primary lg ${generating ? 'stop' : ''}`}
-              disabled={!canGenerate}
-              onClick={() => void generate()}
+              disabled={!canRun}
+              onClick={() => (isVc ? void runVc() : void generate())}
             >
-              {generating ? <><Square size={18} />停止</> : <><AudioWaveform size={18} />开始合成</>}
+              {generating ? (
+                <><Square size={18} />停止</>
+              ) : isVc ? (
+                <><AudioWaveform size={18} />开始转换</>
+              ) : (
+                <><AudioWaveform size={18} />开始合成</>
+              )}
             </button>
           </div>
         </div>
@@ -195,6 +261,8 @@ export function SynthPage() {
 
       <div className="synth-grid">
         <div className="synth-main">
+        {isVc ? <VcSourceCard /> : (
+        <>
         {/* ---------- composer ---------- */}
         <section className="synth-card synth-composer">
           <div className="synth-card-head">
@@ -279,15 +347,17 @@ export function SynthPage() {
             <CloudExpression onInsert={insertTag} />
           )}
         </section>
+        </>
+        )}
         </div>
 
         {/* ---------- voice + result ---------- */}
         <div className="synth-aside">
-          {engine === 'local' ? (
+          {isVc || engine === 'local' ? (
           <section className="synth-card">
             <div className="synth-card-head">
               <span className="synth-card-icon"><UserRound size={18} /></span>
-              <b>音色</b>
+              <b>{isVc ? '目标音色' : '音色'}</b>
               <button className="cs-text sm synth-more" onClick={() => setView('square')}>
                 声音广场
               </button>
@@ -324,7 +394,11 @@ export function SynthPage() {
             <div className="synth-card-head">
               <span className="synth-card-icon"><AudioWaveform size={18} /></span>
               <b>本次结果</b>
-              {engine === 'local' ? (
+              {isVc ? (
+                resultMine && (runLabel || voice) && (
+                  <span className="synth-count">{runLabel || voice?.name}</span>
+                )
+              ) : engine === 'local' ? (
                 voice && <span className="synth-count">{voice.name}</span>
               ) : runLabel ? (
                 <span className="synth-count">{runLabel}</span>
@@ -336,18 +410,18 @@ export function SynthPage() {
               )}
             </div>
 
-            {generating ? (
+            {generating && resultMine ? (
               <div className="synth-progress">
                 <div className={`synth-prog-bar${genTotal > 1 ? '' : ' indet'}`}>
                   <i style={genTotal > 1 ? { width: `${pct}%` } : undefined} />
                 </div>
                 <span>
                   {genTotal > 1
-                    ? `第 ${Math.max(1, genDone)}/${genTotal} ${engine === 'local' ? '句' : '段'} · ${pct}%`
+                    ? `第 ${Math.max(1, genDone)}/${genTotal} ${isVc || engine !== 'local' ? '段' : '句'} · ${pct}%`
                     : timeLabel}
                 </span>
               </div>
-            ) : hasAudio ? (
+            ) : hasAudio && resultMine ? (
               <div className="synth-result">
                 <div className="synth-result-row">
                   <button
@@ -371,6 +445,7 @@ export function SynthPage() {
                 </div>
                 <div className="synth-result-meta">
                   <span>{timeLabel}</span>
+                  {isVc && vcSource && <span>{vcSource.segments.length} 段</span>}
                   {lastMetrics && <span>时长 {lastMetrics.duration.toFixed(1)} s</span>}
                   {lastMetrics?.rtf != null && <span>RTF {lastMetrics.rtf.toFixed(2)}</span>}
                   {lastRunSeed != null && <span title="本次使用的随机种子">种子 {lastRunSeed}</span>}
@@ -378,11 +453,17 @@ export function SynthPage() {
               </div>
             ) : (
               <p className="synth-empty">
-                还没有合成过。写好文字、选好音色，点「开始合成」，结果会出现在这里并存入历史。
+                {lastRunKind && lastRunKind !== synthMode
+                  ? lastRunKind === 'tts'
+                    ? '最近的文字合成结果在「文字转语音」里，切换过去即可播放和下载。'
+                    : '最近的语音转换结果在「语音转语音」里，切换过去即可播放和下载。'
+                  : isVc
+                    ? '还没有转换过。添加一段源语音、选好目标音色，点「开始转换」，结果会出现在这里并存入历史。'
+                    : '还没有合成过。写好文字、选好音色，点「开始合成」，结果会出现在这里并存入历史。'}
               </p>
             )}
 
-            {ignoredTags.length > 0 && (
+            {!isVc && ignoredTags.length > 0 && (
               <p className="cloud-note">
                 云端不支持这些标记，已在合成前去掉：
                 {ignoredTags.slice(0, 5).join('、')}
@@ -391,6 +472,41 @@ export function SynthPage() {
             )}
           </section>
 
+          {isVc ? (
+          <section className="synth-quick">
+            <button className="synth-quick-row" onClick={() => setVcParamsOpen(true)}>
+              <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
+              <span className="synth-quick-txt">
+                <b>转换参数</b>
+                <span>{vcDirty ? '已调整 · 语速、步数与种子' : '默认 · 语速、步数与种子'}</span>
+              </span>
+            </button>
+            <div className="synth-quick-row">
+              <span className="synth-card-icon"><Zap size={18} /></span>
+              <span className="synth-quick-txt">
+                <b>流式转换</b>
+                <span>{vcParams.stream ? '每段转换完就播放' : '全部转换完再播放'}</span>
+              </span>
+              <HelpTip
+                label="流式转换：查看说明"
+                text="开启后每转换完一段就立刻传回并播放，长音频的第一段出声更快；关闭后会把所有段转换完再一次性播放。段与段之间会自动做淡入淡出并拼接。"
+              />
+              <Switch
+                on={vcParams.stream}
+                onChange={(v) => setVcParams({ stream: v })}
+                disabled={generating}
+                label="流式转换"
+              />
+            </div>
+            <button className="synth-quick-row" onClick={() => setView('clone')}>
+              <span className="synth-card-icon"><Mic size={18} /></span>
+              <span className="synth-quick-txt">
+                <b>声音克隆</b>
+                <span>缺少目标音色时，先克隆一个</span>
+              </span>
+            </button>
+          </section>
+          ) : (
           <section className="synth-quick">
             <button className="synth-quick-row" onClick={() => setParamsOpen(true)}>
               <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
@@ -424,6 +540,7 @@ export function SynthPage() {
               </span>
             </button>
           </section>
+          )}
         </div>
       </div>
 
@@ -615,6 +732,8 @@ export function SynthPage() {
           </div>
         </div>
       )}
+
+      {vcParamsOpen && isVc && <VcParamsModal onClose={() => setVcParamsOpen(false)} />}
     </div>
   );
 }

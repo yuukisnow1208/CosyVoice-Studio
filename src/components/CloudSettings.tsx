@@ -5,7 +5,7 @@ import { Dropdown } from './Dropdown';
 import { HelpTip } from './HelpTip';
 import { CLOUD_PREFS_DEFAULT } from '../../electron/cloud/contract';
 import type {
-  AliRegion, CloudProvider, CloudTestRequest, DeepseekModel,
+  AliRegion, AsrKeyMode, CloudProvider, CloudTestRequest, DeepseekModel,
 } from '../types';
 
 interface TestState {
@@ -50,6 +50,13 @@ const ALI_REGIONS: { value: AliRegion; label: string }[] = [
   { value: 'eu-central-1', label: '法兰克福' },
 ];
 
+const ASR_KEY_MODES: { value: AsrKeyMode; label: string }[] = [
+  { value: 'reuse', label: '复用百炼 Key（推荐）' },
+  { value: 'custom', label: '单独填写 Key' },
+];
+
+const ASR_KEY_URL = 'https://bailian.console.aliyun.com/?tab=model#/api-key';
+
 /** Same rule as electron/cloud/secrets.ts; empty means the default space. */
 const WORKSPACE_RE = /^[A-Za-z0-9-]{1,64}$/;
 const WORKSPACE_BAD = '业务空间 ID 只能包含字母、数字和连字符';
@@ -67,7 +74,7 @@ function workspaceProblem(value: string): string {
 export function CloudSettings() {
   const {
     cloud, refreshCloud, setCloudSecret, setCloudPrefs, testCloud,
-    volcParams, aliParams,
+    testAsr: runAsrTest, volcParams, aliParams,
   } = useStudio();
   const [drafts, setDrafts] = useState<Record<CloudProvider, string>>({
     deepseek: '', volc: '', ali: '',
@@ -78,6 +85,9 @@ export function CloudSettings() {
   const prefs = cloud?.prefs ?? CLOUD_PREFS_DEFAULT;
   const [workspace, setWorkspace] = useState(prefs.aliWorkspace);
   const [wsError, setWsError] = useState('');
+  const [asrDraft, setAsrDraft] = useState('');
+  const [asrTest, setAsrTest] = useState<TestState>({ ...EMPTY_TEST });
+  const [asrPrefsError, setAsrPrefsError] = useState('');
 
   // the first visit may land before bootstrap finished its cloud:config call
   useEffect(() => {
@@ -161,8 +171,68 @@ export function CloudSettings() {
     if (!r.ok) setWsError(r.message || '业务空间 ID 保存失败');
   };
 
+  const asrSecret = cloud?.secrets.asr;
+  const aliSecret = cloud?.secrets.ali;
+  const asrCustom = prefs.asrKeyMode === 'custom';
+  const asrRegion = ALI_REGIONS.find((r) => r.value === prefs.aliRegion)?.label ?? prefs.aliRegion;
+  const asrRegionOk = prefs.aliRegion !== 'eu-central-1';
+
+  const patchAsrTest = (patch: Partial<TestState>) => {
+    setAsrTest((prev) => ({ ...prev, ...patch }));
+  };
+
+  const changeAsrMode = async (mode: AsrKeyMode) => {
+    setAsrPrefsError('');
+    patchAsrTest({ busy: false, message: '', ok: undefined, detail: undefined });
+    const r = await setCloudPrefs({ asrKeyMode: mode });
+    if (!r.ok) setAsrPrefsError(r.message || '语音识别设置保存失败');
+  };
+
+  const saveAsr = async () => {
+    const value = asrDraft.trim();
+    if (!value) return;
+    patchAsrTest({ busy: true, message: '', ok: undefined, detail: undefined });
+    const r = await setCloudSecret('asr', value);
+    if (!r.ok) {
+      patchAsrTest({ busy: false, ok: false, message: r.message });
+      return;
+    }
+    setAsrDraft('');
+    const encryption = useStudio.getState().cloud?.encryption;
+    patchAsrTest({
+      busy: false,
+      ok: true,
+      message: encryption ? '已保存，已加密存放在本机' : '已保存，仅本次运行有效',
+    });
+  };
+
+  const clearAsr = async () => {
+    patchAsrTest({ busy: true, message: '', ok: undefined, detail: undefined });
+    const r = await setCloudSecret('asr', null);
+    if (!r.ok) {
+      patchAsrTest({ busy: false, ok: false, message: r.message });
+      return;
+    }
+    setAsrDraft('');
+    patchAsrTest({ busy: false, ok: true, message: '已清除本机保存的语音识别 Key' });
+  };
+
+  const testAsrConnection = async () => {
+    patchAsrTest({ busy: true, message: '', ok: undefined, detail: undefined });
+    if (!asrRegionOk) {
+      patchAsrTest({
+        busy: false,
+        ok: false,
+        message: '法兰克福地域暂不支持语音识别，请把百炼地域切换到北京或新加坡',
+      });
+      return;
+    }
+    const r = await runAsrTest();
+    patchAsrTest({ busy: false, ok: r.ok, message: r.message, detail: r.detail });
+  };
+
   return (
-    <div className="set-block">
+    <div className="set-block" id="cloud-settings">
       <div className="set-block-head">
         <span className="set-block-icon"><Cloud size={20} /></span>
         <div>
@@ -296,10 +366,109 @@ export function CloudSettings() {
             </div>
           );
         })}
+
+        <div className="set-card cloud-card" key="asr">
+          <div className="set-row">
+            <div className="set-row-txt">
+              <b>语音识别（克隆文本稿）</b>
+              <span>在克隆工作台自动识别样本语音的文字，使用阿里云百炼 Qwen3-ASR-Flash。</span>
+            </div>
+            <div className="set-row-ctl">
+              <button
+                className="cs-text sm cloud-link"
+                onClick={() => { void window.studio?.app.openExternal(ASR_KEY_URL); }}
+              >
+                获取 API Key
+              </button>
+            </div>
+          </div>
+
+          <div className="set-row">
+            <div className="set-row-txt">
+              <b>Key 来源</b>
+              <span>复用已保存的百炼 Key，或单独填写一个只用于识别的 Key</span>
+            </div>
+            <div className="set-row-ctl">
+              <Dropdown
+                value={prefs.asrKeyMode}
+                ariaLabel="语音识别 Key 来源"
+                options={ASR_KEY_MODES}
+                onChange={(v) => void changeAsrMode(v as AsrKeyMode)}
+              />
+            </div>
+          </div>
+
+          {asrCustom ? (
+            <div className="set-row cloud-key-row">
+              <input
+                className="synth-input cloud-key-input"
+                type="password"
+                value={asrDraft}
+                placeholder={asrSecret?.set ? `已保存 ${asrSecret.hint}` : '粘贴只用于语音识别的 API Key'}
+                aria-label="语音识别 API Key"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setAsrDraft(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void saveAsr(); }}
+              />
+              <div className="set-row-ctl">
+                <button
+                  className="cs-tonal sm"
+                  disabled={asrTest.busy || !asrDraft.trim()}
+                  onClick={() => void saveAsr()}
+                >
+                  保存
+                </button>
+                {asrSecret?.set && (
+                  <button className="cs-text sm" disabled={asrTest.busy} onClick={() => void clearAsr()}>
+                    清除
+                  </button>
+                )}
+                <button className="cs-ghost sm" disabled={asrTest.busy} onClick={() => void testAsrConnection()}>
+                  {asrTest.busy ? <><Loader2 size={16} className="spin" />测试中…</> : '测试连接'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="set-row">
+              <div className="set-row-txt">
+                <b>百炼 Key</b>
+                <span>{aliSecret?.set ? `已保存 ${aliSecret.hint}` : '尚未保存百炼 Key，请先在上方卡片填写'}</span>
+              </div>
+              <div className="set-row-ctl">
+                <button className="cs-ghost sm" disabled={asrTest.busy} onClick={() => void testAsrConnection()}>
+                  {asrTest.busy ? <><Loader2 size={16} className="spin" />测试中…</> : '测试连接'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="set-row">
+            <div className="set-row-txt">
+              <b>地域</b>
+              <span>跟随百炼地域：{asrRegion}{prefs.aliWorkspace ? ` · 业务空间 ${prefs.aliWorkspace}` : ''}</span>
+            </div>
+          </div>
+
+          {!asrRegionOk && (
+            <p className="cloud-hint bad cloud-ws-error">
+              法兰克福地域暂不支持 Qwen3-ASR-Flash，请在上方百炼卡片切换到北京或新加坡。
+            </p>
+          )}
+          {asrPrefsError && <p className="cloud-hint bad cloud-ws-error">{asrPrefsError}</p>}
+
+          {asrTest.message && (
+            <div className={`cloud-test ${asrTest.ok === true ? 'ok' : asrTest.ok === false ? 'bad' : ''}`}>
+              <span>{asrTest.message}</span>
+              {asrTest.detail && <em>{asrTest.detail}</em>}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="cloud-foot">
         <p>费用由你的云账号按量计费。Key 用 Windows 加密保存在本机，只在调用对应服务时发送。</p>
+        <p>语音识别只在克隆工作台点击「自动识别文字」时上传音频，不会在后台自动识别。</p>
         {cloud && !cloud.encryption && (
           <p className="cloud-warn">本机不支持加密存储，Key 只在本次运行有效</p>
         )}

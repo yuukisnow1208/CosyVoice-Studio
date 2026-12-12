@@ -1,9 +1,12 @@
-import { useRef, useState } from 'react';
-import { Upload, Mic, Square, Check, CircleCheck, TriangleAlert, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Upload, Mic, Square, Check, CircleCheck, TriangleAlert, Loader2, Sparkles } from 'lucide-react';
 import { useStudio } from '../store';
 import * as api from '../api';
-import { browserDecodable, toWavFile } from '../wav';
+import { browserDecodable, toWavFile, trimWavFile } from '../wav';
 import { HelpTip } from './HelpTip';
+
+/** Clone endpoint reads at most 30 s; ASR matches that window exactly. */
+const ASR_SECONDS = 30;
 
 const STEPS = ['提供声音样本', '核对样本文本', '命名并入库'];
 
@@ -13,7 +16,10 @@ const STEPS = ['提供声音样本', '核对样本文本', '命名并入库'];
  * nothing about where they were or what came next.
  */
 export function ClonePage() {
-  const { refreshVoices, setView, selectVoice } = useStudio();
+  const {
+    refreshVoices, setView, selectVoice,
+    cloud, refreshCloud, transcribeAudio, cancelTranscribe,
+  } = useStudio();
   const [step, setStep] = useState(1);
   const [file, setFile] = useState<File | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -29,10 +35,41 @@ export function ClonePage() {
   // them this holds the normalized wav that both preview and clone submit use
   const [payload, setPayload] = useState<File | null>(null);
   const [transcoding, setTranscoding] = useState(false);
+  const [asrBusy, setAsrBusy] = useState(false);
+  const [asrError, setAsrError] = useState('');
+  const [asrSetup, setAsrSetup] = useState(false);
+  const [asrConfirm, setAsrConfirm] = useState(false);
+  const [asrPending, setAsrPending] = useState<string | null>(null);
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const asrReqRef = useRef<string | null>(null);
+  // the recognition promise outlives the render that started it, so compare
+  // against the latest text rather than the closed-over state
+  const promptRef = useRef(promptText);
+  promptRef.current = promptText;
+
+  const cancelAsrWork = () => {
+    const id = asrReqRef.current;
+    asrReqRef.current = null;
+    if (id) void cancelTranscribe(id);
+  };
+
+  const resetAsr = () => {
+    cancelAsrWork();
+    setAsrBusy(false);
+    setAsrError('');
+    setAsrSetup(false);
+    setAsrConfirm(false);
+    setAsrPending(null);
+  };
+
+  useEffect(() => () => {
+    const id = asrReqRef.current;
+    if (id) void cancelTranscribe(id);
+  }, [cancelTranscribe]);
 
   const acceptFile = async (f: File) => {
+    resetAsr();
     setError('');
     setFile(f);
     setPayload(null);
@@ -83,6 +120,75 @@ export function ClonePage() {
   const stopRec = () => {
     mediaRef.current?.stop();
     setRecording(false);
+  };
+
+  const stopAsr = () => {
+    cancelAsrWork();
+    setAsrBusy(false);
+    setAsrError('');
+  };
+
+  const goCloudSettings = () => {
+    setView('settings');
+    window.setTimeout(() => {
+      document.getElementById('cloud-settings')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }, 60);
+  };
+
+  const startAsr = async (force = false) => {
+    if (!file || transcoding || asrBusy) return;
+    if (!force && promptText.trim()) {
+      setAsrError('');
+      setAsrConfirm(true);
+      return;
+    }
+    setAsrConfirm(false);
+    setAsrPending(null);
+    setAsrError('');
+    setAsrSetup(false);
+
+    let cfg = cloud;
+    if (!cfg) {
+      await refreshCloud();
+      cfg = useStudio.getState().cloud;
+    }
+    const custom = cfg?.prefs.asrKeyMode === 'custom';
+    const hasKey = custom ? cfg?.secrets.asr.set : cfg?.secrets.ali.set;
+    if (!hasKey) {
+      setAsrError('还没有配置语音识别 API Key，请先在设置中填写。');
+      setAsrSetup(true);
+      return;
+    }
+
+    const reqId = `asr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    asrReqRef.current = reqId;
+    const textAtStart = promptText;
+    setAsrBusy(true);
+    try {
+      const src = payload || file;
+      let wav = await toWavFile(src, 16000);
+      wav = await trimWavFile(wav, ASR_SECONDS);
+      const audio = new Uint8Array(await wav.arrayBuffer());
+      const res = await transcribeAudio({ reqId, audio, language: '' });
+      if (asrReqRef.current !== reqId) return;
+      if (!res.ok) {
+        setAsrError(res.message);
+        setAsrSetup(res.code === 'no_key');
+        return;
+      }
+      const current = promptRef.current;
+      if (current !== textAtStart && current.trim()) setAsrPending(res.text);
+      else setPromptText(res.text);
+    } catch {
+      if (asrReqRef.current === reqId) {
+        setAsrError('这段音频无法读取，请换一段 WAV、MP3 或 M4A');
+      }
+    } finally {
+      if (asrReqRef.current === reqId) {
+        asrReqRef.current = null;
+        setAsrBusy(false);
+      }
+    }
   };
 
   const submit = async () => {
@@ -198,17 +304,75 @@ export function ClonePage() {
       </div>
 
           <div className={`clone-card ${step >= 2 ? '' : 'locked'}`}>
-            <h3>
-              第二步 · 核对样本文本
-              <HelpTip
-                label="核对样本文本：查看说明"
-                text="输入与音频内容完全一致的文字，用于对齐声音特征。文字与录音不符会明显降低克隆质量。"
-              />
-            </h3>
+            <div className="clone-step2-head">
+              <h3>
+                第二步 · 核对样本文本
+                <HelpTip
+                  label="核对样本文本：查看说明"
+                  text="输入与音频内容完全一致的文字，用于对齐声音特征。也可以点「自动识别文字」，让云语音识别填写前 30 秒的内容；文字与录音不符会明显降低克隆质量。"
+                />
+              </h3>
+              <div className="clone-asr-ctl">
+                {asrBusy ? (
+                  <>
+                    <button className="cs-tonal sm" disabled>
+                      <Loader2 size={16} className="spin" />识别中…
+                    </button>
+                    <button className="cs-text sm" onClick={stopAsr}>取消</button>
+                  </>
+                ) : (
+                  <button
+                    className="cs-tonal sm"
+                    onClick={() => void startAsr()}
+                    disabled={!file || transcoding}
+                  >
+                    <Sparkles size={16} />自动识别文字
+                  </button>
+                )}
+              </div>
+            </div>
             <div className="clone-field" style={{ marginBottom: 0 }}>
               <textarea value={promptText} onChange={(e) => setPromptText(e.target.value)}
                 placeholder="例如：希望你以后能够做的比我还好呦。" aria-label="样本文本" />
             </div>
+
+            {asrConfirm && (
+              <div className="clone-asr-bar">
+                <span>将用识别结果替换当前文本，继续吗？</span>
+                <div className="clone-asr-bar-ctl">
+                  <button className="cs-tonal sm" onClick={() => void startAsr(true)}>继续识别</button>
+                  <button className="cs-text sm" onClick={() => setAsrConfirm(false)}>取消</button>
+                </div>
+              </div>
+            )}
+
+            {asrPending && (
+              <div className="clone-asr-bar">
+                <span title={asrPending}>
+                  识别完成「{asrPending.length > 36 ? `${asrPending.slice(0, 36)}…` : asrPending}」，但文本已被修改
+                </span>
+                <div className="clone-asr-bar-ctl">
+                  <button
+                    className="cs-tonal sm"
+                    onClick={() => { setPromptText(asrPending); setAsrPending(null); }}
+                  >
+                    使用识别结果
+                  </button>
+                  <button className="cs-text sm" onClick={() => setAsrPending(null)}>保留当前文本</button>
+                </div>
+              </div>
+            )}
+
+            {asrError && (
+              <p className="clone-msg err clone-asr-msg">
+                <TriangleAlert size={18} /><span>{asrError}</span>
+                {asrSetup && <button className="cs-text" onClick={goCloudSettings}>去设置</button>}
+              </p>
+            )}
+
+            {!asrError && duration > ASR_SECONDS && (
+              <p className="clone-asr-hint">语音识别只读取前 {ASR_SECONDS} 秒，与克隆使用范围一致。</p>
+            )}
           </div>
         </div>
 
