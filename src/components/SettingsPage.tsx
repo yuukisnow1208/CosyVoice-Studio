@@ -9,6 +9,7 @@ import { Switch } from './Switch';
 import type { KeepMode, DevicePref } from '../api';
 import { HelpTip } from './HelpTip';
 import { CloudSettings } from './CloudSettings';
+import { Collapse } from './Collapse';
 
 const MODES: { id: KeepMode; title: string; desc: string; icon: typeof Zap }[] = [
   { id: 'always', title: '常驻显存', desc: '模型始终加载在显存中，响应最快（约 9 GB 显存）', icon: Zap },
@@ -64,6 +65,7 @@ export function SettingsPage() {
   const [diag, setDiag] = useState<BackendDiag | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
   const [tick, setTick] = useState(0);
+  const [openSetting, setOpenSetting] = useState<'engine' | 'device' | 'keep' | null>(null);
 
   // OpenVINO graphs are a separate 2.7 GB download, offered right where the
   // engine is picked — making the user hunt for it in the wizard would be worse.
@@ -138,6 +140,27 @@ export function SettingsPage() {
     auto: '有 NVIDIA 显卡（CUDA）时用 GPU，没有则用 CPU',
     cpu: '不依赖显卡，速度较慢',
   };
+  const deviceTitle = (d: (typeof devices)[number]) =>
+    d.id.startsWith('cuda') ? `GPU${d.id.slice(4)}` : d.label;
+  const deviceDesc = (d: (typeof devices)[number]) => {
+    if (inferEngine !== 'torch') return '由 OpenVINO 引擎接管';
+    if (d.id.startsWith('cuda')) {
+      return d.available
+        ? `${d.label}${d.name ? ' · ' + d.name : ''}（CUDA 加速）`
+        : '未检测到可用 GPU（CUDA）';
+    }
+    return DEVICE_DESC[d.id] || '';
+  };
+  const currentEngine = engines.find((e) => e.id === inferEngine);
+  const currentDevice = devices.find((d) => d.id === devicePref);
+  const currentKeep = MODES.find((m) => m.id === keepMode) ?? MODES[0];
+  const deviceLocked = deviceSaving || inferEngine !== 'torch';
+  const keepLocked = keepSaving || inferEngine !== 'torch' || activeDevice === 'cpu';
+  const keepDesc = inferEngine !== 'torch'
+    ? 'OpenVINO 引擎不使用显存策略'
+    : activeDevice === 'cpu'
+      ? '当前为 CPU 推理，显存策略不生效'
+      : currentKeep.desc;
 
   return (
     <div className="settings-wrap">
@@ -260,53 +283,84 @@ export function SettingsPage() {
           {(deviceSaving || keepSaving || engineSaving) && <Loader2 size={18} className="spin" style={{ marginLeft: 'auto' }} />}
         </div>
         <div className="set-card">
-          <div className="set-sub">
-            推理引擎 · 按你的硬件选择推理后端
-            <HelpTip
-              label="推理引擎：查看说明"
-              text="PyTorch 在有 NVIDIA 显卡（CUDA）时自动用独显加速，速度最快；OpenVINO 改用核显或 CPU，不占用独显——打游戏时推荐。OpenVINO 需要先下载一份转换好的模型（约 2.7 GB）；切换引擎会重新加载模型，需要十几秒。核显推理比独显慢约 4–5 倍。"
-            />
-          </div>
-          <div className="set-modes" role="radiogroup" aria-label="推理引擎">
-            {engines.map((e) => (
+          <div className="set-choice">
+            <div className="set-sub">
+              推理引擎 · 按你的硬件选择推理后端
+              <HelpTip
+                label="推理引擎：查看说明"
+                text="PyTorch 在有 NVIDIA 显卡（CUDA）时自动用独显加速，速度最快；OpenVINO 改用核显或 CPU，不占用独显——打游戏时推荐。OpenVINO 需要先下载一份转换好的模型（约 2.7 GB）；切换引擎会重新加载模型，需要十几秒。核显推理比独显慢约 4–5 倍。"
+              />
+            </div>
+            <div className="set-choice-summary">
+              <span className="set-mode-icon">{inferEngine === 'torch' ? <Zap size={20} /> : <MemoryStick size={20} />}</span>
+              <span className="set-mode-txt">
+                <b>{currentEngine?.label ?? inferEngine}</b>
+                <span>{currentEngine ? (currentEngine.available ? currentEngine.hint : currentEngine.reason) : ''}</span>
+              </span>
               <button
-                key={e.id}
-                role="radio"
-                aria-checked={inferEngine === e.id}
-                className={`set-mode ${inferEngine === e.id ? 'on' : ''}`}
-                disabled={engineSaving || !e.available}
-                onClick={() => void setInferEngine(e.id)}
+                type="button"
+                className="cs-ghost sm set-choice-edit"
+                aria-expanded={openSetting === 'engine'}
+                aria-controls="set-engine-options"
+                disabled={engineSaving}
+                onClick={() => setOpenSetting((v) => (v === 'engine' ? null : 'engine'))}
               >
-                <span className="set-mode-icon">{e.id === 'torch' ? <Zap size={20} /> : <MemoryStick size={20} />}</span>
-                <span className="set-mode-txt">
-                  <b>{e.label}</b>
-                  <span>{e.available ? e.hint : e.reason}</span>
-                </span>
-                <span className={`set-radio ${inferEngine === e.id ? 'on' : ''}`} aria-hidden="true" />
-              </button>
-            ))}
-          </div>
-          {needsOv && (
-            <div className="set-modes">
-              <button
-                className="set-mode"
-                disabled={ovBusy}
-                onClick={() => void startOv()}
-              >
-                <span className="set-mode-icon">{ovBusy ? <Loader2 size={20} className="spin" /> : <CloudDownload size={20} />}</span>
-                <span className="set-mode-txt">
-                  <b>{ovBusy ? `正在下载 ${Math.round(ovProg?.percent || 0)}%` : '下载 OpenVINO 模型（2.7 GB）'}</b>
-                  <span>
-                    {ovMsg || (ovBusy && ovProg
-                      ? `${ovProg.file} · ${(ovProg.speed / 1048576).toFixed(1)} MB/s`
-                      : '下载后即可用核显推理，把独显完整让给游戏')}
-                  </span>
-                </span>
+                {openSetting === 'engine' ? '收起' : '修改'}
               </button>
             </div>
-          )}
+            <Collapse open={openSetting === 'engine'} ariaId="set-engine-options">
+              <div className="set-choice-opts">
+                <div className="set-modes" role="radiogroup" aria-label="推理引擎">
+                  {engines.map((e) => (
+                    <button
+                      key={e.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={inferEngine === e.id}
+                      className={`set-mode ${inferEngine === e.id ? 'on' : ''}`}
+                      disabled={engineSaving || !e.available}
+                      onClick={() => {
+                        if (inferEngine === e.id) { setOpenSetting(null); return; }
+                        void setInferEngine(e.id).then(() => {
+                          if (useStudio.getState().inferEngine === e.id) setOpenSetting(null);
+                        });
+                      }}
+                    >
+                      <span className="set-mode-icon">{e.id === 'torch' ? <Zap size={20} /> : <MemoryStick size={20} />}</span>
+                      <span className="set-mode-txt">
+                        <b>{e.label}</b>
+                        <span>{e.available ? e.hint : e.reason}</span>
+                      </span>
+                      <span className={`set-radio ${inferEngine === e.id ? 'on' : ''}`} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+                {needsOv && (
+                  <div className="set-modes">
+                    <button
+                      type="button"
+                      className="set-mode"
+                      disabled={ovBusy}
+                      onClick={() => void startOv()}
+                    >
+                      <span className="set-mode-icon">{ovBusy ? <Loader2 size={20} className="spin" /> : <CloudDownload size={20} />}</span>
+                      <span className="set-mode-txt">
+                        <b>{ovBusy ? `正在下载 ${Math.round(ovProg?.percent || 0)}%` : '下载 OpenVINO 模型（2.7 GB）'}</b>
+                        <span>
+                          {ovMsg || (ovBusy && ovProg
+                            ? `${ovProg.file} · ${(ovProg.speed / 1048576).toFixed(1)} MB/s`
+                            : '下载后即可用核显推理，把独显完整让给游戏')}
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </Collapse>
+          </div>
+
           {inferEngine === 'torch' && (
-            <>
+            <div className="set-choice">
               <div className="set-sub">
                 FP16 半精度 · 默认关闭
                 <HelpTip
@@ -316,6 +370,7 @@ export function SettingsPage() {
               </div>
               <div className="set-modes">
                 <button
+                  type="button"
                   role="switch"
                   aria-checked={torchFp16}
                   className={`set-mode ${torchFp16 ? 'on' : ''}`}
@@ -330,65 +385,120 @@ export function SettingsPage() {
                   <span className={`set-radio ${torchFp16 ? 'on' : ''}`} aria-hidden="true" />
                 </button>
               </div>
-            </>
+            </div>
           )}
-          <div className="set-sub">
-            推理设备 · 有 NVIDIA 显卡（CUDA）时选 GPU，速度快得多
-            <HelpTip
-              label="推理设备：查看说明"
-              text={inferEngine !== 'torch'
-                ? 'OpenVINO 引擎自己管理设备（核显 / NPU / CPU），这里的选项不生效。'
-                : 'GPU 加速目前只支持 NVIDIA 显卡（CUDA）。AMD 与 Intel 显卡暂不支持 GPU 加速，将以 CPU 推理运行。'}
-            />
-          </div>
-          <div className="set-modes" role="radiogroup" aria-label="推理设备">
-            {devices.map((d) => {
-              const isCuda = d.id.startsWith('cuda');
-              const desc = inferEngine !== 'torch'
-                ? '由 OpenVINO 引擎接管'
-                : isCuda
-                ? (d.available ? `${d.label}${d.name ? ' · ' + d.name : ''}（CUDA 加速）` : '未检测到可用 GPU（CUDA）')
-                : DEVICE_DESC[d.id] || '';
-              return (
-                <button
-                  key={d.id}
-                  role="radio"
-                  aria-checked={devicePref === d.id}
-                  className={`set-mode ${devicePref === d.id ? 'on' : ''}`}
-                  disabled={deviceSaving || inferEngine !== 'torch' || (isCuda && !d.available)}
-                  onClick={() => void setDevicePref(d.id as DevicePref)}
-                >
-                  <span className="set-mode-icon"><Cpu size={20} /></span>
-                  <span className="set-mode-txt">
-                    <b>{isCuda ? `GPU${d.id.slice(4)}` : d.label}</b>
-                    <span>{desc}</span>
-                  </span>
-                  <span className={`set-radio ${devicePref === d.id ? 'on' : ''}`} aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
-          <div className="set-sub">
-            显存策略 · {inferEngine !== 'torch' ? 'OpenVINO 引擎不使用显存，此项不生效' : activeDevice === 'cpu' ? '当前为 CPU 推理，显存策略不生效' : '在「响应速度」和「显存占用」之间取舍'}
-          </div>
-          <div className="set-modes" role="radiogroup" aria-label="显存策略">
-            {MODES.map((m) => (
+
+          <div className="set-choice">
+            <div className="set-sub">
+              推理设备 · 有 NVIDIA 显卡（CUDA）时选 GPU，速度快得多
+              <HelpTip
+                label="推理设备：查看说明"
+                text={inferEngine !== 'torch'
+                  ? 'OpenVINO 引擎自己管理设备（核显 / NPU / CPU），这里的选项不生效。'
+                  : 'GPU 加速目前只支持 NVIDIA 显卡（CUDA）。AMD 与 Intel 显卡暂不支持 GPU 加速，将以 CPU 推理运行。'}
+              />
+            </div>
+            <div className="set-choice-summary">
+              <span className="set-mode-icon"><Cpu size={20} /></span>
+              <span className="set-mode-txt">
+                <b>{currentDevice ? deviceTitle(currentDevice) : '—'}</b>
+                <span>{currentDevice ? deviceDesc(currentDevice) : '尚未检测到推理设备'}</span>
+              </span>
               <button
-                key={m.id}
-                role="radio"
-                aria-checked={keepMode === m.id}
-                className={`set-mode ${keepMode === m.id ? 'on' : ''}`}
-                disabled={keepSaving || inferEngine !== 'torch' || activeDevice === 'cpu'}
-                onClick={() => void setKeepMode(m.id)}
+                type="button"
+                className="cs-ghost sm set-choice-edit"
+                aria-expanded={openSetting === 'device'}
+                aria-controls="set-device-options"
+                disabled={deviceLocked || devices.length === 0}
+                onClick={() => setOpenSetting((v) => (v === 'device' ? null : 'device'))}
               >
-                <span className="set-mode-icon"><m.icon size={20} /></span>
-                <span className="set-mode-txt">
-                  <b>{m.title}</b>
-                  <span>{m.desc}</span>
-                </span>
-                <span className={`set-radio ${keepMode === m.id ? 'on' : ''}`} aria-hidden="true" />
+                {openSetting === 'device' ? '收起' : '修改'}
               </button>
-            ))}
+            </div>
+            <Collapse open={openSetting === 'device'} ariaId="set-device-options">
+              <div className="set-choice-opts">
+                <div className="set-modes" role="radiogroup" aria-label="推理设备">
+                  {devices.map((d) => {
+                    const isCuda = d.id.startsWith('cuda');
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={devicePref === d.id}
+                        className={`set-mode ${devicePref === d.id ? 'on' : ''}`}
+                        disabled={deviceSaving || inferEngine !== 'torch' || (isCuda && !d.available)}
+                        onClick={() => {
+                          if (devicePref === d.id) { setOpenSetting(null); return; }
+                          void setDevicePref(d.id as DevicePref).then(() => {
+                            if (useStudio.getState().devicePref === d.id) setOpenSetting(null);
+                          });
+                        }}
+                      >
+                        <span className="set-mode-icon"><Cpu size={20} /></span>
+                        <span className="set-mode-txt">
+                          <b>{deviceTitle(d)}</b>
+                          <span>{deviceDesc(d)}</span>
+                        </span>
+                        <span className={`set-radio ${devicePref === d.id ? 'on' : ''}`} aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </Collapse>
+          </div>
+
+          <div className="set-choice">
+            <div className="set-sub">
+              显存策略 · {inferEngine !== 'torch' ? 'OpenVINO 引擎不使用显存，此项不生效' : activeDevice === 'cpu' ? '当前为 CPU 推理，显存策略不生效' : '在「响应速度」和「显存占用」之间取舍'}
+            </div>
+            <div className="set-choice-summary">
+              <span className="set-mode-icon"><currentKeep.icon size={20} /></span>
+              <span className="set-mode-txt">
+                <b>{currentKeep.title}</b>
+                <span>{keepDesc}</span>
+              </span>
+              <button
+                type="button"
+                className="cs-ghost sm set-choice-edit"
+                aria-expanded={openSetting === 'keep'}
+                aria-controls="set-keep-options"
+                disabled={keepLocked}
+                onClick={() => setOpenSetting((v) => (v === 'keep' ? null : 'keep'))}
+              >
+                {openSetting === 'keep' ? '收起' : '修改'}
+              </button>
+            </div>
+            <Collapse open={openSetting === 'keep'} ariaId="set-keep-options">
+              <div className="set-choice-opts">
+                <div className="set-modes" role="radiogroup" aria-label="显存策略">
+                  {MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={keepMode === m.id}
+                      className={`set-mode ${keepMode === m.id ? 'on' : ''}`}
+                      disabled={keepSaving || inferEngine !== 'torch' || activeDevice === 'cpu'}
+                      onClick={() => {
+                        if (keepMode === m.id) { setOpenSetting(null); return; }
+                        void setKeepMode(m.id).then(() => {
+                          if (useStudio.getState().keepMode === m.id) setOpenSetting(null);
+                        });
+                      }}
+                    >
+                      <span className="set-mode-icon"><m.icon size={20} /></span>
+                      <span className="set-mode-txt">
+                        <b>{m.title}</b>
+                        <span>{m.desc}</span>
+                      </span>
+                      <span className={`set-radio ${keepMode === m.id ? 'on' : ''}`} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </Collapse>
           </div>
         </div>
       </div>

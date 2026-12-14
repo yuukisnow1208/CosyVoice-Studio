@@ -50,7 +50,7 @@ export function VoiceSquare() {
 
   return (
     <div className="cs-page">
-      <div className="cs-page-head cs-page-head-row">
+      <div className="cs-page-head cs-square-head">
         <h1 className="cs-h1">
           让文字栩栩如「声」
           <HelpTip
@@ -58,9 +58,23 @@ export function VoiceSquare() {
             text="挑一个音色，在下方输入一句话就能合成。标有「我的音色」的是你收藏或自己克隆的。克隆新音色只要一段 3 秒以上的样本；自己克隆的音色可以用卡片上的分享按钮导出，也可以在这里导入别人分享的音色包。"
           />
         </h1>
-        <button className="cs-tonal voice-share-open" onClick={() => setImportOpen(true)}>
-          <Upload size={16} />导入音色
-        </button>
+        <div className="cs-square-tools">
+          <div className="cs-searchbar">
+            <Search size={20} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索音色名称或标签（方言、情绪、语种…）"
+              aria-label="搜索音色"
+            />
+            {searching && (
+              <button className="cs-iconbtn" onClick={() => setSearch('')} aria-label="清除搜索"><X size={18} /></button>
+            )}
+          </div>
+          <button className="cs-tonal voice-share-open" onClick={() => setImportOpen(true)}>
+            <Upload size={16} />导入音色
+          </button>
+        </div>
       </div>
 
       <div className="cs-banners">
@@ -76,34 +90,17 @@ export function VoiceSquare() {
         </button>
       </div>
 
-      <div className="cs-sec">
-        <div className="cs-sec-head">
-          <h2>音色库</h2>
-          <div className="cs-sec-tail">
-            <span>{filtered.length} 个音色</span>
-            {hiddenVoices.length > 0 && (
-              <button
-                className="cs-more"
-                onClick={() => void restorePresets()}
-                title="移除的预设音色文件还在，点一下就能全部放回列表"
-              >
-                <Undo2 size={16} />恢复已移除的预设 · {hiddenVoices.length}
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="cs-searchbar">
-          <Search size={20} />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索音色名称或标签（方言、情绪、语种…）"
-            aria-label="搜索音色"
-          />
-          {searching && (
-            <button className="cs-iconbtn" onClick={() => setSearch('')} aria-label="清除搜索"><X size={18} /></button>
-          )}
-        </div>
+      <div className="cs-square-meta">
+        <span>{filtered.length} 个音色</span>
+        {hiddenVoices.length > 0 && (
+          <button
+            className="cs-more"
+            onClick={() => void restorePresets()}
+            title="移除的预设音色文件还在，点一下就能全部放回列表"
+          >
+            <Undo2 size={16} />恢复已移除的预设 · {hiddenVoices.length}
+          </button>
+        )}
       </div>
 
       {filtered.length === 0 && (

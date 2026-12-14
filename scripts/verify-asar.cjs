@@ -12,7 +12,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const root = process.cwd();
-const appDir = path.join(root, 'release', 'win-unpacked');
+const releaseDir = process.env.RELEASE_DIR || 'release';
+const appDir = path.join(root, releaseDir, 'win-unpacked');
 const asarPath = path.join(appDir, 'resources', 'app.asar');
 const problems = [];
 const info = [];
@@ -147,7 +148,7 @@ if (fs.existsSync(icoPath)) {
     problems.push('app exe missing');
   }
 
-  const setup = path.join(root, 'release', `CosyVoice_Studio_${require('../package.json').version}_Beta_Setup.exe`);
+  const setup = path.join(root, releaseDir, `CosyVoice_Studio_${require('../package.json').version}_Beta_Setup.exe`);
   if (fs.existsSync(setup)) {
     const bytes = fs.readFileSync(setup);
     let hits = 0;

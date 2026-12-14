@@ -514,6 +514,15 @@
 .cs-searchbar svg { width: 20px; height: 20px; color: var(--md-on-surface-variant); }
 .cs-searchbar input { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; }
 .cs-searchbar input::placeholder { color: var(--md-on-surface-variant); }
+.cs-square-head { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+.cs-square-head .cs-h1 { min-width: 0; }
+.cs-square-tools { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 1; min-width: 0; }
+.cs-square-tools .cs-searchbar { flex: 0 1 420px; width: 420px; max-width: 100%; height: 44px; }
+.cs-square-meta {
+  display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+  margin: -14px 0 20px; font-size: 12px; line-height: 16px; color: var(--md-on-surface-variant);
+  font-weight: 600; letter-spacing: 0.5px;
+}
 
 /* ---------- hero cards ---------- */
 .cs-banners { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 32px; }
@@ -1328,6 +1337,12 @@
   color: var(--md-primary); border-bottom: 1px solid var(--md-outline-variant);
 }
 .set-sub + .set-modes .set-mode:first-child { border-top: none; }
+.set-choice + .set-choice { border-top: 1px solid var(--md-outline-variant); }
+.set-choice-summary { display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 12px 20px; }
+.set-choice-summary .set-mode-icon { background: var(--md-primary-container); color: var(--md-on-primary-container); }
+.set-choice-edit { flex: none; min-width: 64px; }
+.set-choice-opts { border-top: 1px solid var(--md-outline-variant); }
+.set-choice-opts .set-modes + .set-modes { border-top: 1px solid var(--md-outline-variant); }
 /* radio list */
 .set-modes { display: flex; flex-direction: column; }
 .set-mode {
@@ -1587,6 +1602,10 @@
 /* Three panes side by side: the 1280×800 window shows the whole wizard at
    once. Narrower windows use two columns and may scroll. */
 .clone-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.clone-grid-local { align-items: stretch; height: 380px; }
+.clone-grid-local .clone-card { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+.clone-grid-local .clone-card > * { flex-shrink: 0; }
+.clone-grid-local .clone-actions { margin-top: auto; }
 .clone-lock { display: flex; justify-content: center; }
 .clone-lock > .clone-card { width: min(720px, 100%); margin-bottom: 0; }
 .clone-col { display: contents; min-width: 0; }
@@ -1699,6 +1718,11 @@
 @media (max-width: 1180px) {
   .clone-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .clone-grid > .clone-card:last-child { grid-column: 1 / -1; }
+  .clone-grid-local { height: auto; }
+  .clone-grid-local .clone-card { height: 100%; overflow-y: visible; }
+  .cs-square-head { flex-wrap: wrap; align-items: flex-start; }
+  .cs-square-tools { flex: 1 1 100%; justify-content: flex-start; }
+  .cs-square-tools .cs-searchbar { flex: 1 1 auto; width: auto; }
 }
 @media (max-width: 1180px) { .cs-model-pill { display: none; } }
 @media (max-width: 1120px) { .cs-cur { min-width: 0; } .cs-cur-meta > span { display: none; } .cs-gpu { display: none; } .cs-input-chips { display: none; } }

@@ -399,7 +399,7 @@ export function ClonePage() {
 
       {/* left column carries the sample flow (step 1 + 2); step 3 sits on the
           right so the upload drop zone no longer stretches across the page */}
-      <div className="clone-grid">
+      <div className="clone-grid clone-grid-local">
         <div className="clone-col">
           <div className="clone-card">
             <h3>

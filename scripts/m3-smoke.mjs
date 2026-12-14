@@ -195,7 +195,7 @@ if (await evaluate(`!!document.querySelector('.dialog-card')`)) problems.push('r
 await evaluate(`(() => { window.__cosy.setState({ hiddenVoices: ['zz-preset'] }); return null; })()`);
 await sleep(250);
 const restore = await evaluate(`(() => {
-  const btn = [...document.querySelectorAll('.cs-sec-head .cs-more')].find((b) => /恢复已移除的预设/.test(b.textContent));
+  const btn = [...document.querySelectorAll('.cs-square-meta .cs-more, .cs-sec-head .cs-more')].find((b) => /恢复已移除的预设/.test(b.textContent));
   const text = btn ? btn.textContent.trim() : '';
   window.__cosy.setState({ hiddenVoices: [] });
   return { text };
