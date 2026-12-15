@@ -2,7 +2,7 @@ export type ThemeMode = 'light' | 'dark';
 
 interface RGB { r: number; g: number; b: number }
 
-const LIGHT = { bg: '#FFFFFF', pane: '#F6F6F6', sel: '#E5E5E5' };
+const LIGHT = { bg: '#FFFFFF', pane: '#F6F6F6', sel: '#17191D' };
 const DARK = { bg: '#0E1013', pane: '#23272C' };
 
 function clamp(n: number, min: number, max: number): number {
@@ -73,9 +73,9 @@ function deeper(pane: string, amount: number): string {
 }
 
 /** Builds the full CSS custom-property set for one mode. Light uses the fixed
- *  palette (white canvas, #F6F6F6 panes, #E5E5E5 selection); dark keeps its
- *  original palette. Click steps, text, outlines and accent containers are
- *  derived from the pane so contrast stays consistent. */
+ *  palette (white canvas, #F6F6F6 panes, #17191D selection with light text);
+ *  dark keeps its original palette. Click steps, text, outlines and accent
+ *  containers are derived from the pane so contrast stays consistent. */
 export function themeStyle(mode: ThemeMode): Record<string, string> {
   const darkSurface = mode === 'dark';
   const { bg, pane } = darkSurface ? DARK : LIGHT;

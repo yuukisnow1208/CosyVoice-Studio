@@ -20,9 +20,9 @@ import { BootCard } from './components/BootCard';
 import { PanelApp } from './components/Panels';
 import type { PanelKind } from './components/Panels';
 
-/** Only these pages keep a page scrollbar at 1280×800; everything else is
- *  laid out to fit and opens its overflowing pieces in their own windows. */
-const NO_SCROLL_VIEWS = new Set(['synth', 'clone', 'downloads']);
+/** These pages fit 1280×800 and open overflowing pieces in their own windows.
+ *  Everything else (including 下载管理 when an update card adds its notes) scrolls. */
+const NO_SCROLL_VIEWS = new Set(['synth', 'clone']);
 
 /** visual rail order, used to decide whether the next page enters from the right or left */
 const VIEW_ORDER = ['square', 'synth', 'clone', 'history', 'downloads', 'settings'];

@@ -1,15 +1,17 @@
 import { X, Play, Pause, Download, Trash2 } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { fmtDur, fmtDateTime } from '../historyFormat';
+import { ClearHistoryDialog } from './ClearHistoryDialog';
 
 export function HistoryDrawer() {
   const {
-    historyOpen, setHistoryOpen, history, removeHistory, clearHistory,
+    historyOpen, setHistoryOpen, history, removeHistory,
     histId, histPlaying, histProgress, histError,
     toggleHistoryPlay, downloadHistory, stopHistory,
   } = useStudio();
+  const [clearOpen, setClearOpen] = useState(false);
 
   // leaving the drawer keeps playback going, but drop the error banner state
   useEffect(() => {
@@ -66,10 +68,11 @@ export function HistoryDrawer() {
             <button className="cs-drawer-clear" onClick={stopHistory}>停止播放</button>
           )}
           {history.length > 0 && (
-            <button className="cs-drawer-clear danger" onClick={clearHistory}>清空历史</button>
+            <button className="cs-drawer-clear danger" aria-haspopup="dialog" onClick={() => setClearOpen(true)}>清空历史</button>
           )}
         </div>
       </aside>
+      {clearOpen && <ClearHistoryDialog onClose={() => setClearOpen(false)} />}
     </>
   );
 }

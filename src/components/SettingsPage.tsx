@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Loader2, HardDrive, Timer, Zap, MemoryStick, Cpu, Gauge, MonitorCog, Server,
-  CloudDownload, AppWindow, Languages, Cloud, Info,
+  CloudDownload, AppWindow, Settings, Cloud, Info,
 } from 'lucide-react';
 import * as api from '../api';
 import { useStudio } from '../store';
@@ -19,14 +19,11 @@ const MODES: { id: KeepMode; title: string; desc: string; icon: typeof Zap }[] =
   { id: 'on_use', title: '随用随加载', desc: '每次合成前上载、用完立即释放显存，空闲时占用最低', icon: HardDrive },
 ];
 
-type SettingTab = 'service' | 'perf' | 'lang' | 'window' | 'machine' | 'cloud' | 'about';
+type SettingTab = 'studio' | 'perf' | 'cloud' | 'about';
 
 const SETTING_TABS: PillTabItem<SettingTab>[] = [
-  { id: 'service', title: '推理服务', icon: Server },
+  { id: 'studio', title: 'Studio设置', icon: Settings },
   { id: 'perf', title: '推理性能', icon: Gauge },
-  { id: 'lang', title: '界面语言', icon: Languages },
-  { id: 'window', title: '窗口与关闭', icon: AppWindow },
-  { id: 'machine', title: '本机环境', icon: MonitorCog },
   { id: 'cloud', title: '云端服务', icon: Cloud },
   { id: 'about', title: '详情', icon: Info },
 ];
@@ -70,9 +67,9 @@ export function SettingsPage() {
     devicePref, setDevicePref, activeDevice, devices, deviceSaving,
     inferEngine, engines, engineSaving, setInferEngine, torchFp16, setTorchFp16, ovModelDir,
     sysInfo, loadSystemInfo,
-    reconnectBackend, lang, setLang,
+    reconnectBackend,
   } = useStudio();
-  const [tab, setTab] = useState<SettingTab>('service');
+  const [tab, setTab] = useState<SettingTab>('studio');
   const [backendStatus, setBackendStatus] = useState<{ autoLoad: boolean } | null>(null);
   const [backendMsg, setBackendMsg] = useState('');
   const [diag, setDiag] = useState<BackendDiag | null>(null);
@@ -186,7 +183,7 @@ export function SettingsPage() {
             设置
             <HelpTip
               label="设置：查看说明"
-              text="后端状态、推理性能与环境信息都在这里。绝大多数选项保持默认即可；后端连不上时看第一个子页「推理服务」。"
+              text="后端状态、推理性能与环境信息都在这里。绝大多数选项保持默认即可；后端连不上时看第一个子页「Studio设置」。"
             />
           </h1>
         </div>
@@ -194,93 +191,182 @@ export function SettingsPage() {
       </div>
 
       <div className="settings-body" role="tabpanel" key={tab}>
-        {/* ---------- 推理服务 ---------- */}
-        {tab === 'service' && (
+        {/* ---------- Studio 设置 ---------- */}
+        {tab === 'studio' && (
           <>
-            <div className="settings-lead">
-              <span>{serverOnline ? '后端已连接，可以正常合成' : booting ? '正在启动，通常需要 15–60 秒' : '后端没有运行'}</span>
-            </div>
-            <div className="set-card">
-              <div className="set-row">
-                <div className="set-row-txt">
-                  <b>后端连接</b>
-                  <span>{serverOnline ? `FastAPI 已连接 · 端口 ${diag?.port ?? '—'}` : booting ? `启动中${bootSecs ? `，已等待 ${bootSecs}s` : '…'}` : '未连接'}</span>
-                </div>
-                <div className="set-row-ctl">
-                  <span className={`cs-dot ${serverOnline ? 'cs-dot-ok' : booting ? 'cs-dot-warn' : 'cs-dot-bad'}`} />
-                  <button className="cs-ghost sm" disabled={diagBusy} onClick={async () => {
-                    setDiagBusy(true);
-                    const ok = await reconnectBackend();
-                    await refreshDiag();
-                    setDiagBusy(false);
-                    if (!ok) setBackendMsg('后端仍未启动，请查看日志末尾的错误');
-                  }}>
-                    {diagBusy ? <><Loader2 size={18} className="spin" />正在重启…</> : '重启后端'}
-                  </button>
-                  <button className="cs-ghost sm" onClick={() => { void window.studio?.backend.openLog(); }}>打开日志</button>
+            <section className="set-block">
+              <div className="set-block-head">
+                <span className="set-block-icon"><Server size={20} /></span>
+                <div>
+                  <b>推理服务</b>
+                  <span>{serverOnline ? '后端已连接，可以正常合成' : booting ? '正在启动，通常需要 15–60 秒' : '后端没有运行'}</span>
                 </div>
               </div>
-              <div className="set-row">
-                <div className="set-row-txt">
-                  <b>打开软件时自动加载模型</b>
-                  <span>{(backendStatus?.autoLoad ?? true) ? '启动后自动加载上次使用的模型' : '启动更快，需要在右上角手动选择模型'}</span>
-                </div>
-                <div className="set-row-ctl">
-                  <Switch on={backendStatus?.autoLoad ?? true} label="打开软件时自动加载模型" onChange={(v) => {
-                    setBackendStatus((st) => (st ? { ...st, autoLoad: v } : st));
-                    void api.postSettings({ auto_load: v });
-                  }} />
-                </div>
-              </div>
-
-              {booting && (
-                <div className="st-boot">
-                  <div className="st-boot-head">
-                    <b>后端正在启动</b>
-                    <span>首次启动要导入 PyTorch 并加载模型，通常需要 15–60 秒，请不要重复点击重启。</span>
+              <div className="set-card">
+                <div className="set-row">
+                  <div className="set-row-txt">
+                    <b>后端连接</b>
+                    <span>{serverOnline ? `FastAPI 已连接 · 端口 ${diag?.port ?? '—'}` : booting ? `启动中${bootSecs ? `，已等待 ${bootSecs}s` : '…'}` : '未连接'}</span>
                   </div>
-                  <div className="st-boot-bar"><i style={{ animationDelay: '0s' }} /><i style={{ animationDelay: '0.16s' }} /><i style={{ animationDelay: '0.32s' }} /></div>
-                  <div className="st-diag-meta">
-                    <span>{diag?.hint || '正在初始化推理运行时…'}</span>
-                    <span>已等待 {bootSecs}s</span>
-                    <span>端口 {diag?.port ?? '—'}</span>
-                  </div>
-                </div>
-              )}
-
-              {!serverOnline && !booting && (
-                <div className="st-diag">
-                  <div className="st-diag-head">
-                    <b>后端启动失败</b>
-                    <span>环境已就绪，但推理进程没起来。下面是主进程捕获到的原因：</span>
-                  </div>
-                  <pre className="st-diag-err">{diag?.lastError || '尚未收到错误信息，可点「重启后端」再试一次。'}</pre>
-                  <div className="st-diag-meta">
-                    <span>环境：{diag?.envKind === 'none' ? '未检测到' : diag?.envKind === 'gpu' ? 'GPU' : 'CPU'}</span>
-                    <span>Python：{diag ? (diag.pythonExists ? '已就绪' : '缺失') : '—'}</span>
-                    <span>端口：{diag?.port ?? '—'}</span>
-                  </div>
-                  <div className="st-diag-actions">
-                    <button className="cs-primary" disabled={diagBusy} onClick={async () => {
+                  <div className="set-row-ctl">
+                    <span className={`cs-dot ${serverOnline ? 'cs-dot-ok' : booting ? 'cs-dot-warn' : 'cs-dot-bad'}`} />
+                    <button className="cs-ghost sm" disabled={diagBusy} onClick={async () => {
                       setDiagBusy(true);
                       const ok = await reconnectBackend();
                       await refreshDiag();
                       setDiagBusy(false);
                       if (!ok) setBackendMsg('后端仍未启动，请查看日志末尾的错误');
                     }}>
-                      {diagBusy ? '正在重启…' : '重启后端'}
+                      {diagBusy ? <><Loader2 size={18} className="spin" />正在重启…</> : '重启后端'}
                     </button>
-                    <button className="cs-ghost" onClick={() => { void window.studio?.backend.openLog(); }}>
-                      打开日志
-                    </button>
-                    <button className="cs-ghost" onClick={() => { void window.studio?.backend.openLog('prev'); }}>
-                      上次启动日志
-                    </button>
+                    <button className="cs-ghost sm" onClick={() => { void window.studio?.backend.openLog(); }}>打开日志</button>
                   </div>
                 </div>
-              )}
-              {backendMsg && <div className="st-diag-meta" style={{ padding: '0 20px 16px' }}>{backendMsg}</div>}
-            </div>
+                <div className="set-row">
+                  <div className="set-row-txt">
+                    <b>打开软件时自动加载模型</b>
+                    <span>{(backendStatus?.autoLoad ?? true) ? '启动后自动加载上次使用的模型' : '启动更快，需要在右上角手动选择模型'}</span>
+                  </div>
+                  <div className="set-row-ctl">
+                    <Switch on={backendStatus?.autoLoad ?? true} label="打开软件时自动加载模型" onChange={(v) => {
+                      setBackendStatus((st) => (st ? { ...st, autoLoad: v } : st));
+                      void api.postSettings({ auto_load: v });
+                    }} />
+                  </div>
+                </div>
+
+                {booting && (
+                  <div className="st-boot">
+                    <div className="st-boot-head">
+                      <b>后端正在启动</b>
+                      <span>首次启动要导入 PyTorch 并加载模型，通常需要 15–60 秒，请不要重复点击重启。</span>
+                    </div>
+                    <div className="st-boot-bar"><i style={{ animationDelay: '0s' }} /><i style={{ animationDelay: '0.16s' }} /><i style={{ animationDelay: '0.32s' }} /></div>
+                    <div className="st-diag-meta">
+                      <span>{diag?.hint || '正在初始化推理运行时…'}</span>
+                      <span>已等待 {bootSecs}s</span>
+                      <span>端口 {diag?.port ?? '—'}</span>
+                    </div>
+                  </div>
+                )}
+
+                {!serverOnline && !booting && (
+                  <div className="st-diag">
+                    <div className="st-diag-head">
+                      <b>后端启动失败</b>
+                      <span>环境已就绪，但推理进程没起来。下面是主进程捕获到的原因：</span>
+                    </div>
+                    <pre className="st-diag-err">{diag?.lastError || '尚未收到错误信息，可点「重启后端」再试一次。'}</pre>
+                    <div className="st-diag-meta">
+                      <span>环境：{diag?.envKind === 'none' ? '未检测到' : diag?.envKind === 'gpu' ? 'GPU' : 'CPU'}</span>
+                      <span>Python：{diag ? (diag.pythonExists ? '已就绪' : '缺失') : '—'}</span>
+                      <span>端口：{diag?.port ?? '—'}</span>
+                    </div>
+                    <div className="st-diag-actions">
+                      <button className="cs-primary" disabled={diagBusy} onClick={async () => {
+                        setDiagBusy(true);
+                        const ok = await reconnectBackend();
+                        await refreshDiag();
+                        setDiagBusy(false);
+                        if (!ok) setBackendMsg('后端仍未启动，请查看日志末尾的错误');
+                      }}>
+                        {diagBusy ? '正在重启…' : '重启后端'}
+                      </button>
+                      <button className="cs-ghost" onClick={() => { void window.studio?.backend.openLog(); }}>
+                        打开日志
+                      </button>
+                      <button className="cs-ghost" onClick={() => { void window.studio?.backend.openLog('prev'); }}>
+                        上次启动日志
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+              {backendMsg && <div className="set-note">{backendMsg}</div>}
+            </section>
+
+            <section className="set-block">
+              <div className="set-block-head">
+                <span className="set-block-icon"><AppWindow size={20} /></span>
+                <div>
+                  <b>窗口与关闭</b>
+                  <span>选择点击主窗口关闭按钮时的行为，最小化后可随时从系统托盘恢复</span>
+                </div>
+              </div>
+              <div className="set-card">
+                <div className="set-row">
+                  <div className="set-row-txt">
+                    <b>关闭主窗口时直接退出软件</b>
+                    <span>
+                      {closeAction === 'quit'
+                        ? '直接退出软件，同时停止推理服务'
+                        : '关闭到最小化，隐藏到系统托盘，推理服务继续在后台运行'}
+                    </span>
+                  </div>
+                  <div className="set-row-ctl">
+                    <Switch
+                      on={closeAction === 'quit'}
+                      label="关闭主窗口时直接退出软件"
+                      onChange={(v) => chooseCloseAction(v ? 'quit' : 'minimize')}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="set-note">
+                {closeAsked
+                  ? `已保存：关闭主窗口时${closeAction === 'minimize' ? '关闭到最小化（系统托盘）。' : '直接退出软件。'}`
+                  : '首次关闭主窗口时会询问一次；在这里选择后将直接生效，不再询问。'}
+              </div>
+            </section>
+
+            <section className="set-block">
+              <div className="set-block-head">
+                <span className="set-block-icon"><MonitorCog size={20} /></span>
+                <div>
+                  <div className="set-block-title">
+                    <b>本机环境</b>
+                    <HelpTip
+                      label="本机环境：查看说明"
+                      text="自动嗅探硬件与运行时信息。排查问题、向别人描述故障时，可以对照这里的版本号。"
+                    />
+                  </div>
+                  <span>自动嗅探硬件与运行时信息。排查问题、向别人描述故障时，可以对照这里的版本号。</span>
+                </div>
+              </div>
+              <div className="set-card">
+                <div className="sys-grid">
+                  <SysRow
+                    label="后端服务"
+                    value={serverOnline ? 'FastAPI 已连接' : booting ? `启动中${bootSecs ? ` ${bootSecs}s` : '…'}` : '未连接'}
+                    dot={serverOnline ? 'ok' : booting ? 'warn' : 'bad'}
+                  />
+                  <SysRow label="推理模型" value={`${modelLabel(health?.model)}${health?.model_version?.includes('2512') ? ' · 2512 版' : ''}`} />
+                  <SysRow label="操作系统" value={sysInfo?.os || ''} />
+                  <SysRow label="CPU" value={sysInfo ? `${sysInfo.cpu.name} · ${sysInfo.cpu.cores} 线程` : ''} />
+                  <SysRow label="内存" value={sysInfo ? `${sysInfo.ram_gb} GB` : ''} />
+                  <SysRow
+                    label={sysInfo && sysInfo.gpus.length > 1 ? `GPU（${sysInfo.gpus.length} 张）` : 'GPU'}
+                    value={sysInfo?.gpus.length
+                      ? sysInfo.gpus.map((g) => `${g.name}${sysInfo.gpus.length > 1 ? ` [${g.index}]` : ''}`).join('　')
+                      : '未检测到'}
+                  />
+                  <SysRow
+                    label="显存"
+                    value={sysInfo?.gpus.length
+                      ? sysInfo.gpus.map((g) =>
+                          `${g.vram_used_gb >= 0 ? `${g.vram_used_gb} / ${g.vram_total_gb} GB` : `${g.vram_gb} GB`}` +
+                          (g.util_pct >= 0 ? ` · ${g.util_pct}%` : '') +
+                          (sysInfo.gpus.length > 1 ? ` [${g.index}]` : '')
+                        ).join('　') + (sysInfo.torch_alloc_gb > 0 ? `（本进程 ${sysInfo.torch_alloc_gb} GB）` : '')
+                      : '—'}
+                  />
+                  <SysRow label="显卡驱动" value={sysInfo?.driver || ''} />
+                  <SysRow label="CUDA" value={sysInfo ? (sysInfo.cuda_runtime ? `Runtime ${sysInfo.cuda_runtime}` : '未安装') : ''} />
+                  <SysRow label="PyTorch" value={sysInfo ? `${sysInfo.pytorch}` : ''} />
+                  <SysRow label="onnxruntime" value={sysInfo?.onnxruntime || ''} />
+                </div>
+              </div>
+            </section>
           </>
         )}
 
@@ -447,109 +533,6 @@ export function SettingsPage() {
                     </button>
                   ))}
                 </div>
-              </div>
-            </div>
-          </>
-        )}
-
-        {/* ---------- 界面语言 ---------- */}
-        {tab === 'lang' && (
-          <>
-            <div className="settings-lead">
-              <span>默认简体中文；开启后切换为 English，立即生效</span>
-            </div>
-            <div className="set-card">
-              <div className="set-row">
-                <div className="set-row-txt">
-                  <b>使用英文界面（English）</b>
-                  <span>{lang === 'en' ? '当前界面：English' : '当前界面：简体中文'}</span>
-                </div>
-                <div className="set-row-ctl">
-                  <Switch
-                    on={lang === 'en'}
-                    label="使用英文界面"
-                    onChange={(v) => setLang(v ? 'en' : 'zh')}
-                  />
-                </div>
-              </div>
-            </div>
-          </>
-        )}
-
-        {/* ---------- 窗口与关闭 ---------- */}
-        {tab === 'window' && (
-          <>
-            <div className="settings-lead">
-              <span>选择点击主窗口关闭按钮时的行为，最小化后可随时从系统托盘恢复</span>
-            </div>
-            <div className="set-card">
-              <div className="set-row">
-                <div className="set-row-txt">
-                  <b>关闭主窗口时直接退出软件</b>
-                  <span>
-                    {closeAction === 'quit'
-                      ? '直接退出软件，同时停止推理服务'
-                      : '关闭到最小化，隐藏到系统托盘，推理服务继续在后台运行'}
-                  </span>
-                </div>
-                <div className="set-row-ctl">
-                  <Switch
-                    on={closeAction === 'quit'}
-                    label="关闭主窗口时直接退出软件"
-                    onChange={(v) => chooseCloseAction(v ? 'quit' : 'minimize')}
-                  />
-                </div>
-              </div>
-            </div>
-            <div className="set-note">
-              {closeAsked
-                ? `已保存：关闭主窗口时${closeAction === 'minimize' ? '关闭到最小化（系统托盘）。' : '直接退出软件。'}`
-                : '首次关闭主窗口时会询问一次；在这里选择后将直接生效，不再询问。'}
-            </div>
-          </>
-        )}
-
-        {/* ---------- 本机环境 ---------- */}
-        {tab === 'machine' && (
-          <>
-            <div className="settings-lead">
-              <span>自动嗅探硬件与运行时信息。排查问题、向别人描述故障时，可以对照这里的版本号。</span>
-              <HelpTip
-                label="本机环境：查看说明"
-                text="自动嗅探硬件与运行时信息。排查问题、向别人描述故障时，可以对照这里的版本号。"
-              />
-            </div>
-            <div className="set-card">
-              <div className="sys-grid">
-                <SysRow
-                  label="后端服务"
-                  value={serverOnline ? 'FastAPI 已连接' : booting ? `启动中${bootSecs ? ` ${bootSecs}s` : '…'}` : '未连接'}
-                  dot={serverOnline ? 'ok' : booting ? 'warn' : 'bad'}
-                />
-                <SysRow label="推理模型" value={`${modelLabel(health?.model)}${health?.model_version?.includes('2512') ? ' · 2512 版' : ''}`} />
-                <SysRow label="操作系统" value={sysInfo?.os || ''} />
-                <SysRow label="CPU" value={sysInfo ? `${sysInfo.cpu.name} · ${sysInfo.cpu.cores} 线程` : ''} />
-                <SysRow label="内存" value={sysInfo ? `${sysInfo.ram_gb} GB` : ''} />
-                <SysRow
-                  label={sysInfo && sysInfo.gpus.length > 1 ? `GPU（${sysInfo.gpus.length} 张）` : 'GPU'}
-                  value={sysInfo?.gpus.length
-                    ? sysInfo.gpus.map((g) => `${g.name}${sysInfo.gpus.length > 1 ? ` [${g.index}]` : ''}`).join('　')
-                    : '未检测到'}
-                />
-                <SysRow
-                  label="显存"
-                  value={sysInfo?.gpus.length
-                    ? sysInfo.gpus.map((g) =>
-                        `${g.vram_used_gb >= 0 ? `${g.vram_used_gb} / ${g.vram_total_gb} GB` : `${g.vram_gb} GB`}` +
-                        (g.util_pct >= 0 ? ` · ${g.util_pct}%` : '') +
-                        (sysInfo.gpus.length > 1 ? ` [${g.index}]` : '')
-                      ).join('　') + (sysInfo.torch_alloc_gb > 0 ? `（本进程 ${sysInfo.torch_alloc_gb} GB）` : '')
-                    : '—'}
-                />
-                <SysRow label="显卡驱动" value={sysInfo?.driver || ''} />
-                <SysRow label="CUDA" value={sysInfo ? (sysInfo.cuda_runtime ? `Runtime ${sysInfo.cuda_runtime}` : '未安装') : ''} />
-                <SysRow label="PyTorch" value={sysInfo ? `${sysInfo.pytorch}` : ''} />
-                <SysRow label="onnxruntime" value={sysInfo?.onnxruntime || ''} />
               </div>
             </div>
           </>

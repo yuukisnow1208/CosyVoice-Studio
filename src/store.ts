@@ -447,7 +447,7 @@ interface StudioState {
   setModalVoice(v: Voice | null): void;
   addHistory(item: HistoryItem): void;
   removeHistory(id: string): void;
-  clearHistory(): void;
+  clearHistory(clearFiles?: boolean): void;
   setStatus(s: GenStatus, patch?: Partial<StudioState>): void;
 }
 
@@ -2530,11 +2530,11 @@ export const useStudio = create<StudioState>((set, get) => ({
     }
     set({ history });
   },
-  clearHistory: () => {
+  clearHistory: (clearFiles = true) => {
     histAudio.pause();
     releaseHistUrl();
     saveHistory([]);
-    void idbClear();
+    if (clearFiles) void idbClear();
     set({ history: [], histId: null, histPlaying: false, histProgress: 0, histElapsed: 0, histDuration: 0 });
   },
   setStatus: (status, patch) => set({ status, ...patch }),

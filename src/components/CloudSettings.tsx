@@ -444,7 +444,7 @@ export function CloudSettings() {
           <div className="set-row">
             <div className="set-row-txt">
               <b>语音识别（克隆文本稿）</b>
-              <span>在克隆工作台自动识别样本语音的文字，使用阿里云百炼 Qwen3-ASR-Flash。</span>
+              <span>在声音克隆自动识别样本语音的文字，使用阿里云百炼 Qwen3-ASR-Flash。</span>
             </div>
             <div className="set-row-ctl">
               <button
@@ -541,7 +541,7 @@ export function CloudSettings() {
 
       <div className="cloud-foot">
         <p>费用由你的云账号按量计费。Key 用 Windows 加密保存在本机，只在调用对应服务时发送。</p>
-        <p>语音识别只在克隆工作台点击「自动识别文字」时上传音频，不会在后台自动识别。</p>
+        <p>语音识别只在声音克隆点击「自动识别文字」时上传音频，不会在后台自动识别。</p>
         {cloud && !cloud.encryption && (
           <p className="cloud-warn">本机不支持加密存储，Key 只在本次运行有效</p>
         )}

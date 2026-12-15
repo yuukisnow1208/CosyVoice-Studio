@@ -172,7 +172,7 @@ export function AboutPage() {
             <b>版本与运行时</b>
             <HelpTip
               label="版本与运行时：查看说明"
-              text="Python / PyTorch / CUDA 等推理环境版本在「设置 → 本机环境」里单独列出。"
+              text="Python / PyTorch / CUDA 等推理环境版本在「设置 → Studio设置」里单独列出。"
             />
           </div>
           <div className="about-rows">
@@ -293,7 +293,7 @@ export function AboutPage() {
             <b>开发者与反馈</b>
             <HelpTip
               label="开发者与反馈：查看说明"
-              text="应用按 Apache-2.0 发布；上游 CosyVoice3 的代码与模型权重另有其许可，见「开源致谢」。提交反馈时请带上「设置 → 本机环境」里的版本信息。"
+              text="应用按 Apache-2.0 发布；上游 CosyVoice3 的代码与模型权重另有其许可，见「开源致谢」。提交反馈时请带上「设置 → Studio设置」里的版本信息。"
             />
           </div>
           <div className="about-rows">

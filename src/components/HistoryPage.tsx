@@ -12,16 +12,17 @@ import { HelpTip } from './HelpTip';
 import { Collapse } from './Collapse';
 import { Dropdown } from './Dropdown';
 import { DateFilter } from './DateFilter';
+import { ClearHistoryDialog } from './ClearHistoryDialog';
 
 export function HistoryPage() {
   const {
-    history, removeHistory, clearHistory, setView, voices, selectVoice, setText,
+    history, removeHistory, setView, voices, selectVoice, setText,
     setEngine, setVolcParams, setAliParams, setMinimaxParams, setSynthMode, showDialog,
     histId, histPlaying, histProgress, histElapsed, histDuration, histError,
     toggleHistoryPlay, stopHistory, downloadHistory, exportHistory, exportFile,
   } = useStudio();
   const [q, setQ] = useState('');
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
   const [voiceFilter, setVoiceFilter] = useState('all');
   const [chipFilter, setChipFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState<string[]>([]);
@@ -359,15 +360,11 @@ export function HistoryPage() {
           )}
 
           {history.length > 0 && (
-            confirmClear ? (
-              <div className="hist-confirm">
-                <span>清空全部 {history.length} 条？</span>
-                <button className="hist-confirm-yes" onClick={() => { clearHistory(); setConfirmClear(false); setNote(''); }}>清空</button>
-                <button className="hist-confirm-no" onClick={() => setConfirmClear(false)}>取消</button>
-              </div>
-            ) : (
-              <button className="cs-text" onClick={() => setConfirmClear(true)}>清空历史</button>
-            )
+            <button
+              className="cs-text"
+              aria-haspopup="dialog"
+              onClick={() => { setNote(''); setClearOpen(true); }}
+            >清空历史</button>
           )}
         </div>
       </div>
@@ -530,6 +527,8 @@ export function HistoryPage() {
       {histId && (
         <button className="hist-stop" onClick={stopHistory}>停止播放</button>
       )}
+
+      {clearOpen && <ClearHistoryDialog onClose={() => setClearOpen(false)} />}
 
       {exportOpen && (
         <div

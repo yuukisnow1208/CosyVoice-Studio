@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioWaveform, Moon, Sun, Minus, Square, X, ChevronDown, Check, Loader2, Download, Cpu } from 'lucide-react';
+import { AudioWaveform, Moon, Sun, Minus, Square, X, ChevronDown, Check, Loader2, Download, Cpu, Globe } from 'lucide-react';
 import { useStudio } from '../store';
 
 const MODEL_DIR = 'pretrained_models/Fun-CosyVoice3-0.5B（放入 llm*.pt 即可）';
@@ -20,7 +20,7 @@ function modelShortLabel(id: string): string {
  */
 export function TitleBar() {
   const {
-    theme, toggleTheme, health, serverOnline, serverPhase,
+    theme, toggleTheme, lang, setLang, health, serverOnline, serverPhase,
     models, modelSwitching, modelError, switchModel,
     devices, activeDevice, inferEngine,
   } = useStudio();
@@ -66,6 +66,15 @@ export function TitleBar() {
       </div>
 
       <div className="cs-title-right">
+        <button
+          className="cs-iconbtn"
+          onClick={() => setLang(lang === 'en' ? 'zh' : 'en')}
+          aria-label="切换界面语言"
+          title="切换界面语言"
+        >
+          <Globe size={20} />
+        </button>
+
         <button className="cs-iconbtn" onClick={toggleTheme} aria-label="切换深浅模式" title="切换深浅模式">
           {theme === 'light' ? <Moon size={20} /> : <Sun size={20} />}
         </button>

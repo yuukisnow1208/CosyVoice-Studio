@@ -42,7 +42,7 @@ const CLOUD_HINTS: Record<CloudEngineId, string[]> = {
 };
 
 /**
- * 克隆工作台 — local three-step wizard plus the cloud cloning flow.
+ * 声音克隆 — local three-step wizard plus the cloud cloning flow.
  * Cloud providers get a generated voice id and a local label; the label is
  * what "我的云端音色" shows in the picker.
  */
@@ -718,9 +718,9 @@ export function ClonePage() {
     <div className="clone-wrap">
       <div className="cs-page-head">
         <h1 className="cs-h1">
-          克隆工作台
+          声音克隆
           <HelpTip
-            label="克隆工作台：查看说明"
+            label="声音克隆：查看说明"
             text="本地克隆需要样本和文字稿，不产生云端费用；云端克隆把样本上传到火山引擎、百炼或 MiniMax，生成可用 API 调用的音色。"
           />
         </h1>

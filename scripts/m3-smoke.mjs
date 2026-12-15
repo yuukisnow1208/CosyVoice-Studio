@@ -751,7 +751,7 @@ const settings = await evaluate(`(() => ({
   })(),
   knobCheckW: (() => { const s = document.querySelector('.cs-switch.on .cs-switch-knob svg'); return s ? Math.round(s.getBoundingClientRect().width) : 0; })(),
 }))()`);
-if (settings.tabs[0] !== '推理服务' || settings.tabs.length !== 7) problems.push('settings sub-page tabs wrong: ' + settings.tabs);
+if (settings.tabs[0] !== 'Studio设置' || settings.tabs.length !== 4) problems.push('settings sub-page tabs wrong: ' + settings.tabs);
 if (settings.knobMargin !== '-8px') problems.push('off-state switch knob margin-top was overridden (a container span rule is leaking): ' + settings.knobMargin);
 if (settings.knobDy < 6 || settings.knobDy > 10) problems.push('off-state switch knob is not vertically centered in its track: ' + settings.knobDy);
 if (settings.knobCheckW !== 0 && settings.knobCheckW !== 14) problems.push('switch check mark should be 14px, #app svg.lucide must not win: ' + settings.knobCheckW);
@@ -764,7 +764,7 @@ const perf = await evaluate(`(() => ({
 }))()`);
 if (perf.radios < 5) problems.push('device/keep-mode radio rows missing: ' + perf.radios);
 if (perf.collapsed !== 0) problems.push('inference performance still uses collapsed option rows: ' + perf.collapsed);
-await clickSettingTab('本机环境');
+await clickSettingTab('Studio设置');
 await sleep(350);
 const machine = await evaluate(`(() => ({ sysRows: document.querySelectorAll('.sys-row').length }))()`);
 if (machine.sysRows < 10) problems.push('system info rows missing: ' + machine.sysRows);
@@ -865,11 +865,11 @@ await evaluate(`(() => { const st = window.__cosy.getState(); st.setView('settin
 await sleep(600);
 shots.push(await shot('39-m3-settings-dark.png'));
 
-// the four compact pages must fit 1280×800 without a page scrollbar;
-// 声音广场 / 合成历史 / 设置 (including 详情) keep the page scroll
+// 合成 / 声音克隆 must fit 1280×800 without a page scrollbar;
+// 声音广场 / 合成历史 / 下载管理 / 设置 (including 详情) keep the page scroll
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 const fit = [];
-for (const [view, root] of [['synth', '.synth-wrap'], ['clone', '.clone-wrap'], ['downloads', '.settings-wrap']]) {
+for (const [view, root] of [['synth', '.synth-wrap'], ['clone', '.clone-wrap']]) {
   await evaluate(`(() => { window.__cosy.getState().setView('${view}'); return true; })()`, true);
   await sleep(600);
   fit.push(await evaluate(`(() => {
@@ -886,6 +886,19 @@ for (const [view, root] of [['synth', '.synth-wrap'], ['clone', '.clone-wrap'], 
   })()`));
   shots.push(await shot(`42-m3-fit-1280-${view}.png`));
 }
+// 下载管理 may grow taller when an update card shows release notes, so it must
+// stay page-scrollable at 1280×800 instead of clipping its lower blocks.
+await evaluate(`(() => { window.__cosy.getState().setView('downloads'); return true; })()`, true);
+await sleep(600);
+const dlScroll = await evaluate(`(() => {
+  const main = document.querySelector('.cs-main');
+  return {
+    noScroll: main?.classList.contains('no-scroll') || false,
+    overflowY: main ? getComputedStyle(main).overflowY : '',
+  };
+})()`);
+if (dlScroll.noScroll || dlScroll.overflowY !== 'auto')
+  problems.push('downloads page should allow page scrolling at 1280×800: ' + JSON.stringify(dlScroll));
 // the service dialog over 合成 must also fit every tab inside 1280×800:
 // its shell stays within the viewport, the form body scrolls inside if needed
 await evaluate(`(() => { window.__cosy.getState().setView('synth'); return true; })()`, true);

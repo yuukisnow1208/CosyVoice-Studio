@@ -199,7 +199,7 @@ await shot('s-square.png');
 await bootMain('synth');
 await shot('s-synth.png');
 
-// 克隆工作台 — drop a small wav so steps 2 and 3 unlock and the ASR button is live
+// 声音克隆 — drop a small wav so steps 2 and 3 unlock and the ASR button is live
 await bootMain('clone');
 await evaluate(`(async () => {
   const SR = 16000, SEC = 3, total = SR * SEC;

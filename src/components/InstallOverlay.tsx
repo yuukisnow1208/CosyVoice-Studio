@@ -67,7 +67,7 @@ export function ClosePrompt({ onChoose }: { onChoose: (action: 'minimize' | 'qui
         </div>
         <b className="dialog-title" id="close-prompt-title">关闭窗口时</b>
         <p className="dialog-msg">
-          要关闭到最小化，还是直接退出软件？{'\n'}选择后会记住，可在「设置 → 窗口与关闭」中修改。
+          要关闭到最小化，还是直接退出软件？{'\n'}选择后会记住，可在「设置 → Studio设置」中修改。
         </p>
         <div className="close-prompt-opts">
           <button type="button" className="close-prompt-opt" autoFocus onClick={() => onChoose('minimize')}>
