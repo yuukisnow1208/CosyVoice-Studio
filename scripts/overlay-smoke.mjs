@@ -64,7 +64,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 920, dev
 await send('Page.navigate', { url: PAGE_URL });
 await sleep(2600);
 
-// ---- 1. service sub-page master switch stays in flow -----------------------
+// ---- 1. service dialog master switch stays in flow -------------------------
 await evaluate(`(async () => {
   const s = window.__cosy.getState();
   s.setView('synth');
@@ -87,10 +87,12 @@ const serviceMaster = await evaluate(`(() => {
     bg: cs.backgroundColor,
     bgImage: cs.backgroundImage.slice(0, 120),
     scrollTop: document.querySelector('.cs-main').scrollTop,
-    subpage: !!document.querySelector('.st-wrap.st-service'),
+    modal: !!document.querySelector('.service-modal'),
   };
 })()`);
 const stickyShot = await shot('11-stream-sticky.png');
+await evaluate(`(() => { document.querySelector('.service-modal .synth-card-head .cs-iconbtn')?.click(); return true; })()`, true);
+await sleep(300);
 
 // ---- 2. install overlay ----------------------------------------------------
 await evaluate(`(() => {

@@ -25,26 +25,15 @@ export function Sidebar() {
   return (
     <aside className="cs-side" ref={rootRef}>
       {box && (
-        <>
-          <span
-            className={`cs-nav-trail${ready ? ' ready' : ''}`}
-            style={{
-              width: box.w,
-              height: box.h,
-              transform: `translate3d(${box.x}px, ${box.y}px, 0)`,
-            }}
-            aria-hidden="true"
-          />
-          <span
-            className={`cs-nav-mark${ready ? ' ready' : ''}`}
-            style={{
-              width: box.w,
-              height: box.h,
-              transform: `translate3d(${box.x}px, ${box.y}px, 0)`,
-            }}
-            aria-hidden="true"
-          />
-        </>
+        <span
+          className={`cs-nav-mark${ready ? ' ready' : ''}`}
+          style={{
+            width: box.w,
+            height: box.h,
+            transform: `translate3d(${box.x}px, ${box.y}px, 0)`,
+          }}
+          aria-hidden="true"
+        />
       )}
       <nav className="cs-nav" aria-label="主导航">
         {NAV.map((n) => (

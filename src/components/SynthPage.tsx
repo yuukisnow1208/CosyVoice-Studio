@@ -19,7 +19,7 @@ import { ToneEditor, toneSig } from './ToneEditor';
 import { VoicePicker } from './VoicePicker';
 import { VcSourceCard } from './VcSourceCard';
 import { VcParamsModal } from './VcParamsModal';
-import { ServiceSubpage } from './ServiceSubpage';
+import { ServiceModal } from './ServiceModal';
 import type { SecId } from './StreamSections';
 import {
   ALI_DEFAULTS, ENGINE_OPTIONS, MINIMAX_DEFAULTS, VOLC_DEFAULTS,
@@ -163,7 +163,7 @@ export function SynthPage() {
   }, [cloudProvider, cloudReady]);
 
   useEffect(() => {
-    if (!voiceOpen && !toneOpen && !paramsOpen && !cloudParamsOpen && !vcParamsOpen) return;
+    if (!voiceOpen && !toneOpen && !paramsOpen && !cloudParamsOpen && !vcParamsOpen && !serviceOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setVoiceOpen(false);
@@ -171,23 +171,24 @@ export function SynthPage() {
       setParamsOpen(false);
       setCloudParamsOpen(false);
       setVcParamsOpen(false);
+      setServiceOpen(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen]);
+  }, [voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen]);
 
   useEffect(() => {
     if (!isVc) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
-      if (voiceOpen || toneOpen || paramsOpen || cloudParamsOpen || vcParamsOpen) return;
+      if (voiceOpen || toneOpen || paramsOpen || cloudParamsOpen || vcParamsOpen || serviceOpen) return;
       e.preventDefault();
       if (!canRun) return;
       void runVc();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isVc, canRun, runVc, voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen]);
+  }, [isVc, canRun, runVc, voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen]);
 
   const rememberCaret = () => {
     const el = taRef.current;
@@ -244,16 +245,6 @@ export function SynthPage() {
         ? 'Ctrl + Enter 立即转换'
         : '先添加一段源语音';
   const note = isVc ? vcNote : ttsNote;
-
-  if (serviceOpen) {
-    return (
-      <ServiceSubpage
-        tab={serviceTab}
-        onTab={setServiceTab}
-        onBack={() => setServiceOpen(false)}
-      />
-    );
-  }
 
   return (
     <div className="synth-wrap">
@@ -882,6 +873,14 @@ export function SynthPage() {
       )}
 
       {vcParamsOpen && isVc && <VcParamsModal onClose={() => setVcParamsOpen(false)} />}
+
+      {serviceOpen && (
+        <ServiceModal
+          tab={serviceTab}
+          onTab={setServiceTab}
+          onClose={() => setServiceOpen(false)}
+        />
+      )}
     </div>
   );
 }

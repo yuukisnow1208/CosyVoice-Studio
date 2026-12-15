@@ -597,24 +597,27 @@ shots.push(await shot('32-m3-voice-picker.png'));
 await evaluate(`(() => { document.querySelector('.cs-cur').click(); return true; })()`, true);
 await sleep(300);
 
-// 对外服务 is a sub-page of 合成: pill tabs on top, selected form directly
-// below, shared master switch, no old tiles/accordion
+// 对外服务 is a dialog over 合成 like 合成参数: pill tabs on top, selected
+// form directly below, shared master switch, no old tiles/accordion
 await evaluate(`(() => { window.__cosy.getState().setView('synth'); return true; })()`, true);
 await sleep(500);
 await evaluate(`(() => { document.querySelector('[data-service-entry]')?.click(); return true; })()`, true);
 await sleep(700);
 const service = await evaluate(`(() => {
   const q = (s) => document.querySelector(s);
-  const wrap = q('.st-wrap.st-service');
+  const wrap = q('.service-modal');
   const body = q('.st-service-body');
   const mark = q('.st-tabs-mark');
   const trail = q('.st-tabs-trail');
   return {
     opened: !!wrap,
+    role: wrap?.getAttribute('role') || '',
+    masked: !!wrap?.closest('.ovl-mask.dialog-ovl'),
     view: window.__cosy.getState().view,
     titles: [...document.querySelectorAll('.st-tab')].map((t) => t.textContent.trim()),
     tiles: document.querySelectorAll('.st-tile').length,
     oldSecs: document.querySelectorAll('.st-sec').length,
+    dialogTitle: q('.service-modal .synth-card-head > b')?.textContent.trim() || '',
     headTitle: q('.st-service-head > b')?.textContent.trim() || '',
     bodyText: body?.textContent || '',
     bodySwitches: body ? body.querySelectorAll('.cs-switch').length : 0,
@@ -630,7 +633,8 @@ const service = await evaluate(`(() => {
     markBg: mark ? getComputedStyle(mark).backgroundColor : '',
     activeTabColor: q('.st-tab.on') ? getComputedStyle(q('.st-tab.on')).color : '',
     trail: !!trail,
-    h1Help: !!q('.st-service-title .cs-h1 .cs-help-btn'),
+    dialogHelp: !!q('.service-modal .synth-card-head .cs-help-btn'),
+    closeBtn: !!q('.service-modal .synth-card-head .cs-iconbtn[aria-label="关闭"]'),
     noScroll: q('.cs-main')?.classList.contains('no-scroll') || false,
     wrapOver: wrap ? wrap.scrollHeight - wrap.clientHeight : -1,
     bodyOver: body ? body.scrollHeight - body.clientHeight : -1,
@@ -649,26 +653,29 @@ const service = await evaluate(`(() => {
   };
 })()`);
 const wantTiles = ['API 入口', 'API 鉴权', '服务配置', '接入示例', '运行指标'];
-if (!service.opened) problems.push('service sub-page did not open from the synth quick entry');
-if (service.view !== 'synth') problems.push('service sub-page should live inside 合成, got view ' + service.view);
+if (!service.opened) problems.push('service dialog did not open from the synth quick entry');
+if (service.role !== 'dialog' || !service.masked) problems.push('service dialog is not a masked modal: ' + JSON.stringify({ role: service.role, masked: service.masked }));
+if (service.view !== 'synth') problems.push('service dialog should live over 合成, got view ' + service.view);
 if (JSON.stringify(service.titles) !== JSON.stringify(wantTiles))
-  problems.push('service sub-page should show exactly the five pill tabs: ' + service.titles);
+  problems.push('service dialog should show exactly the five pill tabs: ' + service.titles);
 if (service.tiles) problems.push('old service tiles are still rendered');
 if (service.oldSecs) problems.push('old accordion sections are still rendered');
-if (service.headTitle !== 'API 入口') problems.push('service sub-page did not open on API 入口: ' + service.headTitle);
+if (service.dialogTitle !== '对外服务') problems.push('service dialog header title missing: ' + service.dialogTitle);
+if (!service.dialogHelp) problems.push('service dialog header lost its help affordance');
+if (!service.closeBtn) problems.push('service dialog has no close button');
+if (service.headTitle !== 'API 入口') problems.push('service dialog did not open on API 入口: ' + service.headTitle);
 if (!service.bodyText.includes('流式输出') || !service.bodySwitches)
   problems.push('first service tab does not show its form directly');
 if (service.cardRadius !== '28px') problems.push('service card is off the one radius: ' + service.cardRadius);
-if (!service.master) problems.push('shared master switch missing from the service sub-page');
+if (!service.master) problems.push('shared master switch missing from the service dialog');
 if (service.masterPos === 'sticky' || service.masterPos === 'fixed') problems.push('master card should not stick: ' + service.masterPos);
 if (service.masterGap < 6) problems.push('master switch tucks under the tab bar: ' + service.masterGap + 'px');
 if (service.knobW !== 24) problems.push('switch handle does not grow to 24px when on: ' + service.knobW);
 if (service.markOpacity !== '1') problems.push('service tab marker is not visible: ' + service.markOpacity);
 if (!service.trail) problems.push('service tab trail glow missing');
-if (!service.h1Help) problems.push('service sub-page heading lost its help affordance');
-if (!service.noScroll) problems.push('service sub-page should fit without a page scrollbar at this size');
-if (service.wrapOver > 2 || service.bodyOver > 2)
-  problems.push('service sub-page overflows at this size: wrap ' + service.wrapOver + ' body ' + service.bodyOver);
+if (!service.noScroll) problems.push('synth page should stay in no-scroll fit mode behind the service dialog');
+if (service.wrapOver > 2)
+  problems.push('service dialog shell overflows its bounds: ' + service.wrapOver);
 shots.push(await shot('33-m3-service.png'));
 
 // tab switch: same slide indicator moved, form content swapped in place
@@ -690,11 +697,11 @@ if (serviceTab.mark === firstMark) problems.push('service tab marker did not tra
 if (serviceTab.bodyOver > 2) problems.push('service config form overflows its card: ' + serviceTab.bodyOver);
 shots.push(await shot('33b-m3-service-config.png'));
 
-// back returns to the composer (the synth page state stays mounted)
-await evaluate(`(() => { document.querySelector('.st-back')?.click(); return true; })()`, true);
+// close returns to the composer (the synth page stays mounted behind the mask)
+await evaluate(`(() => { document.querySelector('.service-modal .synth-card-head .cs-iconbtn')?.click(); return true; })()`, true);
 await sleep(450);
-if (await evaluate(`!!document.querySelector('.st-wrap.st-service')`)) problems.push('back button did not leave the service sub-page');
-if (!(await evaluate(`!!document.querySelector('.synth-wrap')`))) problems.push('back button did not return to the synth composer');
+if (await evaluate(`!!document.querySelector('.service-modal')`)) problems.push('close button did not close the service dialog');
+if (!(await evaluate(`!!document.querySelector('.synth-wrap')`))) problems.push('closing the service dialog did not return to the synth composer');
 
 // clone page
 await evaluate(`(() => { window.__cosy.getState().setView('clone'); return true; })()`, true);
@@ -879,7 +886,8 @@ for (const [view, root] of [['synth', '.synth-wrap'], ['clone', '.clone-wrap'], 
   })()`));
   shots.push(await shot(`42-m3-fit-1280-${view}.png`));
 }
-// the service sub-page inside 合成 must also fit every tab at 1280×800
+// the service dialog over 合成 must also fit every tab inside 1280×800:
+// its shell stays within the viewport, the form body scrolls inside if needed
 await evaluate(`(() => { window.__cosy.getState().setView('synth'); return true; })()`, true);
 await sleep(500);
 await evaluate(`(() => { document.querySelector('[data-service-entry]')?.click(); return true; })()`, true);
@@ -891,16 +899,21 @@ const serviceFit = await evaluate(`(async () => {
     tab.click();
     await new Promise((r) => setTimeout(r, 320));
     const main = document.querySelector('.cs-main');
-    const wrap = document.querySelector('.st-wrap.st-service');
+    const wrap = document.querySelector('.service-modal');
     const body = document.querySelector('.st-service-body');
+    const r = wrap ? wrap.getBoundingClientRect() : null;
     out.push({
       tab: tab.textContent.trim(),
       noScroll: main?.classList.contains('no-scroll') || false,
       hidden: main ? getComputedStyle(main).overflowY : '',
-      over: wrap ? wrap.scrollHeight - wrap.clientHeight : -1,
+      shellOver: wrap ? wrap.scrollHeight - wrap.clientHeight : -1,
       bodyOver: body ? body.scrollHeight - body.clientHeight : -1,
-      tall: wrap ? Math.round(wrap.getBoundingClientRect().height) : -1,
-      room: main ? main.clientHeight : -1,
+      bodyScroll: body ? getComputedStyle(body).overflowY : '',
+      top: r ? Math.round(r.top) : -1,
+      bottom: r ? Math.round(r.bottom) : -1,
+      vh: window.innerHeight,
+      tall: r ? Math.round(r.height) : -1,
+      room: window.innerHeight,
     });
   }
   return out;
@@ -910,12 +923,113 @@ for (const f of serviceFit) {
     view: `service:${f.tab}`,
     noScroll: f.noScroll,
     hidden: f.hidden,
-    over: Math.max(f.over, f.bodyOver),
+    over: f.shellOver,
     tall: f.tall,
     room: f.room,
   });
+  if (f.top < 0 || f.bottom > f.vh + 1)
+    problems.push(`service:${f.tab} dialog is clipped by the viewport: ${f.top}..${f.bottom} in ${f.vh}`);
+  if (f.bodyScroll !== 'auto' && f.bodyScroll !== 'scroll')
+    problems.push(`service:${f.tab} form body cannot scroll internally: overflow-y ${f.bodyScroll}`);
 }
 shots.push(await shot('42-m3-fit-1280-service.png'));
+
+// AI 润色 uses the same dialog shell over 合成; long results scroll inside it
+await evaluate(`(() => { document.querySelector('.service-modal .synth-card-head .cs-iconbtn')?.click(); return true; })()`, true);
+await sleep(300);
+await evaluate(`(() => {
+  const cloud = {
+    encryption: true,
+    secrets: {
+      deepseek: { set: true, hint: 'sk-…a1b2' },
+      volc: { set: false, hint: '' }, ali: { set: false, hint: '' }, asr: { set: false, hint: '' },
+    },
+    prefs: { deepseekModel: 'deepseek-flash', aliRegion: 'cn-beijing', aliWorkspace: '', asrProvider: 'ali', asrKeyMode: 'reuse' },
+  };
+  const result = {
+    ok: true,
+    text: '[breath] 在声音的世界里，每一种音色都有自己的温度。[sigh]',
+    instruction: '先按捺再释然，结尾带一点感慨。',
+    chips: ['开心', '稍快'],
+    notes: Array.from({ length: 32 }, (_, i) => '建议 ' + (i + 1) + '：保持停顿自然，让整段听起来更从容。'),
+    removedTags: [], wordsChanged: false, model: 'deepseek-flash',
+  };
+  window.studio = Object.assign(window.studio || {}, {
+    cloud: {
+      config: async () => cloud,
+      polish: async () => result,
+      cancelPolish: async () => ({ ok: true }),
+    },
+  });
+  window.__cosy.setState({
+    text: '在声音的世界里，每一种音色都有自己的温度。',
+    cloud, polishUndo: null, polishOpen: false,
+    polish: { status: 'idle', reqId: '', target: 'local', source: '', result: null, error: '', startedAt: 0, closedSet: false, preserveWords: true },
+  });
+  return true;
+})()`, true);
+await sleep(300);
+await evaluate(`(() => { document.querySelector('.polish-btn')?.click(); return true; })()`, true);
+await sleep(700);
+const polishFit = await evaluate(`(() => {
+  const q = (s) => document.querySelector(s);
+  const m = q('.polish-modal');
+  const body = q('.polish-modal-body');
+  const main = q('.cs-main');
+  const wrap = q('.synth-wrap');
+  const r = m?.getBoundingClientRect();
+  const btn = [...document.querySelectorAll('.polish-actions button')].find((b) => b.textContent.trim() === '采用');
+  if (body) body.scrollTop = body.scrollHeight;
+  const br = btn?.getBoundingClientRect();
+  const mr = m?.getBoundingClientRect();
+  return {
+    opened: !!m,
+    role: m?.getAttribute('role') || '',
+    masked: !!m?.closest('.ovl-mask.dialog-ovl'),
+    title: q('.polish-modal .synth-card-head > b')?.textContent.trim() || '',
+    help: !!q('.polish-modal .synth-card-head .cs-help-btn'),
+    closeBtn: !!q('.polish-modal .synth-card-head .cs-iconbtn[aria-label="关闭"]'),
+    radius: m ? getComputedStyle(m).borderRadius : '',
+    shellOver: m ? m.scrollHeight - m.clientHeight : -1,
+    bodyOver: body ? body.scrollHeight - body.clientHeight : -1,
+    bodyScroll: body ? getComputedStyle(body).overflowY : '',
+    top: r ? Math.round(r.top) : -1,
+    bottom: r ? Math.round(r.bottom) : -1,
+    vh: window.innerHeight,
+    noScroll: main?.classList.contains('no-scroll') || false,
+    hidden: main ? getComputedStyle(main).overflowY : '',
+    wrapOver: wrap ? wrap.scrollHeight - wrap.clientHeight : -1,
+    actionInModal: !!mr && !!br && br.top >= mr.top && br.bottom <= mr.bottom,
+    previewMarks: document.querySelectorAll('.polish-preview .polish-tag').length,
+  };
+})()`);
+if (!polishFit.opened) problems.push('polish dialog did not open from the AI 润色 button');
+if (polishFit.role !== 'dialog' || !polishFit.masked) problems.push('polish dialog is not a masked modal');
+if (polishFit.title !== 'AI 润色') problems.push('polish dialog title missing: ' + polishFit.title);
+if (!polishFit.help || !polishFit.closeBtn) problems.push('polish dialog header lost help or close affordance');
+if (polishFit.radius !== '28px') problems.push('polish dialog is off the one radius: ' + polishFit.radius);
+if (polishFit.top < 0 || polishFit.bottom > polishFit.vh + 1)
+  problems.push('polish dialog is clipped by the viewport: ' + polishFit.top + '..' + polishFit.bottom + ' in ' + polishFit.vh);
+if (polishFit.shellOver > 2) problems.push('polish dialog shell overflows its bounds: ' + polishFit.shellOver);
+if (polishFit.bodyOver <= 0 || (polishFit.bodyScroll !== 'auto' && polishFit.bodyScroll !== 'scroll'))
+  problems.push('polish result body should scroll internally: ' + JSON.stringify({ over: polishFit.bodyOver, scroll: polishFit.bodyScroll }));
+if (!polishFit.noScroll || polishFit.hidden !== 'hidden')
+  problems.push('synth page lost no-scroll fit mode behind the polish dialog');
+if (polishFit.wrapOver > 2) problems.push('polish dialog pushed the composer out of its card: ' + polishFit.wrapOver);
+if (!polishFit.actionInModal) problems.push('polish actions are not reachable inside the dialog after scrolling');
+if (polishFit.previewMarks < 1) problems.push('polish preview did not highlight any tags');
+shots.push(await shot('42-m3-fit-1280-polish.png'));
+await evaluate(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`);
+await sleep(300);
+if (await evaluate(`!!document.querySelector('.polish-modal')`)) problems.push('Escape did not close the polish dialog');
+await evaluate(`(() => {
+  window.__cosy.setState({
+    text: '', cloud: null, polishUndo: null, polishOpen: false,
+    polish: { status: 'idle', reqId: '', target: 'local', source: '', result: null, error: '', startedAt: 0, closedSet: false, preserveWords: true },
+  });
+  if (window.studio) delete window.studio.cloud;
+  return true;
+})()`, true);
 for (const f of fit) {
   if (!f.noScroll) problems.push(`${f.view} page lost its no-scroll fit mode at 1280×800`);
   if (f.hidden !== 'hidden') problems.push(`${f.view} page can still page-scroll at 1280×800: overflow-y ${f.hidden}`);
@@ -959,6 +1073,6 @@ if (railFit.overflow > 1) problems.push('rail overflows by ' + railFit.overflow 
 if (parseInt(railFit.tile, 10) < 58) problems.push('rail tile shrank below 58 and rounds to a circle: ' + railFit.tile);
 shots.push(await shot('41-m3-rail-660.png'));
 
-console.log(JSON.stringify({ seed, anatomy, composer, pop, service, serviceTab, clone, settings, history, helpAudit, helpTip, dlg, dark, narrow, fit, railFit, problems, shots }, null, 2));
+console.log(JSON.stringify({ seed, anatomy, composer, pop, service, serviceTab, polishFit, clone, settings, history, helpAudit, helpTip, dlg, dark, narrow, fit, railFit, problems, shots }, null, 2));
 ws.close();
 process.exit(problems.length ? 1 : 0);

@@ -1090,6 +1090,7 @@ export const EN: Record<string, string> = {
   "角色扮演": "Role-play",
   "角色扮演音色": "Role-play voice",
   "解析情感标签": "Parse emotion tags",
+  "让 DeepSeek 按当前引擎的规则改写措辞并插入语气、停顿等标记；结果先预览，点「采用」才会写入文本，采用后还能撤销。需要先在「设置 → 云端服务」填写 DeepSeek API Key。": "Let DeepSeek rewrite the wording and insert tone, pause, and other tags recognized by the current engine. Preview the result first; nothing is written to the text until you click Apply, and you can Undo after applying. Requires a DeepSeek API Key in Settings → Cloud Services.",
   "让文字栩栩如「声」": "Give Words a Voice",
   "讲故事": "Storytelling",
   "许可证": "License",

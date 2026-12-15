@@ -223,7 +223,7 @@ await sleep(700);
 await shot('s-clone.png');
 
 // 对外服务 — the panel bridge only exists in Electron; stub it so the preview
-// note does not end up in the README. The sub-page opens from 合成's own row.
+// note does not end up in the README. The dialog opens from 合成's own row.
 await bootMain('synth', `
   window.studio = Object.assign(window.studio || {}, {
     panel: { open: async () => ({ ok: true }) },

@@ -54,7 +54,6 @@ const EXEMPT = [
   // every size; the audit cannot pin them to a px value by design.
   { sel: '.cs-nav-ind', why: 'rail tile squircle 38%' },
   { sel: '.cs-nav-mark', why: 'sliding rail tile squircle 38%' },
-  { sel: '.cs-nav-trail', why: 'sliding rail glow squircle 38%' },
   { sel: '.cs-bn-icon', why: 'banner icon squircle 38%' },
   { sel: '.synth-card-icon', why: 'card head icon squircle 38%' },
   { sel: '.st-tile-icon', why: 'service tile icon squircle 38%' },
