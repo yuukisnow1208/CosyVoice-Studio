@@ -1,20 +1,20 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Power, X } from 'lucide-react';
 import { useStudio } from './store';
+import { themeStyle } from './theme';
 import { initPanelBridge } from './panelSync';
+import { useDomI18n } from './i18n';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { VoiceSquare } from './components/VoiceSquare';
 import { SynthPage } from './components/SynthPage';
-import { StreamPage } from './components/StreamPage';
 import { BottomBar } from './components/BottomBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { ClonePage } from './components/ClonePage';
 import { HistoryPage } from './components/HistoryPage';
 import { DownloadsPage } from './components/DownloadsPage';
 import { SettingsPage } from './components/SettingsPage';
-import { AboutPage } from './components/AboutPage';
-import { AppDialogHost, InstallOverlay } from './components/InstallOverlay';
+import { AppDialogHost, InstallOverlay, ClosePrompt } from './components/InstallOverlay';
 import { SetupWizard } from './components/SetupWizard';
 import { BootCard } from './components/BootCard';
 import { PanelApp } from './components/Panels';
@@ -22,7 +22,10 @@ import type { PanelKind } from './components/Panels';
 
 /** Only these pages keep a page scrollbar at 1280×800; everything else is
  *  laid out to fit and opens its overflowing pieces in their own windows. */
-const NO_SCROLL_VIEWS = new Set(['synth', 'stream', 'clone', 'downloads']);
+const NO_SCROLL_VIEWS = new Set(['synth', 'clone', 'downloads']);
+
+/** visual rail order, used to decide whether the next page enters from the right or left */
+const VIEW_ORDER = ['square', 'synth', 'clone', 'history', 'downloads', 'settings'];
 
 function panelRoute(): { kind: PanelKind; section?: string } | null {
   const raw = window.location.hash.replace(/^#/, '');
@@ -39,7 +42,17 @@ export default function App() {
 }
 
 function MainApp() {
-  const { view, theme, bootstrap, serverOnline, serverPhase, serverAttempt, restartHint, clearRestartHint } = useStudio();
+  const { view, theme, lang, bootstrap, serverOnline, serverPhase, serverAttempt, restartHint, clearRestartHint } = useStudio();
+  useDomI18n(lang);
+  const [closeAsk, setCloseAsk] = useState(false);
+  const prevView = useRef(view);
+  const pageDir = useRef<'fwd' | 'back'>('fwd');
+  if (prevView.current !== view) {
+    const a = VIEW_ORDER.indexOf(prevView.current);
+    const b = VIEW_ORDER.indexOf(view);
+    pageDir.current = b >= a ? 'fwd' : 'back';
+    prevView.current = view;
+  }
 
   useEffect(() => {
     void bootstrap();
@@ -101,6 +114,13 @@ function MainApp() {
   // panel windows opened from 合成 and 对外服务.
   useEffect(() => initPanelBridge('main'), []);
 
+  // Main asks before the first window close; the answer is persisted there.
+  useEffect(() => window.studio?.win?.onCloseAsk(() => setCloseAsk(true)), []);
+  const answerClose = (action: 'minimize' | 'quit' | 'cancel') => {
+    setCloseAsk(false);
+    void window.studio?.win?.answerCloseAsk(action);
+  };
+
   // Wheel chaining: when the inner scroller under the cursor is already at its
   // end, keep scrolling the page instead of swallowing the wheel. Areas marked
   // `.no-chain` (the blurred pickers) deliberately keep the event to themselves.
@@ -130,7 +150,7 @@ function MainApp() {
   }, []);
 
   return (
-    <div id="app" data-theme={theme}>
+    <div id="app" data-theme={theme} style={themeStyle(theme) as React.CSSProperties}>
       <TitleBar />
       <div className="cs-body">
         <Sidebar />
@@ -151,13 +171,11 @@ function MainApp() {
           )}
           {/* key={view} replays the page-in transition on every switch; the
               pages already remount per view, so no state survives anyway */}
-          <div className="cs-page-anim" key={view}>
+          <div className={`cs-page-anim page-${pageDir.current}`} key={view}>
             {view === 'square' && <VoiceSquare />}
             {view === 'synth' && <SynthPage />}
-            {view === 'stream' && <StreamPage />}
             {view === 'clone' && <ClonePage />}
             {view === 'settings' && <SettingsPage />}
-            {view === 'about' && <AboutPage />}
           {view === 'history' && <HistoryPage />}
           {view === 'downloads' && <DownloadsPage />}
         </div>
@@ -169,6 +187,7 @@ function MainApp() {
       <SetupWizard />
       <InstallOverlay />
       <AppDialogHost />
+      {closeAsk && <ClosePrompt onChoose={answerClose} />}
     </div>
   );
 }

@@ -72,7 +72,13 @@ const STUB = `
       info: async () => ({ name: 'CosyVoice Studio', version: '0.3.55', packaged: false, electron: '33', chrome: '130', node: '20', v8: '13', platform: 'win32', arch: 'x64', osVersion: '10.0', userData: '', logs: '', exec: '' }),
       openFolder: async () => ({ ok: true }), openExternal: async () => ({ ok: true }),
     },
-    win: { minimize() {}, maximize() {}, close() {}, onMaximized() {} },
+    win: {
+      minimize() {}, maximize() {}, close() {},
+      closePrefs: async () => ({ action: 'minimize', asked: false }),
+      setCloseAction: async (action) => ({ action, asked: true }),
+      answerCloseAsk: async (action) => ({ action: action === 'quit' ? 'quit' : 'minimize', asked: true }),
+      onCloseAsk: () => () => {}, onMaximized() {},
+    },
     backend: {
       status: async () => ({ installed: true, dir: '', envKind: 'cpu', envDir: '', gpuInstalled: false, cpuInstalled: true, cpuBundled: true, gpuCompatible: true, cpuCompatible: true, autoLoad: true }),
       install: async () => ({ ok: true, message: '' }), uninstall: async () => ({ ok: true, message: '' }),
@@ -135,7 +141,7 @@ const intro = await evaluate(`(() => {
 check('wizard opens without weights', !!intro);
 if (intro) {
   check('radius is the one radius (28px)', intro.radius === '28px', intro.radius);
-  check('card is white surface', /^rgb\(255, 255, 255\)$/.test(intro.bg), intro.bg);
+  check('card is a pane surface', /^rgb\(246, 246, 246\)$/.test(intro.bg), intro.bg);
   check('three size options rendered', intro.opts.length === 3, intro.opts.join(' | '));
   check('OpenVINO tier is smallest', /OpenVINO2\.7 GB/.test(intro.opts[0] || ''), intro.opts[0] || '');
   check('sizes come from the plan', intro.opts.join(' ').includes('5.0 GB') && intro.opts.join(' ').includes('9.1 GB'), intro.opts.join(' '));

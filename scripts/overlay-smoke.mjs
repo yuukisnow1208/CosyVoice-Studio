@@ -64,18 +64,17 @@ await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 920, dev
 await send('Page.navigate', { url: PAGE_URL });
 await sleep(2600);
 
-// ---- 1. sticky header on the stream page -----------------------------------
+// ---- 1. service sub-page master switch stays in flow -----------------------
 await evaluate(`(async () => {
   const s = window.__cosy.getState();
-  s.setView('stream');
-  await new Promise(r => setTimeout(r, 350));
-  const main = document.querySelector('.cs-main');
-  main.scrollTop = 620;
-  await new Promise(r => setTimeout(r, 260));
+  s.setView('synth');
+  await new Promise(r => setTimeout(r, 450));
+  document.querySelector('[data-service-entry]')?.click();
+  await new Promise(r => setTimeout(r, 450));
   return true;
 })()`);
 
-const sticky = await evaluate(`(() => {
+const serviceMaster = await evaluate(`(() => {
   const el = document.querySelector('.st-master');
   if (!el) return { found: false };
   const r = el.getBoundingClientRect();
@@ -88,6 +87,7 @@ const sticky = await evaluate(`(() => {
     bg: cs.backgroundColor,
     bgImage: cs.backgroundImage.slice(0, 120),
     scrollTop: document.querySelector('.cs-main').scrollTop,
+    subpage: !!document.querySelector('.st-wrap.st-service'),
   };
 })()`);
 const stickyShot = await shot('11-stream-sticky.png');
@@ -191,5 +191,5 @@ const darkShot = await shot('15-install-dark.png');
 
 await evaluate(`(() => { const s = window.__cosy.getState(); s.clearInstall(); if (s.theme === 'dark') s.toggleTheme(); return true; })()`);
 
-console.log(JSON.stringify({ sticky, overlay, warnDialog, okDialog, dark, shots: [stickyShot, overlayShot, warnShot, okShot, darkShot] }, null, 2));
+console.log(JSON.stringify({ serviceMaster, overlay, warnDialog, okDialog, dark, shots: [stickyShot, overlayShot, warnShot, okShot, darkShot] }, null, 2));
 ws.close();

@@ -110,8 +110,6 @@ export interface HistoryItem {
   segments?: number;
   /** PCM rate of the stored WAV; absent means 24000 (older local rows). */
   sampleRate?: number;
-  /** Set when this clip has been written out (WAV batch or CSV/JSON side-car). */
-  exportedAt?: number;
   audio?: Blob;
 }
 
@@ -188,6 +186,13 @@ export interface AppInfo {
   exec: string;
 }
 
+export type CloseAction = 'minimize' | 'quit';
+
+export interface ClosePrefs {
+  action: CloseAction;
+  asked: boolean;
+}
+
 export interface WindowStudio {
   serverUrl(): Promise<string>;
   cloud: CloudBridge;
@@ -201,6 +206,7 @@ export interface WindowStudio {
   app: {
     relaunch(): Promise<void>;
     showWindow(): Promise<void>;
+    setLang(lang: 'zh' | 'en'): void;
     info(): Promise<AppInfo>;
     openFolder(which: 'userData' | 'logs' | 'install' | 'audio'): Promise<{ ok: boolean; message?: string }>;
     openExternal(url: string): Promise<{ ok: boolean; message?: string }>;
@@ -209,6 +215,10 @@ export interface WindowStudio {
     minimize(): void;
     maximize(): void;
     close(): void;
+    closePrefs(): Promise<ClosePrefs>;
+    setCloseAction(action: CloseAction): Promise<ClosePrefs>;
+    answerCloseAsk(action: CloseAction | 'cancel'): Promise<ClosePrefs>;
+    onCloseAsk(cb: () => void): () => void;
     onMaximized(cb: (max: boolean) => void): void;
   };
   /** small independent windows: 语气 editor and 对外服务 cards */

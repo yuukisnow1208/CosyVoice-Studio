@@ -20,10 +20,11 @@ import type { CloudCatalogState, CloudVoiceProbe } from './cloud/service';
 import { voiceStatusKey } from './cloud/service';
 import { acceptPatch, buildPolishRequest } from './cloud/polish';
 import type { PolishOpts } from './cloud/polish';
+import { applyDocumentLang, loadLang, LANG_KEY, type Lang } from './i18n';
 import { planCuts } from './cloud/v2v';
 import { CLOUD_MAX_CHARS, POLISH_EXTRA_MAX, POLISH_MAX_CHARS } from '../electron/cloud/contract';
 
-type View = 'square' | 'synth' | 'stream' | 'clone' | 'history' | 'downloads' | 'settings' | 'about';
+type View = 'square' | 'synth' | 'clone' | 'history' | 'downloads' | 'settings';
 
 const SAMPLE_RATE = 24000;
 const WAVE_BARS = 48;
@@ -219,6 +220,8 @@ export interface PolishUndo {
 interface StudioState {
   view: View;
   theme: 'light' | 'dark';
+  lang: Lang;
+  setLang(lang: Lang): void;
   serverOnline: boolean;
   // ---- backend boot telemetry (driven by main via server:state) ----
   serverPhase: ServerPhase;
@@ -445,8 +448,6 @@ interface StudioState {
   addHistory(item: HistoryItem): void;
   removeHistory(id: string): void;
   clearHistory(): void;
-  /** Flag clips as written out (shows the "已导出" badge, drives the unexported filter). */
-  markExported(ids: string[]): void;
   setStatus(s: GenStatus, patch?: Partial<StudioState>): void;
 }
 
@@ -540,7 +541,6 @@ function loadHistory(): HistoryItem[] {
     const createdAt = num(row.createdAt);
     const duration = num(row.duration);
     const hue = num(row.hue);
-    const exportedAt = num(row.exportedAt);
     const sampleRate = num(row.sampleRate);
     const engine = row.engine === 'local' || row.engine === 'volc' || row.engine === 'ali'
       || row.engine === 'minimax'
@@ -563,7 +563,6 @@ function loadHistory(): HistoryItem[] {
       ...(kind === 'vc' && typeof row.sourceName === 'string' ? { sourceName: row.sourceName } : {}),
       ...(kind === 'vc' && typeof segments === 'number' ? { segments: Math.max(0, Math.floor(segments)) } : {}),
       ...(typeof sampleRate === 'number' && sampleRate >= 1000 && sampleRate <= 384000 ? { sampleRate } : {}),
-      ...(typeof exportedAt === 'number' ? { exportedAt } : {}),
     });
     if (out.length >= HISTORY_CAP) break;
   }
@@ -831,6 +830,7 @@ const initialMinimaxParams = loadStoredParams(MINIMAX_KEY, sanitizeMinimaxParams
 export const useStudio = create<StudioState>((set, get) => ({
   view: 'square',
   theme: (localStorage.getItem('cosy-studio-theme') as 'light' | 'dark') || 'light',
+  lang: loadLang(),
   serverOnline: false,
   serverPhase: 'stopped',
   serverSince: null,
@@ -1039,7 +1039,6 @@ export const useStudio = create<StudioState>((set, get) => ({
     if (bridge) {
       try {
         const r = await bridge(items.map(({ name, data }) => ({ name, data })));
-        if (r.ok > 0) get().markExported(items.slice(0, r.ok).map((it) => it.id));
         return { ok: r.ok, failed: r.failed + missing, canceled: !!r.canceled };
       } catch {
         /* fall through to the browser path */
@@ -1051,7 +1050,6 @@ export const useStudio = create<StudioState>((set, get) => ({
     for (const it of items) {
       triggerDownload(new Blob([it.data], { type: 'audio/wav' }), it.name);
       ok += 1;
-      get().markExported([it.id]);
       await new Promise((r) => setTimeout(r, 420));
     }
     return { ok, failed, canceled: false };
@@ -2091,6 +2089,12 @@ export const useStudio = create<StudioState>((set, get) => ({
     localStorage.setItem('cosy-studio-theme', theme);
     set({ theme });
   },
+  setLang: (lang) => {
+    try { localStorage.setItem(LANG_KEY, lang); } catch { /* storage blocked */ }
+    applyDocumentLang(lang);
+    try { window.studio?.app?.setLang?.(lang); } catch { /* browser preview */ }
+    set({ lang });
+  },
   bootstrap: async () => {
     // cloud config is independent of the local backend, so fetch it even when
     // the Python server is down (a cloud-only user still gets their keys)
@@ -2512,14 +2516,6 @@ export const useStudio = create<StudioState>((set, get) => ({
       h.audio = undefined;
       void idbDel(h.id);
     });
-    saveHistory(history);
-    set({ history });
-  },
-  markExported: (ids) => {
-    if (ids.length === 0) return;
-    const stamp = Date.now();
-    const want = new Set(ids);
-    const history = get().history.map((h) => (want.has(h.id) ? { ...h, exportedAt: stamp } : h));
     saveHistory(history);
     set({ history });
   },

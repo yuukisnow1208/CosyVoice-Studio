@@ -46,7 +46,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 920, dev
 await send('Page.navigate', { url: PAGE_URL });
 await sleep(2400);
 
-// seed voices + go to the stream (service) page
+// seed voices + open 对外服务 from its 合成 entry, then switch to 服务配置
 await evaluate(`(() => {
   const st = window.__cosy;
   st.setState({
@@ -63,27 +63,30 @@ await evaluate(`(() => {
       urls: { local: 'http://127.0.0.1:51701', lan: '', lan_ip: '' },
       gen_defaults: { stream: true, speed: 1, top_k: 25, flow_steps: 10, max_ratio: 20, min_ratio: 2, sent_min_len: 18, text_frontend: true },
     },
-    view: 'stream',
+    view: 'synth',
   });
 })()`, true);
-await sleep(400);
-
-// the 服务配置 section is already expanded by default (openSecs ?? true) —
-// do NOT click its header or we fold it and the fields get display:none.
-await sleep(200);
+await sleep(500);
+await evaluate(`(() => {
+  document.querySelector('[data-service-entry]')?.click();
+  return true;
+})()`, true);
+await sleep(500);
+await evaluate(`(() => {
+  [...document.querySelectorAll('.st-tab')].find((t) => t.textContent.includes('服务配置'))?.click();
+  return true;
+})()`, true);
+await sleep(500);
 
 const openResult = await evaluate(`(async () => {
-  const secs = [...document.querySelectorAll('.st-sec')];
-  const sec = secs.find((s) => s.querySelector('.st-sec-head span')?.textContent === '服务配置');
-  const btns = [...sec.querySelectorAll('.cs-dd-btn')];
-  const voiceBtn = btns.find((b) => b.getAttribute('aria-label') === '默认音色');
-  if (!voiceBtn) return 'no-voice-dropdown';
-  const r = voiceBtn.getBoundingClientRect();
-  voiceBtn.scrollIntoView({ block: 'center' });
+  const btn = document.querySelector('.st-service-body .cs-dd-btn[aria-label="默认音色"]');
+  if (!btn) return 'no-voice-dropdown';
+  const r = btn.getBoundingClientRect();
+  btn.scrollIntoView({ block: 'center' });
   await new Promise((res) => setTimeout(res, 300));
-  const r2 = voiceBtn.getBoundingClientRect();
-  voiceBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-  return { before: { bottom: r.bottom }, after: { bottom: r2.bottom, left: r2.left }, secBottom: sec.getBoundingClientRect().bottom };
+  const r2 = btn.getBoundingClientRect();
+  btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  return { before: { bottom: r.bottom }, after: { bottom: r2.bottom, left: r2.left } };
 })()`, true);
 await sleep(500);
 

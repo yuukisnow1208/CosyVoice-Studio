@@ -5,26 +5,41 @@ export function fmtDur(sec: number): string {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-export function ago(ts: number): string {
-  const m = Math.floor((Date.now() - ts) / 60000);
-  if (m < 1) return '刚刚';
-  if (m < 60) return `${m} 分钟前`;
-  if (m < 1440) return `${Math.floor(m / 60)} 小时前`;
-  return `${Math.floor(m / 1440)} 天前`;
-}
-
 export function clock(ts: number): string {
   const d = new Date(ts);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export type DayBucket = '今天' | '昨天' | '更早';
+const pad2 = (n: number): string => String(n).padStart(2, '0');
 
-export function dayBucket(ts: number): DayBucket {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const todayStart = start.getTime();
-  if (ts >= todayStart) return '今天';
-  if (ts >= todayStart - 86_400_000) return '昨天';
-  return '更早';
+/** Local calendar day key, YYYY-MM-DD. Never UTC: a record belongs to the day
+ *  the user saw on their own clock. */
+export function dayKey(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export function parseDayKey(key: string): Date {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+export function shiftDayKey(key: string, delta: number): string {
+  const d = parseDayKey(key);
+  d.setDate(d.getDate() + delta);
+  return dayKey(d.getTime());
+}
+
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+/** Exact heading for one calendar day, e.g. "2026年12月15日 · 周二". */
+export function dayTitle(key: string): string {
+  const d = parseDayKey(key);
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 · ${WEEKDAYS[d.getDay()]}`;
+}
+
+/** Absolute timestamp for places without a date heading (drawer, tooltips). */
+export function fmtDateTime(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${clock(ts)}`;
 }

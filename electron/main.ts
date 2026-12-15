@@ -24,6 +24,45 @@ let serverProc: ChildProcess | null = null;
 let serverAlive = false;
 let tray: Tray | null = null;
 let quitting = false;
+
+type CloseAction = 'minimize' | 'quit';
+interface ClosePrefs { action: CloseAction; asked: boolean }
+let closePrefs: ClosePrefs = { action: 'minimize', asked: false };
+
+function closePrefsFile(): string {
+  return path.join(userDir(), 'desktop-prefs.json');
+}
+
+function loadClosePrefs(): void {
+  try {
+    const raw = JSON.parse(fs.readFileSync(closePrefsFile(), 'utf-8')) as { close_action?: unknown; close_asked?: unknown };
+    closePrefs = {
+      action: raw.close_action === 'quit' ? 'quit' : 'minimize',
+      asked: raw.close_asked === true,
+    };
+  } catch {
+    closePrefs = { action: 'minimize', asked: false };
+  }
+}
+
+function saveClosePrefs(next: ClosePrefs): ClosePrefs {
+  closePrefs = next;
+  try {
+    fs.mkdirSync(userDir(), { recursive: true });
+    let doc: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(closePrefsFile(), 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) doc = parsed as Record<string, unknown>;
+    } catch { /* first write */ }
+    fs.writeFileSync(
+      closePrefsFile(),
+      JSON.stringify({ ...doc, close_action: next.action, close_asked: next.asked }, null, 2),
+    );
+  } catch (e) {
+    console.error('[main] failed to save close preference', e);
+  }
+  return closePrefs;
+}
 // last python failure, surfaced in Settings so "后端离线" is never a mystery
 let lastBackendError = '';
 let backendLogFile = '';
@@ -462,6 +501,21 @@ function createWindow() {
     // become unreachable with no window and no icon.
     if (quitting || !tray) return;
     e.preventDefault();
+    if (!closePrefs.asked) {
+      // First close: let the renderer show the app's own dialog and remember
+      // the answer. Until a choice is saved, repeated clicks keep asking.
+      // Restore first in case the window was closed from a minimized state.
+      win?.show();
+      if (win?.isMinimized()) win?.restore();
+      win?.focus();
+      win?.webContents.send('window:close-ask');
+      return;
+    }
+    if (closePrefs.action === 'quit') {
+      quitting = true;
+      app.quit();
+      return;
+    }
     win?.hide();
   });
   win.on('show', () => win?.webContents.send('server:state', serverStatePayload()));
@@ -476,6 +530,23 @@ function createWindow() {
 ipcMain.handle('win:minimize', () => win?.minimize());
 ipcMain.handle('win:maximize', () => (win?.isMaximized() ? win?.unmaximize() : win?.maximize()));
 ipcMain.handle('win:close', () => win?.close());
+ipcMain.handle('win:closePrefs', () => closePrefs);
+ipcMain.handle('win:setCloseAction', (_e, action: unknown) => {
+  if (action !== 'minimize' && action !== 'quit') return closePrefs;
+  return saveClosePrefs({ action, asked: true });
+});
+ipcMain.handle('win:answerCloseAsk', (_e, action: unknown) => {
+  if (action === 'minimize' || action === 'quit') {
+    saveClosePrefs({ action, asked: true });
+    if (action === 'quit') {
+      quitting = true;
+      app.quit();
+    } else {
+      win?.hide();
+    }
+  }
+  return closePrefs;
+});
 
 // ---- auxiliary panels -------------------------------------------------------
 // 语气 and the 对外服务 cards open as independent windows: the pages that carry
@@ -511,7 +582,7 @@ function openPanel(kind: PanelKind, section?: string, opts?: { pin?: boolean; da
     frame: false,
     resizable: true,
     maximizable: false,
-    backgroundColor: opts?.dark ? '#121316' : '#FFFFFF',
+    backgroundColor: opts?.dark ? '#0E1013' : '#FFFFFF',
     titleBarStyle: 'hidden',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1674,11 +1745,15 @@ function trayIconPath(): string {
   return fs.existsSync(dev) ? dev : packaged;
 }
 
+let uiLang: 'zh' | 'en' = 'zh';
+
 function rebuildTrayMenu(): void {
   if (!tray) return;
+  const en = uiLang === 'en';
+  const elapsed = startStartedAt ? ` ${Math.round((Date.now() - startStartedAt) / 1000)}s` : '…';
   const menu = Menu.buildFromTemplate([
     {
-      label: '显示主窗口',
+      label: en ? 'Show Main Window' : '显示主窗口',
       click: () => {
         if (!win || win.isDestroyed()) createWindow();
         win?.show();
@@ -1688,23 +1763,25 @@ function rebuildTrayMenu(): void {
     { type: 'separator' },
     {
       label: serverPhase === 'starting'
-        ? `推理服务：启动中${startStartedAt ? ` ${Math.round((Date.now() - startStartedAt) / 1000)}s` : '…'}`
-        : serverAlive ? '推理服务：运行中' : '推理服务：已停止',
+        ? (en ? `Inference Service: starting${elapsed}` : `推理服务：启动中${elapsed}`)
+        : serverAlive
+          ? (en ? 'Inference Service: running' : '推理服务：运行中')
+          : (en ? 'Inference Service: stopped' : '推理服务：已停止'),
       enabled: false,
     },
     {
-      label: '开始推理服务',
+      label: en ? 'Start Inference Service' : '开始推理服务',
       enabled: !serverAlive && serverPhase !== 'starting',
       click: () => { void ensureServer(); },
     },
     {
-      label: '暂停推理服务',
+      label: en ? 'Pause Inference Service' : '暂停推理服务',
       enabled: serverAlive,
       click: () => { stopServer(); },
     },
     { type: 'separator' },
     {
-      label: '退出 CosyVoice Studio',
+      label: en ? 'Quit CosyVoice Studio' : '退出 CosyVoice Studio',
       click: () => {
         quitting = true;
         app.quit();
@@ -1713,11 +1790,18 @@ function rebuildTrayMenu(): void {
   ]);
   tray.setContextMenu(menu);
   tray.setToolTip(serverAlive
-    ? 'CosyVoice Studio · 推理服务运行中'
+    ? (en ? 'CosyVoice Studio · Inference service running' : 'CosyVoice Studio · 推理服务运行中')
     : serverPhase === 'starting'
-      ? 'CosyVoice Studio · 推理服务启动中…'
-      : 'CosyVoice Studio · 服务已停止');
+      ? (en ? 'CosyVoice Studio · Inference service starting…' : 'CosyVoice Studio · 推理服务启动中…')
+      : (en ? 'CosyVoice Studio · Service stopped' : 'CosyVoice Studio · 服务已停止'));
 }
+
+ipcMain.on('app:setLang', (_e, lang: unknown) => {
+  const next: 'zh' | 'en' = lang === 'en' ? 'en' : 'zh';
+  if (next === uiLang) return;
+  uiLang = next;
+  rebuildTrayMenu();
+});
 
 function createTray(): void {
   if (tray) return;
@@ -1760,6 +1844,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     cleanStaleInstallers();
+    loadClosePrefs();
     createWindow();
     createTray();
     // Start immediately — the renderer reads the phase from server:state, so it

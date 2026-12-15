@@ -280,6 +280,9 @@ export function AboutPage() {
               />
             )}
           </div>
+          {lanMode && (
+            <p className="about-note">{`局域网设备用上面的地址访问；本机始终可用 http://127.0.0.1:${servicePort}`}</p>
+          )}
         </section>
         </div>
 

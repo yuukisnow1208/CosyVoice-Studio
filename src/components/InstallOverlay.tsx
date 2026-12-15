@@ -1,4 +1,5 @@
-import { Check, TriangleAlert, CircleX } from 'lucide-react';
+import { useEffect } from 'react';
+import { Check, TriangleAlert, CircleX, AppWindow, Minimize2, Power } from 'lucide-react';
 import { useStudio } from '../store';
 
 const R = 46;
@@ -39,6 +40,54 @@ export function InstallOverlay() {
         {job.phase === 'starting' && (
           <div className="install-dots" aria-hidden="true"><i /><i /><i /></div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** One-time prompt shown by the main process the first time the main window
+ *  is closed: ask whether closing should hide to tray or quit the app. */
+export function ClosePrompt({ onChoose }: { onChoose: (action: 'minimize' | 'quit' | 'cancel') => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onChoose('cancel');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onChoose]);
+
+  return (
+    <div className="ovl-mask dialog-ovl" role="dialog" aria-modal="true" aria-labelledby="close-prompt-title">
+      <div className="ovl-card dialog-card close-prompt">
+        <div className="dialog-mark info" aria-hidden="true">
+          <AppWindow size={24} />
+        </div>
+        <b className="dialog-title" id="close-prompt-title">关闭窗口时</b>
+        <p className="dialog-msg">
+          要关闭到最小化，还是直接退出软件？{'\n'}选择后会记住，可在「设置 → 窗口与关闭」中修改。
+        </p>
+        <div className="close-prompt-opts">
+          <button type="button" className="close-prompt-opt" autoFocus onClick={() => onChoose('minimize')}>
+            <span className="set-mode-icon"><Minimize2 size={20} /></span>
+            <span className="set-mode-txt">
+              <b>关闭到最小化</b>
+              <span>隐藏到系统托盘，推理服务继续在后台运行</span>
+            </span>
+          </button>
+          <button type="button" className="close-prompt-opt" onClick={() => onChoose('quit')}>
+            <span className="set-mode-icon"><Power size={20} /></span>
+            <span className="set-mode-txt">
+              <b>退出软件</b>
+              <span>直接退出软件，同时停止推理服务</span>
+            </span>
+          </button>
+        </div>
+        <div className="dialog-actions">
+          <button type="button" className="cs-text" onClick={() => onChoose('cancel')}>取消</button>
+        </div>
       </div>
     </div>
   );

@@ -22,6 +22,8 @@ import type {
 } from './cloud/contract';
 import type { CheckItem, SharePreview } from './voicePackage';
 
+type CloseAction = 'minimize' | 'quit';
+
 const cloud: CloudBridge = {
   config: () => ipcRenderer.invoke('cloud:config') as Promise<CloudConfig>,
   setSecret: (id: SecretId, value: string | null) =>
@@ -87,6 +89,7 @@ contextBridge.exposeInMainWorld('studio', {
   app: {
     relaunch: () => ipcRenderer.invoke('app:relaunch'),
     showWindow: () => ipcRenderer.invoke('window:show'),
+    setLang: (lang: 'zh' | 'en') => ipcRenderer.send('app:setLang', lang),
     info: () => ipcRenderer.invoke('app:info') as Promise<{
       name: string; version: string; packaged: boolean;
       electron: string; chrome: string; node: string; v8: string;
@@ -102,6 +105,18 @@ contextBridge.exposeInMainWorld('studio', {
     minimize: () => ipcRenderer.invoke('win:minimize'),
     maximize: () => ipcRenderer.invoke('win:maximize'),
     close: () => ipcRenderer.invoke('win:close'),
+    closePrefs: () => ipcRenderer.invoke('win:closePrefs') as Promise<{ action: CloseAction; asked: boolean }>,
+    setCloseAction: (action: CloseAction) =>
+      ipcRenderer.invoke('win:setCloseAction', action) as Promise<{ action: CloseAction; asked: boolean }>,
+    answerCloseAsk: (action: CloseAction | 'cancel') =>
+      ipcRenderer.invoke('win:answerCloseAsk', action) as Promise<{ action: CloseAction; asked: boolean }>,
+    onCloseAsk: (cb: () => void) => {
+      const handler = () => cb();
+      ipcRenderer.on('window:close-ask', handler);
+      return () => {
+        ipcRenderer.removeListener('window:close-ask', handler);
+      };
+    },
     onMaximized: (cb: (max: boolean) => void) => {
       ipcRenderer.on('window:maximized', (_e, v) => cb(v));
     },

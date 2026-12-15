@@ -223,13 +223,14 @@ await sleep(700);
 await shot('s-clone.png');
 
 // 对外服务 — the panel bridge only exists in Electron; stub it so the preview
-// note does not end up in the README
-await bootMain('stream', `
+// note does not end up in the README. The sub-page opens from 合成's own row.
+await bootMain('synth', `
   window.studio = Object.assign(window.studio || {}, {
     panel: { open: async () => ({ ok: true }) },
   });
 `);
-await sleep(300);
+await evaluate(`(() => { document.querySelector('[data-service-entry]')?.click(); return true; })()`, true);
+await sleep(600);
 await shot('s-stream.png');
 
 // 云端合成（火山引擎）
@@ -276,10 +277,16 @@ await shot('s-polish.png');
 // 设置 · 云端服务（含语音识别卡）
 await bootMain('settings', '', 1240);
 await evaluate(`(() => {
+  const tab = [...document.querySelectorAll('.st-tab')].find((b) => b.textContent.trim() === '云端服务');
+  tab?.click();
+  return true;
+})()`);
+await sleep(450);
+await evaluate(`(() => {
   const main = document.querySelector('.cs-main');
-  const block = document.querySelector('.cloud-cards')?.closest('.set-block');
-  if (main && block) main.scrollTop = block.offsetTop - 20;
-  return block ? block.offsetTop : -1;
+  const block = document.querySelector('.cloud-cards');
+  if (main && block) main.scrollTop = Math.max(0, block.getBoundingClientRect().top + main.scrollTop - 100);
+  return true;
 })()`);
 await sleep(500);
 await shot('s-cloud.png');

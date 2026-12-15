@@ -2,7 +2,7 @@ import { X, Play, Pause, Download, Trash2 } from 'lucide-react';
 import { useEffect } from 'react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
-import { fmtDur, ago } from '../historyFormat';
+import { fmtDur, fmtDateTime } from '../historyFormat';
 
 export function HistoryDrawer() {
   const {
@@ -45,7 +45,7 @@ export function HistoryDrawer() {
                   <b>{h.text}</b>
                   <span>
                     {h.kind === 'vc' && <em className="hist-kind">语音转换</em>}
-                    {h.voiceName} · {fmtDur(h.duration)} · {ago(h.createdAt)}
+                    {h.voiceName} · {fmtDur(h.duration)} · {fmtDateTime(h.createdAt)}
                   </span>
                 </span>
                 <button className="cs-iconbtn" aria-label={playing ? '暂停' : '重播'}

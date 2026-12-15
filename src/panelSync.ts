@@ -17,7 +17,9 @@ type PanelMsg =
   | { t: 'metrics:req' }
   | { t: 'metrics:state'; metrics: GenMetrics | null }
   | { t: 'theme:req' }
-  | { t: 'theme'; theme: 'light' | 'dark' };
+  | { t: 'theme'; theme: 'light' | 'dark' }
+  | { t: 'lang:req' }
+  | { t: 'lang'; lang: 'zh' | 'en' };
 
 type Role = 'main' | 'panel';
 type PanelKind = 'tone' | 'stream';
@@ -97,13 +99,23 @@ export function initPanelBridge(role: Role, kind?: PanelKind): () => void {
         }
         break;
       case 'theme:req':
-        if (role === 'main') send({ t: 'theme', theme: useStudio.getState().theme });
+        if (role === 'main') {
+          send({ t: 'theme', theme: useStudio.getState().theme });
+        }
         break;
       case 'theme':
         // panels follow the main window live; the native window background was
         // only set once at creation
         if (role === 'panel' && (msg.theme === 'light' || msg.theme === 'dark')) {
           useStudio.setState({ theme: msg.theme });
+        }
+        break;
+      case 'lang:req':
+        if (role === 'main') send({ t: 'lang', lang: useStudio.getState().lang });
+        break;
+      case 'lang':
+        if (role === 'panel' && (msg.lang === 'zh' || msg.lang === 'en')) {
+          useStudio.setState({ lang: msg.lang });
         }
         break;
       default:
@@ -114,6 +126,7 @@ export function initPanelBridge(role: Role, kind?: PanelKind): () => void {
   if (role === 'panel' && kind === 'tone') send({ t: 'tone:hello' });
   if (role === 'panel' && kind === 'stream') send({ t: 'metrics:req' });
   if (role === 'panel') send({ t: 'theme:req' });
+  if (role === 'panel') send({ t: 'lang:req' });
 
   const unsub = useStudio.subscribe((s, prev) => {
     if (muted) return;
@@ -129,6 +142,9 @@ export function initPanelBridge(role: Role, kind?: PanelKind): () => void {
     }
     if (role === 'main' && s.theme !== prev.theme) {
       send({ t: 'theme', theme: s.theme });
+    }
+    if (role === 'main' && s.lang !== prev.lang) {
+      send({ t: 'lang', lang: s.lang });
     }
   });
 

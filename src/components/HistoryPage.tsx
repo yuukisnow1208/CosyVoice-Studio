@@ -1,61 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search, Play, Pause, Download, Trash2, Repeat, History, X, FolderDown, FileText,
   CheckSquare, Square, ListChecks, ChevronDown,
 } from 'lucide-react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
-import { fmtDur, ago, clock, dayBucket, type DayBucket } from '../historyFormat';
+import { fmtDur, clock, dayKey, dayTitle, fmtDateTime } from '../historyFormat';
 import type { HistoryItem } from '../types';
 import { HelpTip } from './HelpTip';
 import { Collapse } from './Collapse';
 import { Dropdown } from './Dropdown';
-
-const GROUP_ORDER: DayBucket[] = ['今天', '昨天', '更早'];
-
-type RangeKey = 'all' | 'today' | '7d' | '30d';
-const RANGE_LABEL: Record<RangeKey, string> = {
-  all: '全部时间',
-  today: '今天',
-  '7d': '近 7 天',
-  '30d': '近 30 天',
-};
-
-function rangeStart(key: RangeKey): number {
-  if (key === 'all') return 0;
-  if (key === 'today') {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  }
-  return Date.now() - (key === '7d' ? 7 : 30) * 86_400_000;
-}
-
-type ExpKey = 'all' | 'pending' | 'done';
-const EXP_LABEL: Record<ExpKey, string> = {
-  all: '全部导出状态',
-  pending: '未导出',
-  done: '已导出',
-};
+import { DateFilter } from './DateFilter';
 
 export function HistoryPage() {
   const {
     history, removeHistory, clearHistory, setView, voices, selectVoice, setText,
     setEngine, setVolcParams, setAliParams, setMinimaxParams, setSynthMode, showDialog,
     histId, histPlaying, histProgress, histElapsed, histDuration, histError,
-    toggleHistoryPlay, stopHistory, downloadHistory, exportHistory, exportFile, markExported,
+    toggleHistoryPlay, stopHistory, downloadHistory, exportHistory, exportFile,
   } = useStudio();
   const [q, setQ] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [voiceFilter, setVoiceFilter] = useState('all');
   const [chipFilter, setChipFilter] = useState('all');
-  const [range, setRange] = useState<RangeKey>('all');
-  const [expFilter, setExpFilter] = useState<ExpKey>('all');
+  const [dateFilter, setDateFilter] = useState<string[]>([]);
   const [exporting, setExporting] = useState(false);
-  // day buckets fold like the service-page panes; the set is remembered locally
+  // date groups fold like the service-page panes; the set is remembered locally
   const [folded, setFolded] = useState<Set<string>>(() => {
-    try { return new Set(JSON.parse(localStorage.getItem('cosy-hist-folded') || '[]')); }
-    catch { return new Set(); }
+    try {
+      const keys = JSON.parse(localStorage.getItem('cosy-hist-folded') || '[]');
+      return new Set(Array.isArray(keys) ? keys.filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(String(k))) : []);
+    } catch { return new Set(); }
   });
   const toggleFold = (key: string) => {
     setFolded((prev) => {
@@ -66,8 +42,10 @@ export function HistoryPage() {
     });
   };
   const [note, setNote] = useState('');
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [textFormat, setTextFormat] = useState<'csv' | 'json'>('csv');
+  const [rowMenu, setRowMenu] = useState<{ id: string; left: number; top: number } | null>(null);
+  const rowMenuRef = useRef<HTMLDivElement | null>(null);
 
   // ---- multi-select mode -----------------------------------------------------
   // Batch export used to be all-or-nothing for the current filter. Selection
@@ -83,23 +61,36 @@ export function HistoryPage() {
     });
   };
   const exitSelMode = () => { setSelMode(false); setSel(new Set()); };
-  const exportIds = (): string[] =>
-    selMode && sel.size > 0 ? [...sel] : filtered.map((h) => h.id);
 
-  // Close the transcript menu on any click outside it (or on Escape).
+  // Close the per-row transcript menu on outside click, Escape or page scroll.
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!rowMenu) return;
     const onDown = (e: MouseEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+      const t = e.target as Element | null;
+      if (rowMenuRef.current?.contains(t as Node)) return;
+      if (t?.closest?.(`[data-row-export="${rowMenu.id}"]`)) return;
+      setRowMenu(null);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setRowMenu(null); };
+    const onScroll = () => setRowMenu(null);
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
+    document.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onScroll);
     return () => {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
+      document.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
     };
-  }, [menuOpen]);
+  }, [rowMenu]);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !exporting) setExportOpen(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [exportOpen, exporting]);
 
   // Voices that actually appear in the history, most used first.
   const voiceOptions = useMemo(() => {
@@ -121,13 +112,11 @@ export function HistoryPage() {
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const since = rangeStart(range);
-    return history.filter((h) => {
-      if (since && h.createdAt < since) return false;
+    const days = dateFilter.length ? new Set(dateFilter) : null;
+    return [...history].sort((a, b) => b.createdAt - a.createdAt).filter((h) => {
+      if (days && !days.has(dayKey(h.createdAt))) return false;
       if (voiceFilter !== 'all' && h.voiceId !== voiceFilter) return false;
       if (chipFilter !== 'all' && !h.chips.includes(chipFilter)) return false;
-      if (expFilter === 'pending' && h.exportedAt) return false;
-      if (expFilter === 'done' && !h.exportedAt) return false;
       if (!needle) return true;
       return (
         h.text.toLowerCase().includes(needle) ||
@@ -135,19 +124,34 @@ export function HistoryPage() {
         h.chips.join(' ').toLowerCase().includes(needle)
       );
     });
-  }, [history, q, voiceFilter, chipFilter, range, expFilter]);
+  }, [history, q, voiceFilter, chipFilter, dateFilter]);
 
-  const exportedCount = useMemo(() => history.filter((h) => h.exportedAt).length, [history]);
+  const scopeItems = useMemo(
+    () => (selMode && sel.size > 0 ? history.filter((h) => sel.has(h.id)) : filtered),
+    [selMode, sel, history, filtered],
+  );
+
+  const openRowMenu = (id: string, btn: HTMLElement) => {
+    if (rowMenu?.id === id) { setRowMenu(null); return; }
+    const r = btn.getBoundingClientRect();
+    const w = 264, h = 92, m = 12;
+    const left = Math.max(m, Math.min(r.right - w, window.innerWidth - w - m));
+    let top = r.bottom + 6;
+    if (top + h > window.innerHeight - m) top = Math.max(m, r.top - h - 6);
+    setRowMenu({ id, left, top });
+  };
 
   const groups = useMemo(() => {
-    const map = new Map<DayBucket, HistoryItem[]>();
+    const map = new Map<string, HistoryItem[]>();
     filtered.forEach((h) => {
-      const k = dayBucket(h.createdAt);
+      const k = dayKey(h.createdAt);
       const arr = map.get(k) || [];
       arr.push(h);
       map.set(k, arr);
     });
-    return GROUP_ORDER.filter((k) => map.has(k)).map((k) => ({ key: k, items: map.get(k)! }));
+    return [...map.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([key, items]) => ({ key, title: dayTitle(key), items }));
   }, [filtered]);
 
   const totalSec = history.reduce((a, h) => a + (h.duration || 0), 0);
@@ -191,18 +195,12 @@ export function HistoryPage() {
     setQ('');
     setVoiceFilter('all');
     setChipFilter('all');
-    setRange('all');
-    setExpFilter('all');
+    setDateFilter([]);
   };
 
   // Transcript side-car: CSV for spreadsheets (BOM so Excel detects UTF-8),
   // JSON for scripts that want the full record.
-  const exportText = async (kind: 'csv' | 'json') => {
-    setMenuOpen(false);
-    const list = selMode && sel.size > 0
-      ? history.filter((h) => sel.has(h.id))
-      : filtered;
-    if (list.length === 0) return;
+  const buildTranscript = (list: HistoryItem[], kind: 'csv' | 'json') => {
     const pad = (n: number) => String(n).padStart(2, '0');
     const d = new Date();
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
@@ -253,9 +251,43 @@ export function HistoryPage() {
         })),
       }, null, 2);
     }
-    const ok = await exportFile(name, text, kind === 'csv' ? 'text/csv;charset=utf-8' : 'application/json');
-    if (ok) markExported(list.map((h) => h.id));
-    setNote(ok ? `已导出 ${list.length} 条为 ${kind.toUpperCase()}` : '已取消导出');
+    const mime = kind === 'csv' ? 'text/csv;charset=utf-8' : 'application/json';
+    return { name, text, mime };
+  };
+
+  const saveTranscript = async (list: HistoryItem[], kind: 'csv' | 'json'): Promise<boolean> => {
+    const { name, text, mime } = buildTranscript(list, kind);
+    return exportFile(name, text, mime);
+  };
+
+  const exportRowText = async (h: HistoryItem, kind: 'csv' | 'json') => {
+    setRowMenu(null);
+    setNote('');
+    const ok = await saveTranscript([h], kind);
+    setNote(ok ? `已导出 1 条为 ${kind.toUpperCase()}` : '已取消导出');
+  };
+
+  const runExport = async (mode: 'audio' | 'text' | 'all') => {
+    const list = scopeItems;
+    if (list.length === 0 || exporting) return;
+    setExportOpen(false);
+    setExporting(true);
+    setNote('');
+    const fmt = textFormat.toUpperCase();
+    let audioNote = '';
+    if (mode === 'audio' || mode === 'all') {
+      const r = await exportHistory(list.map((h) => h.id));
+      if (r.canceled) { setExporting(false); setNote('已取消导出'); return; }
+      audioNote = r.failed ? `已导出 ${r.ok} 条，${r.failed} 条音频缺失` : `已导出 ${r.ok} 条 WAV`;
+      if (mode === 'audio') { setExporting(false); setNote(audioNote); return; }
+    }
+    const ok = await saveTranscript(list, textFormat);
+    setExporting(false);
+    if (mode === 'all') {
+      setNote(`${audioNote}，${ok ? `文本已导出为 ${fmt}` : '已取消文本导出'}`);
+    } else {
+      setNote(ok ? `已导出 ${list.length} 条为 ${fmt}` : '已取消导出');
+    }
   };
 
   return (
@@ -266,12 +298,11 @@ export function HistoryPage() {
             合成历史
             <HelpTip
               label="合成历史：查看说明"
-              text="音频保存在本机用户目录，可随时重播或导出（TXT / JSON / CSV）。上方筛选可按音色、指令、时间和导出状态（用来找出还没备份的记录）组合使用。"
+              text="音频保存在本机用户目录，可随时重播或导出（CSV / JSON）。上方筛选可按音色、指令、具体日期（支持多选）组合使用；记录按日历日期分组，每天折叠状态单独记忆。"
             />
           </h1>
           <p className="hist-sub">
             共 {history.length} 条 · 累计 {fmtDur(totalSec)}
-            {history.length > exportedCount && <> · <b className="hist-sub-filter">未导出 {history.length - exportedCount} 条</b></>}
             {filtered.length !== history.length && <> · <b className="hist-sub-filter">当前筛选 {filtered.length} 条</b></>}
           </p>
         </div>
@@ -304,24 +335,7 @@ export function HistoryPage() {
             />
           )}
 
-          <Dropdown
-            value={range}
-            ariaLabel="按时间筛选"
-            onChange={(v) => setRange(v as RangeKey)}
-            options={(Object.keys(RANGE_LABEL) as RangeKey[]).map((k) => ({ value: k, label: RANGE_LABEL[k] }))}
-          />
-
-          {history.length > 0 && (
-            <Dropdown
-              value={expFilter}
-              ariaLabel="按导出状态筛选"
-              onChange={(v) => setExpFilter(v as ExpKey)}
-              options={(Object.keys(EXP_LABEL) as ExpKey[]).map((k) => ({
-                value: k,
-                label: k === 'pending' ? `未导出（${history.length - exportedCount}）` : k === 'done' ? `已导出（${exportedCount}）` : EXP_LABEL[k],
-              }))}
-            />
-          )}
+          <DateFilter value={dateFilter} onChange={setDateFilter} />
 
           {history.length > 0 && (
             <button
@@ -336,37 +350,12 @@ export function HistoryPage() {
 
           {history.length > 0 && (
             <button className="cs-tonal sm hist-export"
-              disabled={exporting || (selMode ? sel.size === 0 : filtered.length === 0)}
-              onClick={async () => {
-                setExporting(true);
-                setNote('');
-                const r = await exportHistory(exportIds());
-                setExporting(false);
-                if (r.canceled) { setNote('已取消导出'); return; }
-                setNote(r.failed
-                  ? `已导出 ${r.ok} 条，${r.failed} 条音频缺失`
-                  : `已导出 ${r.ok} 条 WAV`);
-              }}>
+              disabled={exporting || scopeItems.length === 0}
+              aria-haspopup="dialog" aria-expanded={exportOpen}
+              onClick={() => { setRowMenu(null); setExportOpen(true); }}>
               <FolderDown size={14} />
-              {exporting ? '导出中…' : `导出 ${selMode ? sel.size : filtered.length} 条`}
+              {exporting ? '导出中…' : `导出 ${scopeItems.length} 条`}
             </button>
-          )}
-
-          {history.length > 0 && (
-            <div className="hist-export-wrap" ref={menuRef}>
-              <button className="cs-ghost sm" disabled={filtered.length === 0}
-                aria-haspopup="menu" aria-expanded={menuOpen}
-                onClick={() => setMenuOpen((v) => !v)}>
-                <FileText size={14} />
-                导出文本
-              </button>
-              {menuOpen && (
-                <div className="hist-menu" role="menu">
-                  <button role="menuitem" onClick={() => void exportText('csv')}>CSV · 表格（Excel 可直接打开）</button>
-                  <button role="menuitem" onClick={() => void exportText('json')}>JSON · 含音色/指令/时长</button>
-                </div>
-              )}
-            </div>
           )}
 
           {history.length > 0 && (
@@ -418,7 +407,7 @@ export function HistoryPage() {
       {history.length > 0 && filtered.length === 0 && (
         <div className="empty-tip">
           {q ? `没有匹配「${q}」的记录` : '当前筛选条件下没有记录'}
-          {(q || voiceFilter !== 'all' || chipFilter !== 'all' || range !== 'all' || expFilter !== 'all') && (
+          {(q || voiceFilter !== 'all' || chipFilter !== 'all' || dateFilter.length > 0) && (
             <button className="cs-text" style={{ marginLeft: 8 }} onClick={resetFilters}>重置筛选</button>
           )}
         </div>
@@ -429,14 +418,22 @@ export function HistoryPage() {
           <div
             className="hist-group-head"
             role="button"
+            tabIndex={0}
             aria-expanded={!folded.has(g.key)}
             onClick={() => toggleFold(g.key)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggleFold(g.key);
+              }
+            }}
           >
-            <b>{g.key}</b>
+            <b>{g.title}</b>
             <span>{g.items.length} 条</span>
             <button
               className={`fold-btn ${folded.has(g.key) ? '' : 'open'}`}
-              aria-label={folded.has(g.key) ? `展开 ${g.key}` : `折叠 ${g.key}`}
+              aria-label={folded.has(g.key) ? `展开 ${g.title}` : `折叠 ${g.title}`}
               onClick={(e) => { e.stopPropagation(); toggleFold(g.key); }}
             >
               <ChevronDown size={16} />
@@ -469,7 +466,7 @@ export function HistoryPage() {
                     </span>
                   </button>
 
-                  <div className="hist-main" onClick={() => void toggleHistoryPlay(h.id)}>
+                  <div className="hist-main">
                     <div className="hist-text" title={h.text}>{h.text}</div>
                     <div className="hist-meta">
                       {h.kind === 'vc' && <span className="hist-kind">语音转换</span>}
@@ -480,10 +477,7 @@ export function HistoryPage() {
                       <span>{fmtDur(h.duration)}</span>
                       {h.kind === 'vc' && h.segments ? <span>{h.segments} 段</span> : null}
                       {h.chips.length > 0 && <span className="hist-chips">{h.chips.join(' · ')}</span>}
-                      {h.exportedAt && (
-                        <span className="hist-exported" title={`已导出 · ${clock(h.exportedAt)}`}>已导出</span>
-                      )}
-                      <span>{clock(h.createdAt)} · {ago(h.createdAt)}</span>
+                      <span title={fmtDateTime(h.createdAt)}>{clock(h.createdAt)}</span>
                     </div>
                     {active && (
                       <div className="hist-player">
@@ -502,11 +496,29 @@ export function HistoryPage() {
                       title={h.kind === 'vc' ? '回到语音转语音（源语音需重新添加）' : '用同样内容再合成'}
                       onClick={() => reuse(h)}
                     ><Repeat size={15} /></button>
+                    <button className="cs-iconbtn"
+                      aria-label="导出文本" title="导出文本"
+                      data-row-export={h.id}
+                      aria-haspopup="menu" aria-expanded={rowMenu?.id === h.id}
+                      onClick={(e) => openRowMenu(h.id, e.currentTarget)}><FileText size={15} /></button>
                     <button className="cs-iconbtn" aria-label="下载 WAV" title="下载 WAV"
                       onClick={() => void downloadHistory(h.id)}><Download size={15} /></button>
                     <button className="cs-iconbtn" aria-label="删除" title="删除"
                       onClick={() => removeHistory(h.id)}><Trash2 size={15} /></button>
                   </div>
+                  {rowMenu?.id === h.id && createPortal(
+                    <div
+                      ref={rowMenuRef}
+                      className="hist-menu hist-row-menu"
+                      role="menu"
+                      aria-label="选择导出文本格式"
+                      style={{ position: 'fixed', left: rowMenu.left, top: rowMenu.top }}
+                    >
+                      <button role="menuitem" onClick={() => void exportRowText(h, 'csv')}>CSV · 表格（Excel 可直接打开）</button>
+                      <button role="menuitem" onClick={() => void exportRowText(h, 'json')}>JSON · 含音色/指令/时长</button>
+                    </div>,
+                    document.getElementById('app') ?? document.body,
+                  )}
                 </div>
               );
             })}
@@ -517,6 +529,63 @@ export function HistoryPage() {
 
       {histId && (
         <button className="hist-stop" onClick={stopHistory}>停止播放</button>
+      )}
+
+      {exportOpen && (
+        <div
+          className="ovl-mask dialog-ovl"
+          role="dialog"
+          aria-modal="true"
+          aria-label="导出合成历史"
+          onClick={() => { if (!exporting) setExportOpen(false); }}
+        >
+          <div className="ovl-card dialog-card hist-export-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="dialog-mark info" aria-hidden="true"><FolderDown size={24} /></div>
+            <b className="dialog-title">导出合成历史</b>
+            <p className="dialog-msg">{`将导出 ${scopeItems.length} 条记录，请选择导出内容。`}</p>
+            <div className="hist-format-row">
+              <span>文本格式</span>
+              <div className="hist-format-btns" role="radiogroup" aria-label="文本格式">
+                {(['csv', 'json'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    role="radio"
+                    aria-checked={textFormat === f}
+                    className={textFormat === f ? 'on' : ''}
+                    onClick={() => setTextFormat(f)}
+                  >{f.toUpperCase()}</button>
+                ))}
+              </div>
+            </div>
+            <div className="close-prompt-opts hist-export-opts">
+              <button type="button" className="close-prompt-opt" autoFocus onClick={() => void runExport('audio')}>
+                <span className="set-mode-icon"><Download size={20} /></span>
+                <span className="set-mode-txt">
+                  <b>导出语音</b>
+                  <span>{`仅导出 ${scopeItems.length} 条 WAV 音频`}</span>
+                </span>
+              </button>
+              <button type="button" className="close-prompt-opt" onClick={() => void runExport('text')}>
+                <span className="set-mode-icon"><FileText size={20} /></span>
+                <span className="set-mode-txt">
+                  <b>导出文本</b>
+                  <span>{`仅导出 ${scopeItems.length} 条文字记录（${textFormat.toUpperCase()}）`}</span>
+                </span>
+              </button>
+              <button type="button" className="close-prompt-opt" onClick={() => void runExport('all')}>
+                <span className="set-mode-icon"><FolderDown size={20} /></span>
+                <span className="set-mode-txt">
+                  <b>全部导出</b>
+                  <span>{`同时导出 ${scopeItems.length} 条 WAV 音频和 ${textFormat.toUpperCase()} 文本`}</span>
+                </span>
+              </button>
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="cs-text" disabled={exporting} onClick={() => setExportOpen(false)}>取消</button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

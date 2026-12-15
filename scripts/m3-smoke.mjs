@@ -93,13 +93,17 @@ const seed = await evaluate(`(() => {
     models: [{ id: 'llm.rl.pt', label: 'CosyVoice3 · RL', file: 'llm.rl.pt', size_gb: 1.9 }, { id: 'llm.pt', label: 'CosyVoice3 · Base', file: 'llm.pt', size_gb: 1.9 }],
     health: { status: 'ok', model: 'llm.rl.pt', loaded: true, device: 'cuda', warmup: 'ready' },
     serverOnline: true, serverPhase: 'ready',
+    engines: [
+      { id: 'torch', label: 'PyTorch', hint: '使用 NVIDIA 独显（CUDA）加速，速度最快', available: true, reason: '' },
+      { id: 'openvino', label: 'OpenVINO', hint: '使用核显或 CPU，不占用独显', available: false, reason: '需要下载 OpenVINO 模型（2.7 GB）' },
+    ],
     devices: [{ id: 'auto', label: '自动选择', available: true }, { id: 'cuda:0', label: 'GPU 0', name: 'NVIDIA RTX 4070', available: true }],
     activeDevice: 'cuda', devicePref: 'auto', resident: 'cuda', keepMode: 'always',
     sysInfo: { os: 'Windows 11', cpu: { name: 'AMD Ryzen 7', cores: 16 }, ram_gb: 32, gpus: [{ index: 0, name: 'NVIDIA RTX 4070', vram_gb: 8, vram_used_gb: 6, vram_total_gb: 8, util_pct: 35 }], driver: '560.94', cuda_runtime: '12.1', rocm: '', pytorch: '2.5.1+cu121', onnxruntime: '1.19', torch_alloc_gb: 5.4 },
     serviceConfig: { tts_enabled: true, listen: 'local', port: 51701, configured_port: 51701, restart_required: false, auth_enabled: false, default_voice_id: '', urls: { local: 'http://127.0.0.1:51701', lan: '', lan_ip: '192.168.1.5' }, gen_defaults: { stream: true, speed: 1.0, top_k: 25, flow_steps: 10, max_ratio: 20, min_ratio: 2, sent_min_len: 18, text_frontend: true } },
     history: [
       { id: 'h1', voiceId: 'v1', voiceName: '温柔女声', hue: 24, art: 'bars', text: '收到好友从远方寄来的生日礼物，那份意外的惊喜让我心中充满了甜蜜的快乐。', chips: ['开心'], duration: 6, createdAt: Date.now() - 3600000 },
-      { id: 'h2', voiceId: 'v2', voiceName: '磁性男声', hue: 210, art: 'rings', text: '第二段合成记录，用来验证列表与筛选。', chips: ['语速慢'], duration: 4, createdAt: Date.now() - 90000000, exportedAt: Date.now() - 80000000 },
+      { id: 'h2', voiceId: 'v2', voiceName: '磁性男声', hue: 210, art: 'rings', text: '第二段合成记录，用来验证列表与筛选。', chips: ['语速慢'], duration: 4, createdAt: Date.now() - 90000000 },
     ],
     status: 'idle', hasAudio: true, waveBars: Array.from({ length: 48 }, (_, i) => 0.2 + 0.6 * Math.abs(Math.sin(i / 5))), timeLabel: '00:03 / 00:06',
     lastMetrics: { first_ms: 320, total_ms: 2100, duration: 6, rtf: 0.35 },
@@ -142,7 +146,7 @@ const anatomy = await evaluate(`(() => {
 })()`);
 
 if (anatomy.railWidth > 120) problems.push('rail is not compact: ' + anatomy.railWidth);
-if (anatomy.navCount !== 8) problems.push('expected 6 destinations + details + settings on the rail, got ' + anatomy.navCount);
+if (anatomy.navCount !== 6) problems.push('expected five work destinations + settings on the rail, got ' + anatomy.navCount);
 if (!anatomy.navLabels.includes('合成')) problems.push('composer destination missing from the rail: ' + anatomy.navLabels);
 // the rail tile sits on --shape-squircle (38%): proportional, so the 64px
 // fullscreen tile and the 58px short-window tile share one silhouette.
@@ -593,20 +597,45 @@ shots.push(await shot('32-m3-voice-picker.png'));
 await evaluate(`(() => { document.querySelector('.cs-cur').click(); return true; })()`, true);
 await sleep(300);
 
-// stream page: compact console of summary tiles; forms open elsewhere
-await evaluate(`(() => { window.__cosy.getState().setView('stream'); return true; })()`, true);
+// 对外服务 is a sub-page of 合成: pill tabs on top, selected form directly
+// below, shared master switch, no old tiles/accordion
+await evaluate(`(() => { window.__cosy.getState().setView('synth'); return true; })()`, true);
+await sleep(500);
+await evaluate(`(() => { document.querySelector('[data-service-entry]')?.click(); return true; })()`, true);
 await sleep(700);
-const stream = await evaluate(`(() => {
-  const tiles = [...document.querySelectorAll('.st-tile')];
+const service = await evaluate(`(() => {
+  const q = (s) => document.querySelector(s);
+  const wrap = q('.st-wrap.st-service');
+  const body = q('.st-service-body');
+  const mark = q('.st-tabs-mark');
+  const trail = q('.st-tabs-trail');
   return {
-    titles: tiles.map((t) => t.querySelector('.st-tile-txt b')?.textContent.trim() || ''),
-    summaries: tiles.map((t) => t.querySelector('.st-tile-txt span')?.textContent.trim() || ''),
+    opened: !!wrap,
+    view: window.__cosy.getState().view,
+    titles: [...document.querySelectorAll('.st-tab')].map((t) => t.textContent.trim()),
+    tiles: document.querySelectorAll('.st-tile').length,
     oldSecs: document.querySelectorAll('.st-sec').length,
-    master: !!document.querySelector('.st-master'),
-    masterPos: (() => { const m = document.querySelector('.st-master'); return m ? getComputedStyle(m).position : ''; })(),
-    reorderToggle: !!document.querySelector('.st-reorder-ctl'),
+    headTitle: q('.st-service-head > b')?.textContent.trim() || '',
+    bodyText: body?.textContent || '',
+    bodySwitches: body ? body.querySelectorAll('.cs-switch').length : 0,
+    cardRadius: q('.st-service-card') ? getComputedStyle(q('.st-service-card')).borderRadius : '',
+    master: !!q('.st-master.st-master-sm'),
+    masterPos: (() => { const m = q('.st-master'); return m ? getComputedStyle(m).position : ''; })(),
+    masterGap: (() => {
+      const tabs = q('.st-tabs');
+      const m = q('.st-master');
+      return tabs && m ? Math.round(m.getBoundingClientRect().top - tabs.getBoundingClientRect().bottom) : -1;
+    })(),
+    markOpacity: mark ? getComputedStyle(mark).opacity : '',
+    markBg: mark ? getComputedStyle(mark).backgroundColor : '',
+    activeTabColor: q('.st-tab.on') ? getComputedStyle(q('.st-tab.on')).color : '',
+    trail: !!trail,
+    h1Help: !!q('.st-service-title .cs-h1 .cs-help-btn'),
+    noScroll: q('.cs-main')?.classList.contains('no-scroll') || false,
+    wrapOver: wrap ? wrap.scrollHeight - wrap.clientHeight : -1,
+    bodyOver: body ? body.scrollHeight - body.clientHeight : -1,
     knobW: (() => {
-      const src = document.querySelector('.st-master .cs-switch');
+      const src = q('.st-master .cs-switch');
       if (!src) return 0;
       const c = src.cloneNode(true);
       c.classList.add('on');
@@ -617,57 +646,55 @@ const stream = await evaluate(`(() => {
       c.remove();
       return w;
     })(),
-    noScroll: document.querySelector('.cs-main')?.classList.contains('no-scroll') || false,
-    // the tiles are a launcher, not a stretched grid: cap the row height so a
-    // maximised window does not produce half-metre cards
-    tileH: (() => { const t = tiles[0]; return t ? Math.round(t.getBoundingClientRect().height) : -1; })(),
-    // the service page writes its own h1, so the gap under it is a real risk
-    titleGap: (() => {
-      const h = document.querySelector('.st-wrap > .cs-h1');
-      const m = document.querySelector('.st-master');
-      return h && m ? Math.round(m.getBoundingClientRect().top - h.getBoundingClientRect().bottom) : -1;
-    })(),
   };
 })()`);
 const wantTiles = ['API 入口', 'API 鉴权', '服务配置', '接入示例', '运行指标'];
-if (JSON.stringify(stream.titles) !== JSON.stringify(wantTiles))
-  problems.push('service console should show exactly the five summary tiles: ' + stream.titles);
-if (stream.oldSecs) problems.push('old accordion cards are still on the service page');
-if (!stream.master) problems.push('master switch missing from the service page');
-// the master switch must stay in the document flow: sticky left a see-through band
-if (stream.masterPos === 'sticky' || stream.masterPos === 'fixed') problems.push('master card should not stick: ' + stream.masterPos);
-if (stream.reorderToggle) problems.push('layout reorder toggle should be gone');
-if (stream.knobW !== 24) problems.push('switch handle does not grow to 24px when on: ' + stream.knobW);
-if (stream.titleGap < 16) problems.push('对外合成接口 sits too close under the page title: ' + stream.titleGap + 'px');
-if (!stream.noScroll) problems.push('service console should fit without a page scrollbar at this size');
-if (stream.tileH > 200) problems.push('service tiles stretch with the window instead of staying compact: ' + stream.tileH);
-shots.push(await shot('33-m3-stream.png'));
+if (!service.opened) problems.push('service sub-page did not open from the synth quick entry');
+if (service.view !== 'synth') problems.push('service sub-page should live inside 合成, got view ' + service.view);
+if (JSON.stringify(service.titles) !== JSON.stringify(wantTiles))
+  problems.push('service sub-page should show exactly the five pill tabs: ' + service.titles);
+if (service.tiles) problems.push('old service tiles are still rendered');
+if (service.oldSecs) problems.push('old accordion sections are still rendered');
+if (service.headTitle !== 'API 入口') problems.push('service sub-page did not open on API 入口: ' + service.headTitle);
+if (!service.bodyText.includes('流式输出') || !service.bodySwitches)
+  problems.push('first service tab does not show its form directly');
+if (service.cardRadius !== '28px') problems.push('service card is off the one radius: ' + service.cardRadius);
+if (!service.master) problems.push('shared master switch missing from the service sub-page');
+if (service.masterPos === 'sticky' || service.masterPos === 'fixed') problems.push('master card should not stick: ' + service.masterPos);
+if (service.masterGap < 6) problems.push('master switch tucks under the tab bar: ' + service.masterGap + 'px');
+if (service.knobW !== 24) problems.push('switch handle does not grow to 24px when on: ' + service.knobW);
+if (service.markOpacity !== '1') problems.push('service tab marker is not visible: ' + service.markOpacity);
+if (!service.trail) problems.push('service tab trail glow missing');
+if (!service.h1Help) problems.push('service sub-page heading lost its help affordance');
+if (!service.noScroll) problems.push('service sub-page should fit without a page scrollbar at this size');
+if (service.wrapOver > 2 || service.bodyOver > 2)
+  problems.push('service sub-page overflows at this size: wrap ' + service.wrapOver + ' body ' + service.bodyOver);
+shots.push(await shot('33-m3-service.png'));
 
-// a tile opens its form (browser preview replaces the desktop mini-window)
-await evaluate(`(() => { document.querySelector('.st-tile')?.click(); return true; })()`, true);
-await sleep(500);
-const stPanel = await evaluate(`(() => {
-  const p = document.querySelector('.st-panel-card');
-  if (!p) return { found: false };
+// tab switch: same slide indicator moved, form content swapped in place
+const firstMark = await evaluate(`document.querySelector('.st-tabs-mark')?.style.transform || ''`);
+await evaluate(`(() => { [...document.querySelectorAll('.st-tab')].find((t) => t.textContent.includes('服务配置'))?.click(); return true; })()`, true);
+await sleep(550);
+const serviceTab = await evaluate(`(() => {
+  const body = document.querySelector('.st-service-body');
   return {
-    found: true,
-    title: p.querySelector('.st-panel-head b')?.textContent.trim() || '',
-    streamRow: p.textContent.includes('流式输出'),
-    switches: p.querySelectorAll('.cs-switch').length,
-    radius: getComputedStyle(p).borderRadius,
+    head: document.querySelector('.st-service-head > b')?.textContent.trim() || '',
+    bodyText: body?.textContent || '',
+    mark: document.querySelector('.st-tabs-mark')?.style.transform || '',
+    bodyOver: body ? body.scrollHeight - body.clientHeight : -1,
   };
 })()`);
-if (!stPanel.found) problems.push('service tile did not open its form');
-else {
-  if (stPanel.title !== 'API 入口') problems.push('first service tile opened the wrong form: ' + stPanel.title);
-  if (!stPanel.streamRow) problems.push('API entry form lost its streaming switch');
-  if (!stPanel.switches) problems.push('API entry form has no switches');
-  if (stPanel.radius !== '28px') problems.push('service panel is off the one radius: ' + stPanel.radius);
-}
-shots.push(await shot('33b-m3-stream-panel.png'));
-await evaluate(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`, true);
-await sleep(250);
-if (await evaluate(`!!document.querySelector('.st-panel-card')`)) problems.push('Escape did not close the service panel');
+if (serviceTab.head !== '服务配置') problems.push('service tab switch did not change the card header: ' + serviceTab.head);
+if (!serviceTab.bodyText.includes('默认音色')) problems.push('service config tab did not show its own form');
+if (serviceTab.mark === firstMark) problems.push('service tab marker did not travel to the new tab');
+if (serviceTab.bodyOver > 2) problems.push('service config form overflows its card: ' + serviceTab.bodyOver);
+shots.push(await shot('33b-m3-service-config.png'));
+
+// back returns to the composer (the synth page state stays mounted)
+await evaluate(`(() => { document.querySelector('.st-back')?.click(); return true; })()`, true);
+await sleep(450);
+if (await evaluate(`!!document.querySelector('.st-wrap.st-service')`)) problems.push('back button did not leave the service sub-page');
+if (!(await evaluate(`!!document.querySelector('.synth-wrap')`))) problems.push('back button did not return to the synth composer');
 
 // clone page
 await evaluate(`(() => { window.__cosy.getState().setView('clone'); return true; })()`, true);
@@ -685,10 +712,7 @@ shots.push(await shot('34-m3-clone.png'));
 await evaluate(`(() => { window.__cosy.getState().setView('settings'); return true; })()`, true);
 await sleep(700);
 const settings = await evaluate(`(() => ({
-  groups: [...document.querySelectorAll('.set-block-head b')].map((b) => b.textContent),
-  radios: document.querySelectorAll('.set-mode').length,
-  sysRows: document.querySelectorAll('.sys-row').length,
-  envCards: document.querySelectorAll('.st-env-card').length,
+  tabs: [...document.querySelectorAll('.st-tabs .st-tab')].map((b) => b.textContent.trim()),
   // regression: a bare ".set-row span { margin-top: 2px }" once outranked the
   // knob rule and shoved the off-state handle out of the track bottom.
   // The live switch may be on, so clone one into the off state for measuring.
@@ -720,12 +744,30 @@ const settings = await evaluate(`(() => ({
   })(),
   knobCheckW: (() => { const s = document.querySelector('.cs-switch.on .cs-switch-knob svg'); return s ? Math.round(s.getBoundingClientRect().width) : 0; })(),
 }))()`);
-if (settings.groups[0] !== '推理服务') problems.push('settings does not lead with service status: ' + settings.groups);
-if (settings.radios < 5) problems.push('device/keep-mode radio rows missing: ' + settings.radios);
-if (settings.sysRows < 10) problems.push('system info rows missing: ' + settings.sysRows);
+if (settings.tabs[0] !== '推理服务' || settings.tabs.length !== 7) problems.push('settings sub-page tabs wrong: ' + settings.tabs);
 if (settings.knobMargin !== '-8px') problems.push('off-state switch knob margin-top was overridden (a container span rule is leaking): ' + settings.knobMargin);
 if (settings.knobDy < 6 || settings.knobDy > 10) problems.push('off-state switch knob is not vertically centered in its track: ' + settings.knobDy);
 if (settings.knobCheckW !== 0 && settings.knobCheckW !== 14) problems.push('switch check mark should be 14px, #app svg.lucide must not win: ' + settings.knobCheckW);
+const clickSettingTab = (label) => evaluate(`(() => { const b = [...document.querySelectorAll('.st-tabs .st-tab')].find((x) => x.textContent.trim() === '${label}'); b?.click(); return !!b; })()`, true);
+await clickSettingTab('推理性能');
+await sleep(350);
+const perf = await evaluate(`(() => ({
+  radios: document.querySelectorAll('.set-modes .set-mode').length,
+  collapsed: document.querySelectorAll('.set-choice-edit, .set-choice-summary, .set-choice-opts').length,
+}))()`);
+if (perf.radios < 5) problems.push('device/keep-mode radio rows missing: ' + perf.radios);
+if (perf.collapsed !== 0) problems.push('inference performance still uses collapsed option rows: ' + perf.collapsed);
+await clickSettingTab('本机环境');
+await sleep(350);
+const machine = await evaluate(`(() => ({ sysRows: document.querySelectorAll('.sys-row').length }))()`);
+if (machine.sysRows < 10) problems.push('system info rows missing: ' + machine.sysRows);
+await clickSettingTab('详情');
+await sleep(350);
+const aboutEmbedded = await evaluate(`(() => ({ cards: document.querySelectorAll('.about-card').length, sidebarAbout: !!document.querySelector('.cs-side-foot .cs-nav-item[aria-label="详情"]') }))()`);
+if (aboutEmbedded.cards !== 4) problems.push('detail sub-page missing cards: ' + aboutEmbedded.cards);
+if (aboutEmbedded.sidebarAbout) problems.push('sidebar still shows a separate 详情 destination');
+await clickSettingTab('推理性能');
+await sleep(350);
 shots.push(await shot('35-m3-settings.png'));
 
 // history page
@@ -735,7 +777,6 @@ const history = await evaluate(`(() => ({
   rows: document.querySelectorAll('.hist-row').length,
   groups: [...document.querySelectorAll('.hist-group-head b')].map((b) => b.textContent),
   selects: [...document.querySelectorAll('.cs-dd-btn')].map((s) => s.getAttribute('aria-label')),
-  exported: document.querySelectorAll('.hist-exported').length,
 }))()`);
 if (history.rows !== 2) problems.push('history rows missing: ' + history.rows);
 if (history.selects.length < 3) problems.push('history filters missing: ' + history.selects);
@@ -761,7 +802,7 @@ await sleep(250);
 
 // headings: explanatory copy is opt-in behind a "?" next to each title
 const helpAudit = [];
-for (const view of ['square', 'synth', 'stream', 'clone', 'history', 'settings']) {
+for (const view of ['square', 'synth', 'clone', 'history', 'settings']) {
   await evaluate(`(() => { window.__cosy.getState().setView('${view}'); return true; })()`, true);
   await sleep(500);
   helpAudit.push(await evaluate(`(() => ({
@@ -818,10 +859,10 @@ await sleep(600);
 shots.push(await shot('39-m3-settings-dark.png'));
 
 // the four compact pages must fit 1280×800 without a page scrollbar;
-// 声音广场 / 合成历史 / 详情 / 设置 keep the page scroll
+// 声音广场 / 合成历史 / 设置 (including 详情) keep the page scroll
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 const fit = [];
-for (const [view, root] of [['synth', '.synth-wrap'], ['stream', '.st-wrap'], ['clone', '.clone-wrap'], ['downloads', '.settings-wrap']]) {
+for (const [view, root] of [['synth', '.synth-wrap'], ['clone', '.clone-wrap'], ['downloads', '.settings-wrap']]) {
   await evaluate(`(() => { window.__cosy.getState().setView('${view}'); return true; })()`, true);
   await sleep(600);
   fit.push(await evaluate(`(() => {
@@ -838,6 +879,43 @@ for (const [view, root] of [['synth', '.synth-wrap'], ['stream', '.st-wrap'], ['
   })()`));
   shots.push(await shot(`42-m3-fit-1280-${view}.png`));
 }
+// the service sub-page inside 合成 must also fit every tab at 1280×800
+await evaluate(`(() => { window.__cosy.getState().setView('synth'); return true; })()`, true);
+await sleep(500);
+await evaluate(`(() => { document.querySelector('[data-service-entry]')?.click(); return true; })()`, true);
+await sleep(650);
+const serviceFit = await evaluate(`(async () => {
+  const tabs = [...document.querySelectorAll('.st-tab')];
+  const out = [];
+  for (const tab of tabs) {
+    tab.click();
+    await new Promise((r) => setTimeout(r, 320));
+    const main = document.querySelector('.cs-main');
+    const wrap = document.querySelector('.st-wrap.st-service');
+    const body = document.querySelector('.st-service-body');
+    out.push({
+      tab: tab.textContent.trim(),
+      noScroll: main?.classList.contains('no-scroll') || false,
+      hidden: main ? getComputedStyle(main).overflowY : '',
+      over: wrap ? wrap.scrollHeight - wrap.clientHeight : -1,
+      bodyOver: body ? body.scrollHeight - body.clientHeight : -1,
+      tall: wrap ? Math.round(wrap.getBoundingClientRect().height) : -1,
+      room: main ? main.clientHeight : -1,
+    });
+  }
+  return out;
+})()`);
+for (const f of serviceFit) {
+  fit.push({
+    view: `service:${f.tab}`,
+    noScroll: f.noScroll,
+    hidden: f.hidden,
+    over: Math.max(f.over, f.bodyOver),
+    tall: f.tall,
+    room: f.room,
+  });
+}
+shots.push(await shot('42-m3-fit-1280-service.png'));
 for (const f of fit) {
   if (!f.noScroll) problems.push(`${f.view} page lost its no-scroll fit mode at 1280×800`);
   if (f.hidden !== 'hidden') problems.push(`${f.view} page can still page-scroll at 1280×800: overflow-y ${f.hidden}`);
@@ -855,9 +933,8 @@ const narrow = await evaluate(`(() => ({
 if (narrow.overflow > 2) problems.push('horizontal overflow at 1080px: ' + narrow.overflow);
 shots.push(await shot('40-m3-narrow.png'));
 
-// smallest allowed window: seven destinations must still fit the rail without
-// squashing. They used to shrink and draw labels under the next tile, which is
-// how 详情 ended up sitting on top of 设置.
+// smallest allowed window: the rail destinations must still fit without
+// squashing. They used to shrink and draw labels under the next tile.
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 660, deviceScaleFactor: 1, mobile: false });
 await sleep(700);
 const railFit = await evaluate(`(() => {
@@ -875,13 +952,13 @@ const railFit = await evaluate(`(() => {
     labels: getComputedStyle(document.querySelector('.cs-nav-label')).display !== 'none',
   };
 })()`);
-if (railFit.items !== 8) problems.push('rail lost a destination: ' + railFit.items);
+if (railFit.items !== 6) problems.push('rail lost a destination: ' + railFit.items);
 if (railFit.overlap > 0) problems.push('rail items overlap by ' + railFit.overlap + 'px at 660px tall');
 if (railFit.overflow > 1) problems.push('rail overflows by ' + railFit.overflow + 'px at 660px tall');
 // 58px is the icon-only tier tile (28px would clamp to a circle below 56)
 if (parseInt(railFit.tile, 10) < 58) problems.push('rail tile shrank below 58 and rounds to a circle: ' + railFit.tile);
 shots.push(await shot('41-m3-rail-660.png'));
 
-console.log(JSON.stringify({ seed, anatomy, composer, pop, stream, clone, settings, history, helpAudit, helpTip, dlg, dark, narrow, railFit, problems, shots }, null, 2));
+console.log(JSON.stringify({ seed, anatomy, composer, pop, service, serviceTab, clone, settings, history, helpAudit, helpTip, dlg, dark, narrow, fit, railFit, problems, shots }, null, 2));
 ws.close();
 process.exit(problems.length ? 1 : 0);

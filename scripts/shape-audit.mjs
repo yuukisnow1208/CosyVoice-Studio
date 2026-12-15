@@ -32,7 +32,7 @@ const RADIUS = '28px';
 const ANCHORS = {
   square: [['.cs-banner', RADIUS], ['.cs-card', RADIUS], ['.cs-gpu', RADIUS], ['.cs-cover', RADIUS]],
   synth: [['.synth-card', RADIUS], ['.synth-textarea', RADIUS], ['.synth-tone .cs-tonal', RADIUS], ['.synth-current', RADIUS], ['.synth-head .cs-primary', RADIUS]],
-  stream: [['.st-tile', RADIUS]],
+  service: [['.st-tabs', RADIUS], ['.st-tab', RADIUS], ['.st-service-card', RADIUS]],
   history: [['.hist-list', RADIUS], ['.hist-select', RADIUS]],
   settings: [['.set-card', RADIUS]],
   clone: [['.clone-card', RADIUS], ['.clone-drop', RADIUS]],
@@ -53,6 +53,8 @@ const EXEMPT = [
   // full circle on 32-40px icon badges. Proportional so one silhouette at
   // every size; the audit cannot pin them to a px value by design.
   { sel: '.cs-nav-ind', why: 'rail tile squircle 38%' },
+  { sel: '.cs-nav-mark', why: 'sliding rail tile squircle 38%' },
+  { sel: '.cs-nav-trail', why: 'sliding rail glow squircle 38%' },
   { sel: '.cs-bn-icon', why: 'banner icon squircle 38%' },
   { sel: '.synth-card-icon', why: 'card head icon squircle 38%' },
   { sel: '.st-tile-icon', why: 'service tile icon squircle 38%' },
@@ -99,12 +101,22 @@ await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, dev
 await send('Page.navigate', { url: PAGE_URL });
 await sleep(2600);
 
-const VIEWS = ['square', 'synth', 'stream', 'clone', 'history', 'downloads', 'settings', 'about'];
+const VIEWS = ['square', 'synth', 'service', 'clone', 'history', 'downloads', 'settings', 'about'];
 const report = {};
 const problems = [];
 
 for (const view of VIEWS) {
-  await evaluate(`window.__cosy.getState().setView('${view}'); null`, true);
+  if (view === 'service') {
+    await evaluate(`window.__cosy.getState().setView('synth'); null`, true);
+    await sleep(450);
+    await evaluate(`document.querySelector('[data-service-entry]')?.click(); null`, true);
+  } else if (view === 'about') {
+    await evaluate(`window.__cosy.getState().setView('settings'); null`, true);
+    await sleep(450);
+    await evaluate(`[...document.querySelectorAll('.st-tab')].find((b) => b.textContent.trim() === '详情')?.click(); null`, true);
+  } else {
+    await evaluate(`window.__cosy.getState().setView('${view}'); null`, true);
+  }
   await sleep(450);
   const rows = await evaluate(`(() => {
     const prettify = (el) => {

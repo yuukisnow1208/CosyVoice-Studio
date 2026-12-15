@@ -19,6 +19,8 @@ import { ToneEditor, toneSig } from './ToneEditor';
 import { VoicePicker } from './VoicePicker';
 import { VcSourceCard } from './VcSourceCard';
 import { VcParamsModal } from './VcParamsModal';
+import { ServiceSubpage } from './ServiceSubpage';
+import type { SecId } from './StreamSections';
 import {
   ALI_DEFAULTS, ENGINE_OPTIONS, MINIMAX_DEFAULTS, VOLC_DEFAULTS,
   canSynthesize, cloudEngineShort, cloudVoiceName,
@@ -80,6 +82,8 @@ export function SynthPage() {
   const [paramsOpen, setParamsOpen] = useState(false);
   const [cloudParamsOpen, setCloudParamsOpen] = useState(false);
   const [vcParamsOpen, setVcParamsOpen] = useState(false);
+  const [serviceOpen, setServiceOpen] = useState(false);
+  const [serviceTab, setServiceTab] = useState<SecId>('api');
   const generating = status === 'generating';
   const playing = status === 'playing';
   const hasPanel = typeof window !== 'undefined' && !!window.studio?.panel;
@@ -132,6 +136,15 @@ export function SynthPage() {
   const { seed: _seed, ...toneParams } = p;
   const curSig = toneSig(chips, customInstruct, toneParams);
   const activePreset: TonePreset | undefined = tonePresets.find((t) => toneSig(t.chips, t.customInstruct, t.params) === curSig);
+
+  const openService = () => {
+    setVoiceOpen(false);
+    setToneOpen(false);
+    setParamsOpen(false);
+    setCloudParamsOpen(false);
+    setVcParamsOpen(false);
+    setServiceOpen(true);
+  };
 
   const openTone = () => {
     if (hasPanel) void window.studio?.panel.open('tone', undefined, { dark: theme === 'dark' });
@@ -231,6 +244,16 @@ export function SynthPage() {
         ? 'Ctrl + Enter 立即转换'
         : '先添加一段源语音';
   const note = isVc ? vcNote : ttsNote;
+
+  if (serviceOpen) {
+    return (
+      <ServiceSubpage
+        tab={serviceTab}
+        onTab={setServiceTab}
+        onBack={() => setServiceOpen(false)}
+      />
+    );
+  }
 
   return (
     <div className="synth-wrap">
@@ -638,7 +661,7 @@ export function SynthPage() {
                 label="流式合成"
               />
             </div>
-            <button className="synth-quick-row" onClick={() => setView('stream')}>
+            <button className="synth-quick-row" data-service-entry onClick={openService}>
               <span className="synth-card-icon"><Server size={18} /></span>
               <span className="synth-quick-txt">
                 <b>对外服务</b>
@@ -844,7 +867,7 @@ export function SynthPage() {
                 <span>只作用于本次合成</span>
                 <button
                   className="cs-text sm"
-                  onClick={() => { setParamsOpen(false); setView('stream'); }}
+                  onClick={openService}
                 >
                   对外接口在「对外服务」
                 </button>

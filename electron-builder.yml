@@ -3,6 +3,11 @@ productName: CosyVoice Studio
 directories:
   output: release
 afterPack: scripts/after-pack.cjs
+# Keep only the Chromium paks the app can actually display (Chinese + English);
+# the other ~50 language paks would just bloat the installer.
+electronLanguages:
+  - zh-CN
+  - en-US
 files:
   - dist/**
   - dist-electron/**

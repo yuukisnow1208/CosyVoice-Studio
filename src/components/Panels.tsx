@@ -3,6 +3,8 @@ import { Pin, PinOff, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useStudio } from '../store';
 import { initPanelBridge } from '../panelSync';
+import { useDomI18n } from '../i18n';
+import { themeStyle } from '../theme';
 import { ToneEditor } from './ToneEditor';
 import { ALL_IDS, SECTION_META, StreamSectionBody } from './StreamSections';
 import type { SecId } from './StreamSections';
@@ -84,11 +86,18 @@ function StreamPanel({ section }: { section?: string }) {
 /** Root of a secondary window (hash `#panel=tone` / `#panel=stream&section=…`). */
 export function PanelApp({ kind, section }: { kind: PanelKind; section?: string }) {
   const theme = useStudio((s) => s.theme);
+  const lang = useStudio((s) => s.lang);
+  useDomI18n(lang);
 
   useEffect(() => initPanelBridge('panel', kind), [kind]);
 
   return (
-    <div id="app" data-theme={theme} className={`panel-app panel-${kind}`}>
+    <div
+      id="app"
+      data-theme={theme}
+      className={`panel-app panel-${kind}`}
+      style={themeStyle(theme) as React.CSSProperties}
+    >
       {kind === 'tone' ? <TonePanel /> : <StreamPanel section={section} />}
     </div>
   );

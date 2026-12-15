@@ -332,9 +332,8 @@ export function DownloadsPage() {
         </h1>
       </div>
 
+      <div className="dl-stack">
       {/* ---------- 1. 软件更新 ---------- */}
-      <div className="dl-grid">
-        <div className="dl-col">
       <div className="set-block dl-update">
         <div className="set-block-head">
           <span className="set-block-icon"><ArrowUpCircle size={20} /></span>
@@ -414,8 +413,6 @@ export function DownloadsPage() {
       </div>
 
       {/* ---------- 2. 推理环境 ---------- */}
-        </div>
-        <div className="dl-col">
       <div className="set-block dl-env">
         <div className="set-block-head">
           <span className="set-block-icon"><Cpu size={20} /></span>
@@ -428,23 +425,25 @@ export function DownloadsPage() {
           {backendBusy && <Loader2 size={18} className="spin" style={{ marginLeft: 'auto' }} />}
         </div>
         <div className="set-card">
-          <div className="st-env-grid">
-            <div className="st-env-card">
-              <div className="st-env-head">
-                <b>GPU 推理环境</b>
-                <span className={`st-env-badge ${backendStatus?.gpuInstalled ? 'ok' : ''}`}>{backendStatus?.gpuInstalled ? '已安装' : '未安装'}</span>
-              </div>
-              <p>CosyVoice_Env_GPU.7z · 约 2.3 GB · 含 CUDA 加速（需 N 卡）与完整 OpenVINO</p>
+          <div className="set-row">
+            <div className="set-row-txt">
+              <b><Cpu size={16} style={{ verticalAlign: -2, marginRight: 6 }} />GPU 推理环境</b>
+              <span>CosyVoice_Env_GPU.7z · 约 2.3 GB · 含 CUDA 加速（需 N 卡）与完整 OpenVINO</span>
               {backendStatus && !backendStatus.gpuCompatible && (
-                <p className="st-test fail">推理环境与新版应用不兼容，请重新安装环境包</p>
+                <span className="st-test fail dl-row-warn">推理环境与新版应用不兼容，请重新安装环境包</span>
               )}
+            </div>
+            <div className="set-row-ctl">
               {backendStatus?.gpuInstalled ? (
-                <button className="cs-ghost sm" disabled={backendBusy}
-                  onClick={() => void uninstallEnv('gpu')}>
-                  卸载
-                </button>
+                <>
+                  <span className="st-env-badge ok">已安装</span>
+                  <button className="cs-ghost sm" disabled={backendBusy}
+                    onClick={() => void uninstallEnv('gpu')}>
+                    卸载
+                  </button>
+                </>
               ) : (
-                <div className="st-env-btns">
+                <>
                   <button className="cs-tonal sm" disabled={backendBusy}
                     onClick={() => void downloadEnvGpu()}>
                     <CloudDownload size={18} />在线下载
@@ -453,33 +452,34 @@ export function DownloadsPage() {
                     onClick={() => void installEnv('gpu')}>
                     选择环境包并安装
                   </button>
-                </div>
+                </>
               )}
             </div>
-            <div className="st-env-card">
-              <div className="st-env-head">
-                <b>CPU 推理环境</b>
-                <span className={`st-env-badge ${backendStatus?.cpuInstalled ? 'ok' : ''}`}>
-                  {backendStatus?.cpuDownloaded ? '已安装'
-                    : backendStatus?.cpuBundled ? '已内置'
-                    : backendStatus?.cpuInstalled ? '已安装' : '未安装'}
-                </span>
-              </div>
-              <p>{backendStatus?.cpuBundled && !backendStatus?.cpuDownloaded
+          </div>
+          <div className="set-row">
+            <div className="set-row-txt">
+              <b><Cpu size={16} style={{ verticalAlign: -2, marginRight: 6 }} />CPU 推理环境</b>
+              <span>{backendStatus?.cpuBundled && !backendStatus?.cpuDownloaded
                 ? '随旧版安装包内置，无需下载 · 0.3.62 起改为在线下载，可随时卸载'
-                : 'CosyVoice_Env_CPU.7z · 约 210 MB · 无显卡也能跑，速度约为实时的 1/3'}</p>
+                : 'CosyVoice_Env_CPU.7z · 约 210 MB · 无显卡也能跑，速度约为实时的 1/3'}</span>
               {backendStatus && !backendStatus.cpuCompatible && (
-                <p className="st-test fail">
-                  检测到旧版 CPU 环境，与应用不兼容，请重新下载环境包
-                </p>
+                <span className="st-test fail dl-row-warn">检测到旧版 CPU 环境，与应用不兼容，请重新下载环境包</span>
               )}
+            </div>
+            <div className="set-row-ctl">
               {backendStatus?.cpuDownloaded ? (
-                <button className="cs-ghost sm" disabled={backendBusy}
-                  onClick={() => void uninstallEnv('cpu')}>
-                  卸载
-                </button>
+                <>
+                  <span className="st-env-badge ok">已安装</span>
+                  <button className="cs-ghost sm" disabled={backendBusy}
+                    onClick={() => void uninstallEnv('cpu')}>
+                    卸载
+                  </button>
+                </>
               ) : (
-                <div className="st-env-btns">
+                <>
+                  {backendStatus?.cpuBundled && (
+                    <span className="st-env-badge">已内置</span>
+                  )}
                   <button className="cs-tonal sm" disabled={backendBusy}
                     onClick={() => void downloadEnvCpu()}>
                     <CloudDownload size={18} />在线下载
@@ -488,7 +488,7 @@ export function DownloadsPage() {
                     onClick={() => void installEnv('cpu')}>
                     选择环境包并安装
                   </button>
-                </div>
+                </>
               )}
             </div>
           </div>
@@ -560,7 +560,6 @@ export function DownloadsPage() {
           </div>
         </div>
       </div>
-        </div>
       </div>
     </div>
   );

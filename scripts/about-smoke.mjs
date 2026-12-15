@@ -60,7 +60,9 @@ await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, deviceScaleFactor: 1, mobile: false });
 await send('Page.navigate', { url: PAGE_URL });
 await sleep(2400);
-await evaluate(`(() => { const st = window.__cosy.getState(); if (st.theme === 'dark') st.toggleTheme(); st.setView('about'); return true; })()`, true);
+await evaluate(`(() => { const st = window.__cosy.getState(); if (st.theme === 'dark') st.toggleTheme(); st.setView('settings'); return true; })()`, true);
+await sleep(500);
+await evaluate(`(() => { const b = [...document.querySelectorAll('.st-tab')].find((x) => x.textContent.trim() === '详情'); b?.click(); return !!b; })()`, true);
 await sleep(800);
 
 const view = await evaluate(`(() => {

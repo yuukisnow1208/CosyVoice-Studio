@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Cloud, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { useStudio } from '../store';
 import { Dropdown } from './Dropdown';
-import { HelpTip } from './HelpTip';
 import { CLOUD_PREFS_DEFAULT } from '../../electron/cloud/contract';
 import type {
   AliRegion, AsrKeyMode, CloudProvider, CloudTestRequest, DeepseekModel, MinimaxRegion,
@@ -269,21 +268,7 @@ export function CloudSettings() {
   };
 
   return (
-    <div className="set-block" id="cloud-settings">
-      <div className="set-block-head">
-        <span className="set-block-icon"><Cloud size={20} /></span>
-        <div>
-          <div className="set-block-title">
-            <b>云端服务</b>
-            <HelpTip
-              label="云端服务：查看说明"
-              text="填写 Key 后可在合成页把引擎切换到火山、百炼或 MiniMax。Key 只保存在本机，不会随音频或历史记录上传；费用由对应的云账号按量结算。"
-            />
-          </div>
-          <span>可选 · 配置后可在合成页使用云端引擎与 AI 润色</span>
-        </div>
-      </div>
-
+    <div className="cloud-settings" id="cloud-settings">
       <div className="cloud-cards">
         {PROVIDERS.map((p) => {
           const secret = cloud?.secrets[p.id];

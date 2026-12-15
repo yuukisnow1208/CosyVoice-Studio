@@ -37,9 +37,6 @@ if (!main.includes('backend:pickArchive')) problems.push('main.js missing archiv
 if (!pre.includes('media:saveAudio')) problems.push('preload.js missing media bridge');
 if (!pre.includes('exportBatch')) problems.push('preload.js missing exportBatch bridge');
 if (!bundle.includes('hist-group')) problems.push('renderer bundle missing history page');
-if (!bundle.includes('已导出')) problems.push('renderer bundle missing history export UI');
-if (!bundle.includes('按导出状态筛选')) problems.push('renderer bundle missing export-status filter');
-if (!bundle.includes('未导出')) problems.push('renderer bundle missing unexported counter');
 if (!bundle.includes('导出文本')) problems.push('renderer bundle missing transcript export menu');
 if (!bundle.includes('cosyvoice_history_')) problems.push('renderer bundle missing transcript file naming');
 if (!bundle.includes('exportBatch')) problems.push('renderer bundle does not call exportBatch');
