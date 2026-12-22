@@ -122,7 +122,7 @@ contextBridge.exposeInMainWorld('studio', {
     },
   },
   panel: {
-    open: (kind: 'tone' | 'stream', section?: string, opts?: { pin?: boolean; dark?: boolean }) =>
+    open: (kind: 'stream', section?: string, opts?: { pin?: boolean; dark?: boolean }) =>
       ipcRenderer.invoke('panel:open', kind, section, opts) as Promise<{ ok: boolean }>,
     close: () => ipcRenderer.invoke('panel:close') as Promise<{ ok: boolean }>,
     setPin: (on: boolean) => ipcRenderer.invoke('panel:pin', on) as Promise<{ ok: boolean; pinned: boolean }>,
@@ -199,6 +199,37 @@ contextBridge.exposeInMainWorld('studio', {
       };
     },
   },
+  engines: {
+    status: () =>
+      ipcRenderer.invoke('engine:status') as Promise<{
+        id: string;
+        installed: boolean;
+        envReady: boolean;
+        envKind: 'gpu' | 'cpu' | 'legacy' | 'none';
+        envCompatible: boolean;
+        missing: string[];
+        canUninstall: boolean;
+        paths: {
+          id: string; base: string; src: string; models: string; venv: string;
+          python: string; variant: string; device: string; qwen_emo: string;
+          gpt_weights: string; sovits_weights: string; lora_weights: string; log: string;
+        };
+      }[]>,
+    install: (id: string, opts?: { variant?: string }) =>
+      ipcRenderer.invoke('engine:install', id, opts) as Promise<{ ok: boolean; message: string; dir?: string }>,
+    installEnv: (id: string, kind: 'gpu' | 'cpu') =>
+      ipcRenderer.invoke('engine:installEnv', id, kind) as Promise<{ ok: boolean; message: string }>,
+    configure: (
+      id: string,
+      patch: { src?: string; models?: string; python?: string; venv?: string; variant?: string; device?: string; qwen_emo?: string; gpt_weights?: string; sovits_weights?: string; lora_weights?: string },
+    ) => ipcRenderer.invoke('engine:configure', id, patch) as Promise<{ ok: boolean; message: string }>,
+    uninstall: (id: string) =>
+      ipcRenderer.invoke('engine:uninstall', id) as Promise<{ ok: boolean; message: string }>,
+    pickPath: (kind: 'dir' | 'file', title?: string, start?: string) =>
+      ipcRenderer.invoke('engine:pickPath', kind, title, start) as Promise<{ picked: boolean; path?: string }>,
+    openFolder: (id: string, which?: 'base' | 'src' | 'models' | 'log') =>
+      ipcRenderer.invoke('engine:openFolder', id, which) as Promise<{ ok: boolean; message?: string }>,
+  },
   dl: {
     plan: (refresh?: boolean) =>
       ipcRenderer.invoke('dl:plan', { refresh }) as Promise<{
@@ -222,6 +253,28 @@ contextBridge.exposeInMainWorld('studio', {
       ipcRenderer.on('dl:progress', (_e, p) => cb(p));
     },
     uninstallOv: () => ipcRenderer.invoke('dl:uninstall-ov') as Promise<{ ok: boolean; message: string }>,
+  },
+  providers: {
+    manifest: () => ipcRenderer.invoke('providers:manifest') as Promise<{
+      schema: number; asset_repo?: string; cloud: any[]; local: any[];
+    }>,
+    status: () => ipcRenderer.invoke('providers:status') as Promise<any[]>,
+    installModel: (id: string, opts?: { variant?: string }) =>
+      ipcRenderer.invoke('providers:installModel', id, opts) as Promise<{ ok: boolean; message: string; dir?: string }>,
+    uninstallModel: (id: string) =>
+      ipcRenderer.invoke('providers:uninstallModel', id) as Promise<{ ok: boolean; message: string }>,
+    installEnv: (id: string, kind: 'gpu' | 'cpu') =>
+      ipcRenderer.invoke('providers:installEnv', id, kind) as Promise<{ ok: boolean; message: string }>,
+    useEnv: (id: string, kind: 'gpu' | 'cpu') =>
+      ipcRenderer.invoke('providers:useEnv', id, kind) as Promise<{ ok: boolean; message: string }>,
+    uninstallEnv: (id: string, kind: 'gpu' | 'cpu') =>
+      ipcRenderer.invoke('providers:uninstallEnv', id, kind) as Promise<{ ok: boolean; message: string }>,
+    installExtra: (id: string, extraId: string) =>
+      ipcRenderer.invoke('providers:installExtra', id, extraId) as Promise<{ ok: boolean; message: string }>,
+    uninstallExtra: (id: string, extraId: string) =>
+      ipcRenderer.invoke('providers:uninstallExtra', id, extraId) as Promise<{ ok: boolean; message: string }>,
+    configure: (id: string, patch: Record<string, string>) =>
+      ipcRenderer.invoke('providers:configure', id, patch) as Promise<{ ok: boolean; message: string }>,
   },
   gpu: () => ipcRenderer.invoke('app:gpu') as Promise<{
     name: string; cuda: boolean; vramMb: number;

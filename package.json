@@ -1,7 +1,7 @@
 {
   "name": "cosyvoice-studio",
-  "version": "0.6.1",
-  "description": "CosyVoice3 Studio - a music-player style TTS workbench",
+  "version": "0.8.0",
+  "description": "Voice Desktop - a multi-model TTS workbench",
   "author": "Yuukisnow",
   "main": "dist-electron/main.js",
   "scripts": {

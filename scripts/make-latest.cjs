@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
 const version = pkg.version;
-const file = `CosyVoice_Studio_${version}_Beta_Setup.exe`;
+const file = `Voice_Desktop_${version}_Beta_Setup.exe`;
 const exe = path.join(__dirname, '..', 'release', file);
 if (!fs.existsSync(exe)) {
   console.error(`[make-latest] installer not found: ${exe}`);

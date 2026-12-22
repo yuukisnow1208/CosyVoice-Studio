@@ -31,6 +31,8 @@ interface AsrCallResult {
   language: string;
   durationSec: number;
   requestId?: string;
+  confidence?: number;
+  emotion?: string;
 }
 
 // ---------------------------------------------------------------- endpoint
@@ -112,8 +114,19 @@ function parseAsrJson(body: unknown, audioBytes: number): AsrCallResult {
   };
   const text = textFromContent(message.content).trim();
   const annotations = Array.isArray(message.annotations) ? message.annotations : [];
-  const first = (annotations[0] ?? {}) as { language?: unknown };
+  const first = (annotations[0] ?? {}) as {
+    language?: unknown; confidence?: unknown; score?: unknown; probability?: unknown; emotion?: unknown;
+  };
   const language = typeof first.language === 'string' ? first.language : '';
+  const rawConf = first.confidence ?? first.score ?? first.probability;
+  let confidence: number | undefined;
+  if (typeof rawConf === 'number' && Number.isFinite(rawConf)) {
+    const n = rawConf > 1 ? rawConf / 100 : rawConf;
+    confidence = Math.round(Math.min(1, Math.max(0, n)) * 1000) / 1000;
+  }
+  const emotion = typeof first.emotion === 'string' && first.emotion.trim()
+    ? first.emotion.trim()
+    : undefined;
   const seconds = root?.usage?.seconds;
   const durationSec =
     typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
@@ -121,7 +134,12 @@ function parseAsrJson(body: unknown, audioBytes: number): AsrCallResult {
       : audioBytes / (16000 * 2);
   const requestId = typeof root?.request_id === 'string' ? root.request_id : undefined;
 
-  return { text, language, durationSec, requestId };
+  return {
+    text, language, durationSec,
+    ...(requestId ? { requestId } : {}),
+    ...(confidence !== undefined ? { confidence } : {}),
+    ...(emotion ? { emotion } : {}),
+  };
 }
 
 // ---------------------------------------------------------------- errors
@@ -229,7 +247,7 @@ export async function asrTranscribe(o: {
   language?: string;
   signal: AbortSignal;
   url: string;
-}): Promise<{ text: string; language: string; durationSec: number; requestId?: string }> {
+}): Promise<{ text: string; language: string; durationSec: number; requestId?: string; confidence?: number; emotion?: string }> {
   if (o.signal.aborted) throw new CloudError('cancelled', MSG_CANCELLED);
   const result = await callAsr({
     apiKey: o.apiKey,

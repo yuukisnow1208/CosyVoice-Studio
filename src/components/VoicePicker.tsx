@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Search, X } from 'lucide-react';
-import { useStudio } from '../store';
+import { useStudio, voicesForEngine } from '../store';
 import { CoverArt, coverTint } from '../art';
-import { CAT_LABELS } from '../types';
+import { CAT_LABELS, LOCAL_ENGINE_LABELS } from '../types';
 import type { Voice } from '../types';
+import { voiceFit, voiceFitTitle } from '../voiceFit';
 
 const CAT_ORDER = ['user', 'hot', 'dialect', 'lang', 'emo'];
 
@@ -28,10 +29,15 @@ function groupVoices(voices: Voice[], q: string): { cat: string; items: Voice[] 
  * grid can afford covers, tags and a search box.
  */
 export function VoicePicker({ onClose }: { onClose(): void }) {
-  const { voices, currentVoiceId, selectVoice } = useStudio();
+  const { voices, currentVoiceId, selectVoice, engine, localEngine, localParams } = useStudio();
+  const voxMode = String(localParams.voxcpm?.mode || '');
   const [q, setQ] = useState('');
+  const activeVoices = useMemo(
+    () => (engine === 'local' ? voicesForEngine(voices, localEngine) : voices),
+    [engine, localEngine, voices],
+  );
 
-  const groups = useMemo(() => groupVoices(voices, q), [voices, q]);
+  const groups = useMemo(() => groupVoices(activeVoices, q), [activeVoices, q]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -52,7 +58,10 @@ export function VoicePicker({ onClose }: { onClose(): void }) {
       >
         <div className="voice-pick-head">
           <b>选择音色</b>
-          <span className="synth-count">{voices.length} 个</span>
+          <span className="synth-count">
+            {activeVoices.length} 个
+            {engine === 'local' ? ` · ${LOCAL_ENGINE_LABELS[localEngine]}` : ''}
+          </span>
           <div className="voice-pick-search">
             <Search size={16} />
             <input
@@ -74,20 +83,35 @@ export function VoicePicker({ onClose }: { onClose(): void }) {
         </div>
 
         <div className="voice-pick-scroll no-chain" role="listbox" aria-label="音色列表">
-          {groups.length === 0 && <p className="synth-empty">没有匹配的音色</p>}
+          {groups.length === 0 && (
+            <p className="synth-empty">
+              {activeVoices.length === 0
+                ? `${LOCAL_ENGINE_LABELS[localEngine]} 还没有可用音色，请先在声音克隆创建或导入`
+                : '没有匹配的音色'}
+            </p>
+          )}
           {groups.map((g) => (
             <section className="voice-pick-group" key={g.cat}>
               <h3>{CAT_LABELS[g.cat] || '其他音色'}</h3>
               <div className="voice-pick-grid">
                 {g.items.map((v) => {
                   const on = v.id === currentVoiceId;
+                  const fit = engine === 'local' ? voiceFit(v, localEngine, { voxMode }) : null;
+                  const blocked = fit?.status === 'blocked';
+                  const fitParts = fit
+                    ? (blocked ? [fit.reason] : (fit.hints.length ? fit.hints : fit.summaryParts))
+                    : [];
+                  const title = voiceFitTitle(fit);
                   return (
                     <button
                       key={v.id}
                       role="option"
                       aria-selected={on}
-                      className={`voice-pick-tile ${on ? 'on' : ''}`}
-                      onClick={() => pick(v.id)}
+                      aria-disabled={blocked || undefined}
+                      disabled={blocked}
+                      title={title}
+                      className={`voice-pick-tile ${on ? 'on' : ''}${blocked ? ' blocked' : ''}`}
+                      onClick={() => { if (!blocked) pick(v.id); }}
                     >
                       <span className="voice-pick-art" style={coverTint(v.hue)}>
                         <CoverArt name={v.name} hue={v.hue} kind={v.art} />
@@ -95,6 +119,13 @@ export function VoicePicker({ onClose }: { onClose(): void }) {
                       <span className="voice-pick-meta">
                         <b>{v.name}</b>
                         <span>{v.tags.join(' · ') || '自定义音色'}</span>
+                        {fit && fitParts.length > 0 && (
+                          <em className={`voice-pick-fit ${blocked ? 'bad' : fit.status === 'warn' ? 'warn' : ''}`}>
+                            {fitParts.map((part, i) => (
+                              <span key={i}>{i > 0 ? ' · ' : ''}{part}</span>
+                            ))}
+                          </em>
+                        )}
                       </span>
                       {on && <span className="voice-pick-check"><Check size={14} strokeWidth={3} /></span>}
                     </button>

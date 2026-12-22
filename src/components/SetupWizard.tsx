@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, Gauge, HardDrive, Pause, Play, TriangleAlert, X, Cpu } from 'lucide-react';
 import type { DlProgress, DlJob, ModelVariant } from '../types';
+import { confirmDownload } from '../downloadSession';
 
 const GB = 1024 ** 3;
 
@@ -39,6 +40,7 @@ export function SetupWizard() {
   const [wantGpu, setWantGpu] = useState(false);
   const [prog, setProg] = useState<DlProgress | null>(null);
   const [paused, setPaused] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState('');
   const [gpuNote, setGpuNote] = useState('');
   const [doneNote, setDoneNote] = useState('');
@@ -50,6 +52,7 @@ export function SetupWizard() {
   // "which step comes last" check both need it without re-rendering
   const curJobRef = useRef<DlJob>('models');
   const lastJobRef = useRef<string>('models');
+  const deferredRef = useRef<{ promise: Promise<'resume' | 'cancel'>; resolve: (a: 'resume' | 'cancel') => void } | null>(null);
 
   const loadEnvAny = () => {
     void window.studio?.backend.status().then((s) => {
@@ -113,22 +116,91 @@ export function SetupWizard() {
 
   const enough = free === 0 || free > needBytes * 1.1;
 
+  const resetAfterCancel = () => {
+    startedRef.current = false;
+    deferredRef.current = null;
+    setPaused(false);
+    setCancelling(false);
+    setProg(null);
+    setError('');
+    setStep('intro');
+  };
+
+  const runJob = async (job: DlJob, opts?: { variant?: ModelVariant }) => {
+    const bridge = window.studio;
+    if (!bridge?.dl) return { ok: false, message: '下载不可用' };
+    curJobRef.current = job;
+    for (;;) {
+      let resolve!: (a: 'resume' | 'cancel') => void;
+      const promise = new Promise<'resume' | 'cancel'>((r) => { resolve = r; });
+      deferredRef.current = { promise, resolve };
+      const r = job === 'models'
+        ? await bridge.dl.start(job, opts?.variant)
+        : await bridge.dl.start(job);
+      if (r.ok || r.message !== '已暂停') {
+        deferredRef.current = null;
+        return r;
+      }
+      const action = await promise;
+      deferredRef.current = null;
+      if (action === 'resume') {
+        setPaused(false);
+        continue;
+      }
+      setCancelling(true);
+      await bridge.dl.cancel();
+      setCancelling(false);
+      return { ok: false, message: '已取消' };
+    }
+  };
+
+  const togglePause = () => {
+    if (paused) {
+      setPaused(false);
+      deferredRef.current?.resolve('resume');
+      return;
+    }
+    setPaused(true);
+    void window.studio?.dl.pause();
+  };
+
+  const cancelRun = async () => {
+    const bridge = window.studio;
+    if (!bridge?.dl) return;
+    if (paused) {
+      setPaused(false);
+      deferredRef.current?.resolve('cancel');
+      return;
+    }
+    setCancelling(true);
+    await bridge.dl.cancel();
+  };
+
   const begin = async () => {
     const bridge = window.studio;
     if (!bridge?.dl || startedRef.current) return;
+    const parts: string[] = [];
+    if (envAny === false) parts.push(wantGpu && gpu?.cuda ? 'GPU 推理环境包' : 'CPU 环境包');
+    parts.push(variant === 'ov' ? 'OpenVINO 模型' : variant === 'full' ? '完整版模型' : '精简版模型');
+    if (wantGpu && gpu?.cuda && variant !== 'ov' && envAny === true) parts.push('GPU 加速包');
+    const ok = await confirmDownload({
+      title: '开始首次下载',
+      message: `将从 ModelScope 下载 ${parts.join('、')}。下载过程中可暂停或取消，取消会自动删除临时文件。确定开始吗？`,
+    });
+    if (!ok || startedRef.current) return;
     startedRef.current = true;
     setError('');
+    setCancelling(false);
+    setPaused(false);
     setStep('down');
 
     // A fresh 0.3.62+ install has no env at all — the backend cannot even boot
     // model-less, so the env archive comes down before the weights.
     if (envAny === false) {
-      curJobRef.current = wantGpu && gpu?.cuda ? 'env-gpu' : 'env-cpu';
-      const e = await bridge.dl.start(curJobRef.current);
+      const envJob: DlJob = wantGpu && gpu?.cuda ? 'env-gpu' : 'env-cpu';
+      const e = await runJob(envJob);
       if (!e.ok) {
-        // a pause is not a failure: the job keeps its .part files and the
-        // resume button starts the same run again
-        if (e.message === '已暂停') return;
+        if (e.message === '已取消') { resetAfterCancel(); return; }
         setError(e.message || '环境包下载失败');
         setStep('intro');
         startedRef.current = false;
@@ -136,12 +208,12 @@ export function SetupWizard() {
       }
     }
 
-    curJobRef.current = variant === 'ov' ? 'ov' : 'models';
-    const r = variant === 'ov'
-      ? await bridge.dl.start('ov')
-      : await bridge.dl.start('models', variant);
+    const modelJob: DlJob = variant === 'ov' ? 'ov' : 'models';
+    const r = modelJob === 'ov'
+      ? await runJob('ov')
+      : await runJob('models', { variant });
     if (!r.ok) {
-      if (r.message === '已暂停') return;
+      if (r.message === '已取消') { resetAfterCancel(); return; }
       setError(r.message || '下载失败');
       setStep('intro');
       startedRef.current = false;
@@ -150,9 +222,8 @@ export function SetupWizard() {
     if (wantGpu && gpu?.cuda && variant !== 'ov' && envAny === true) {
       // an env already existed (legacy install): GPU pack stays the add-on it was
       setStep('gpu');
-      curJobRef.current = 'env-gpu';
-      const g = await bridge.dl.start('env-gpu');
-      if (!g.ok) setGpuNote(g.message || 'GPU 加速包安装失败，将使用 CPU 运行');
+      const g = await runJob('env-gpu');
+      if (!g.ok) setGpuNote(g.message === '已取消' ? 'GPU 加速包已取消，将使用 CPU 运行' : (g.message || 'GPU 加速包安装失败，将使用 CPU 运行'));
     }
     lastJobRef.current = curJobRef.current;
     setStep('done');
@@ -303,7 +374,7 @@ export function SetupWizard() {
                   : prog?.job === 'env-cpu' || prog?.job === 'env-gpu' ? '推理环境'
                   : '下载模型'}
               </span>
-              <h2>{paused ? '已暂停' : step === 'gpu' ? '正在安装 GPU 环境' : prog?.job === 'env-cpu' || prog?.job === 'env-gpu' ? '正在下载推理环境' : '正在下载'}</h2>
+              <h2>{cancelling ? '正在取消…' : paused ? '已暂停' : step === 'gpu' ? '正在安装 GPU 环境' : prog?.job === 'env-cpu' || prog?.job === 'env-gpu' ? '正在下载推理环境' : '正在下载'}</h2>
               <p>
                 {prog?.message ||
                   (prog?.phase === 'listing' ? '正在获取文件清单…' : '正在传输…')}
@@ -331,26 +402,37 @@ export function SetupWizard() {
             <div className="setup-foot">
               <button className="btn-ghost" onClick={() => setOpen(false)}>后台继续</button>
               {paused ? (
-                <button
-                  className="btn-primary"
-                  onClick={() => {
-                    setPaused(false);
-                    // resume = start again; finished files are skipped by size+hash
-                    void window.studio?.dl.start(curJobRef.current, variant);
-                  }}
-                >
-                  <Play size={16} /> 继续
-                </button>
+                <>
+                  <button
+                    className="btn-ghost"
+                    onClick={() => void cancelRun()}
+                  >
+                    <X size={16} /> 取消下载
+                  </button>
+                  <button
+                    className="btn-primary"
+                    onClick={togglePause}
+                  >
+                    <Play size={16} /> 继续
+                  </button>
+                </>
               ) : (
-                <button
-                  className="btn-ghost"
-                  onClick={() => {
-                    setPaused(true);
-                    void window.studio?.dl.pause();
-                  }}
-                >
-                  <Pause size={16} /> 暂停
-                </button>
+                <>
+                  <button
+                    className="btn-ghost"
+                    disabled={cancelling}
+                    onClick={() => void cancelRun()}
+                  >
+                    <X size={16} /> 取消下载
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    disabled={cancelling}
+                    onClick={togglePause}
+                  >
+                    <Pause size={16} /> 暂停
+                  </button>
+                </>
               )}
             </div>
             {error && <p className="setup-warn"><TriangleAlert size={15} /> {error}</p>}

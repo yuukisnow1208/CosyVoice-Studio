@@ -32,7 +32,7 @@ function panelRoute(): { kind: PanelKind; section?: string } | null {
   if (!raw.startsWith('panel=')) return null;
   const params = new URLSearchParams(raw);
   const kind = params.get('panel');
-  if (kind !== 'tone' && kind !== 'stream') return null;
+  if (kind !== 'stream') return null;
   return { kind, section: params.get('section') || undefined };
 }
 
@@ -107,6 +107,54 @@ function MainApp() {
         phase: p.phase,
         stage: p.phase === 'finalize' ? '正在校验并写入…' : `正在解压… ${p.percent}%`,
       });
+    });
+  }, []);
+
+  // Online downloads keep the central overlay alive across page switches too.
+  useEffect(() => {
+    const b = typeof window !== 'undefined' ? window.studio : undefined;
+    if (!b?.dl?.onProgress) return;
+    b.dl.onProgress((p) => {
+      const st = useStudio.getState();
+      const job = st.installJob;
+      if (!job) return;
+      const isEngine = p.job.startsWith('engine-');
+      const isDl = isEngine || p.job === 'models' || p.job === 'ov'
+        || p.job === 'env-gpu' || p.job === 'env-cpu' || p.job === 'app-update';
+      if (!isDl) return;
+      const pct = Math.max(0, Math.min(100, Math.round(p.percent || 0)));
+      const canPause = p.phase === 'listing' || p.phase === 'download' || p.phase === 'verify';
+      if (job.cancelling) return;
+      if (job.pausing && p.phase !== 'paused') return;
+      if (job.phase === 'paused' && !job.pausing && p.phase !== 'paused') return;
+      if (p.phase === 'paused') {
+        st.patchInstall({ phase: 'paused', paused: true, pausing: false, canPause: false, stage: p.message || '已暂停' });
+        return;
+      }
+      if (p.phase === 'listing') {
+        st.patchInstall({ stage: p.message || '正在获取文件清单', canPause });
+        return;
+      }
+      if (p.phase === 'verify') {
+        st.patchInstall({ stage: p.message || '正在校验文件', canPause });
+        return;
+      }
+      if (p.phase === 'download') {
+        const speed = p.speed > 0 ? ` · ${(p.speed / 1048576).toFixed(1)} MB/s` : '';
+        const stage = isEngine && p.message
+          ? `${p.message} · ${pct}%${speed}`
+          : `下载中 ${pct}%${speed}`;
+        st.patchInstall({ percent: Math.max(2, Math.min(99, pct)), phase: 'extract', stage, canPause });
+        return;
+      }
+      if (p.phase === 'extract') {
+        st.patchInstall({
+          percent: Math.max(2, Math.min(99, pct)),
+          phase: 'extract',
+          stage: p.message || '正在解压…',
+          canPause: false,
+        });
+      }
     });
   }, []);
 

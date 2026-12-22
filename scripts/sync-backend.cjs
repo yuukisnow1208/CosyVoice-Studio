@@ -13,6 +13,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const srcRoot = path.resolve(root, '..', 'CosyVoice');
+const manifest = path.join(root, 'shared', 'providers.json');
 const stages = [path.join(root, 'backend-stage'), path.join(root, 'backend-stage-cpu')];
 const dirs = ['server', 'cosyvoice', 'third_party'];
 const SKIP_DIRS = new Set(['__pycache__', '.git', '.pytest_cache', '.mypy_cache', 'node_modules']);
@@ -69,6 +70,16 @@ for (const stage of stages) {
         continue;
       }
       if (!dry) fs.copyFileSync(file, to);
+      copied += 1;
+    }
+  }
+  const serverDir = path.join(stage, 'server');
+  if (fs.existsSync(serverDir) && fs.existsSync(manifest)) {
+    const to = path.join(serverDir, 'providers.json');
+    if (fs.existsSync(to) && sameFile(manifest, to)) {
+      unchanged += 1;
+    } else {
+      if (!dry) fs.copyFileSync(manifest, to);
       copied += 1;
     }
   }

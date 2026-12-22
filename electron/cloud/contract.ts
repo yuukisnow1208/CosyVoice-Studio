@@ -123,6 +123,10 @@ export interface AsrOk {
   /** detected language, e.g. 'zh'; '' when absent */
   language: string;
   requestId?: string;
+  /** provider-reported confidence (0–1) when the service returns one */
+  confidence?: number;
+  /** provider-reported emotion label when present */
+  emotion?: string;
 }
 
 export interface AsrFail {

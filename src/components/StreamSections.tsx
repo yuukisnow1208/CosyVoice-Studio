@@ -93,6 +93,7 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
     ? ` -H "Authorization: Bearer ${localApiKey || '<你的Key>'}"`
     : '';
   const curlExample = `curl -X POST "${apiUrl}/api/tts?voice_id=${currentVoiceId}&text=你好世界"${authLine} -o out.wav`;
+  const streamExample = `curl -N -X POST "${apiUrl}/api/tts/stream?format=pcm" -H "Content-Type: application/json"${authLine} -d "{\\"voice_id\\":\\"${currentVoiceId}\\",\\"text\\":\\"你好世界\\"}" -o out.pcm`;
   const wsExample = cfg?.auth_enabled
     ? `ws://${apiUrl.replace(/^https?:\/\//, '')}/api/ws?token=${localApiKey || '<你的Key>'}`
     : `ws://${apiUrl.replace(/^https?:\/\//, '')}/api/ws`;
@@ -101,13 +102,13 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
     const gd = cfg?.gen_defaults;
     return (
       <>
-        <Field label="流式输出" hint="客户端请求未显式指定 stream 参数时的默认行为；本应用自身合成始终流式">
+        <Field label="流式输出">
           <div className="st-row">
             <Switch on={!!gd?.stream} disabled={!gd} onChange={patchStream} label="流式输出" />
             <span className="st-switch-label">{gd ? (gd.stream ? '逐句边生成边推送' : '整段一次返回') : '—'}</span>
           </div>
         </Field>
-        <Field label="本机地址" hint="供本机其他应用调用">
+        <Field label="本机地址">
           <div className="st-row">
             <input readOnly value={cfg?.urls.local || ''} />
             <button className="cs-ghost sm" onClick={() => copyWithFeedback('local', cfg?.urls.local || '')}>
@@ -115,7 +116,7 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
             </button>
           </div>
         </Field>
-        <Field label="局域网地址" hint={cfg?.urls.lan ? `局域网设备可经 ${cfg.urls.lan_ip} 访问` : '在顶部「对外合成接口」开启后可用'}>
+        <Field label="局域网地址">
           <div className="st-row">
             <input readOnly value={cfg?.urls.lan || '（未开启）'} className={cfg?.urls.lan ? '' : 'placeholder'} />
             {cfg?.urls.lan && (
@@ -125,7 +126,7 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
             )}
           </div>
         </Field>
-        <Field label="服务端口" hint="修改后需重启应用生效（1024 - 65535）">
+        <Field label="服务端口">
           <div className="st-row">
             <input
               type="number" min={1024} max={65535} aria-label="服务端口"
@@ -162,7 +163,7 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
             启用 API Key · {cfg?.auth_enabled ? '所有接口须携带 Bearer Key' : '接口当前对所有人开放'}
           </span>
         </div>
-        <Field label="API Key" hint="公网暴露时务必启用；Key 只在服务端与本地保存，请妥善保管">
+        <Field label="API Key">
           <div className="st-row st-key-input">
             <input
               type={showKey ? 'text' : 'password'}
@@ -173,6 +174,9 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
               aria-label="API Key"
             />
             <button className="cs-ghost sm" onClick={() => setShowKey(!showKey)}>{showKey ? '隐藏' : '显示'}</button>
+            <button className="cs-ghost sm" disabled={!localApiKey} onClick={() => copyWithFeedback('key', localApiKey)}>
+              {copied === 'key' ? <><Check size={18} />已复制</> : <><Copy size={18} />复制</>}
+            </button>
             <button className="cs-tonal sm" onClick={genKey}><Wand2 size={18} />生成随机 Key</button>
           </div>
         </Field>
@@ -183,7 +187,7 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
   if (id === 'service') {
     return (
       <>
-        <Field label="模型名称" hint="全局 LLM 权重">
+        <Field label="模型名称">
           <div className="st-row">
             {inferEngine.startsWith('ov') ? (
               <span className="st-model-fixed">OV 引擎使用固定转换权重，模型不可切换（切回 PyTorch 引擎后可选）</span>
@@ -203,7 +207,7 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
             )}
           </div>
         </Field>
-        <Field label="默认音色" hint="客户端未指定 voice_id 时使用">
+        <Field label="默认音色">
           <div className="st-row">
             <Dropdown
               value={cfg?.default_voice_id || ''}
@@ -226,10 +230,13 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
         <Field label="HTTP · 非流式" hint="返回 WAV">
           <pre className="st-code">{curlExample}</pre>
         </Field>
-        <Field label="WebSocket · 流式" hint="发 JSON {type:'tts', voice_id, text}，收二进制 PCM 24kHz + done 事件">
+        <Field label="HTTP · 流式" hint="PCM16 chunked，响应头带采样率，format=wav 返回 WAV">
+          <pre className="st-code">{streamExample}</pre>
+        </Field>
+        <Field label="WebSocket · 流式" hint="发 JSON {type:'tts', voice_id, text}，收二进制 PCM + done 事件，timestamps:true 附句级时间轴">
           <pre className="st-code">{wsExample}</pre>
         </Field>
-        <button className="cs-ghost sm" onClick={() => copyWithFeedback('ex', curlExample + '\n' + wsExample)}>
+        <button className="cs-ghost sm" onClick={() => copyWithFeedback('ex', curlExample + '\n' + streamExample + '\n' + wsExample)}>
           {copied === 'ex' ? <><Check size={18} />已复制</> : <><Copy size={18} />复制示例</>}
         </button>
       </>

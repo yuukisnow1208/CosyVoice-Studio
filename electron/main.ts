@@ -4,8 +4,22 @@ import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
-import { RepoDownloader, listRepo, variantBytes, cleanPartials, fetchRepoJson, DlProgress, RepoKind, ModelVariant } from './downloader';
+import { RepoDownloader, listRepo, variantBytes, cleanPartials, fetchRepoJson, DlProgress, JobHandle, RepoKind, ModelVariant } from './downloader';
+import {
+  ENGINE_IDS,
+  ENGINE_META,
+  EngineId,
+  EnginePatch,
+  cleanEngineTemp,
+  configureEngine,
+  engineStatus,
+  installEngine,
+  installEngineEnv,
+  resolveEnginePaths,
+  uninstallEngine,
+} from './engines';
 import { registerCloudIpc } from './cloud/ipc';
+import { localProviders, providerById, readManifest } from './manifest';
 import {
   PACKAGE_EXT,
   PACKAGE_SCHEMA,
@@ -125,27 +139,61 @@ function bundledCpuEnvDir(): string {
   return path.resolve(process.resourcesPath, 'backend-cpu');
 }
 
+type ProviderPrefs = {
+  cosyvoice?: { envKind?: 'gpu' | 'cpu' };
+};
+
+function providerPrefsFile(): string {
+  return path.join(userDir(), 'provider-prefs.json');
+}
+
+function readProviderPrefs(): ProviderPrefs {
+  try {
+    const raw = JSON.parse(fs.readFileSync(providerPrefsFile(), 'utf-8'));
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as ProviderPrefs : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeProviderPrefs(next: ProviderPrefs): void {
+  try {
+    fs.mkdirSync(userDir(), { recursive: true });
+    fs.writeFileSync(providerPrefsFile(), JSON.stringify(next, null, 2));
+  } catch (e) {
+    console.error('[main] failed to save provider prefs', e);
+  }
+}
+
 function resolveBackend(): { code: string; python: string; envPath: string; kind: 'gpu' | 'cpu' } | null {
   const gpu = gpuEnvDir();
-  if (fs.existsSync(path.join(gpu, 'python', 'python.exe'))) {
-    return { code: codeDir(), python: path.join(gpu, 'python', 'python.exe'), envPath: path.join(gpu, 'site-packages'), kind: 'gpu' };
-  }
   const cpu = cpuEnvDir();
+  const bundled = bundledCpuEnvDir();
+  const gpuOk = fs.existsSync(path.join(gpu, 'python', 'python.exe'));
   // a downloaded CPU env older than EXPECTED_ENV_VERSION predates the bundled
   // OpenVINO runtime; a fresh download is strictly newer, so skip the stale one
-  if (fs.existsSync(path.join(cpu, 'python', 'python.exe')) && envVersionAt(cpu) >= EXPECTED_ENV_VERSION) {
-    return { code: codeDir(), python: path.join(cpu, 'python', 'python.exe'), envPath: path.join(cpu, 'site-packages'), kind: 'cpu' };
-  }
-  // installs made before 0.3.62 still carry a CPU env inside resources; newer
-  // installers do not (it moved to the ModelScope download), so this is a
-  // compatibility fallback only
-  const bundled = bundledCpuEnvDir();
-  if (fs.existsSync(path.join(bundled, 'python', 'python.exe'))) {
-    return { code: codeDir(), python: path.join(bundled, 'python', 'python.exe'), envPath: path.join(bundled, 'site-packages'), kind: 'cpu' };
-  }
-  // dev fallback: checkout with .venv
+  const cpuOk = fs.existsSync(path.join(cpu, 'python', 'python.exe')) && envVersionAt(cpu) >= EXPECTED_ENV_VERSION;
+  const bundledOk = fs.existsSync(path.join(bundled, 'python', 'python.exe'));
   const dev = path.resolve(__dirname, '..', '..', 'CosyVoice');
-  if (isDevCheckout(dev) && fs.existsSync(path.join(dev, 'server', 'app.py'))) {
+  const devOk = isDevCheckout(dev) && fs.existsSync(path.join(dev, 'server', 'app.py'));
+  const use = (kind: 'gpu' | 'cpu') => {
+    if (kind === 'gpu') return { code: codeDir(), python: path.join(gpu, 'python', 'python.exe'), envPath: path.join(gpu, 'site-packages'), kind };
+    if (cpuOk) return { code: codeDir(), python: path.join(cpu, 'python', 'python.exe'), envPath: path.join(cpu, 'site-packages'), kind };
+    if (bundledOk) return { code: codeDir(), python: path.join(bundled, 'python', 'python.exe'), envPath: path.join(bundled, 'site-packages'), kind };
+    return null;
+  };
+  const pref = readProviderPrefs().cosyvoice?.envKind;
+  if (pref === 'cpu') {
+    const cpuChoice = use('cpu');
+    if (cpuChoice) return cpuChoice;
+    if (gpuOk) return use('gpu');
+  } else if (pref === 'gpu' && gpuOk) {
+    return use('gpu');
+  }
+  if (gpuOk) return use('gpu');
+  const cpuChoice = use('cpu');
+  if (cpuChoice) return cpuChoice;
+  if (devOk) {
     return { code: dev, python: path.join(dev, '.venv', 'Scripts', 'python.exe'), envPath: '', kind: 'cpu' };
   }
   return null;
@@ -549,11 +597,9 @@ ipcMain.handle('win:answerCloseAsk', (_e, action: unknown) => {
 });
 
 // ---- auxiliary panels -------------------------------------------------------
-// 语气 and the 对外服务 cards open as independent windows: the pages that carry
-// the composer / service console have to fit a 1280×800 screen without a page
-// scrollbar, and a small window keeps these knobs visible beside it. Messages
-// are relayed between windows so the panel edits the same session state.
-type PanelKind = 'tone' | 'stream';
+// The 对外服务 cards can be detached into an independent window. Messages are
+// relayed between windows so the panel edits the same session state.
+type PanelKind = 'stream';
 const panelWins = new Map<string, BrowserWindow>();
 
 function loadRendererPage(target: BrowserWindow, hash: string): void {
@@ -565,7 +611,7 @@ function loadRendererPage(target: BrowserWindow, hash: string): void {
 }
 
 function openPanel(kind: PanelKind, section?: string, opts?: { pin?: boolean; dark?: boolean }): { ok: boolean } {
-  if (kind !== 'tone' && kind !== 'stream') return { ok: false };
+  if (kind !== 'stream') return { ok: false };
   const key = `${kind}:${section || ''}`;
   const existing = panelWins.get(key);
   if (existing && !existing.isDestroyed()) {
@@ -573,11 +619,10 @@ function openPanel(kind: PanelKind, section?: string, opts?: { pin?: boolean; da
     existing.focus();
     return { ok: true };
   }
-  const isTone = kind === 'tone';
   const panel = new BrowserWindow({
-    width: isTone ? 520 : 620,
-    height: isTone ? 720 : 700,
-    minWidth: isTone ? 400 : 480,
+    width: 620,
+    height: 700,
+    minWidth: 480,
     minHeight: 420,
     frame: false,
     resizable: true,
@@ -1193,8 +1238,9 @@ ipcMain.handle('voice:shareDiscard', async (_e, token: unknown) => {
 
 // One-time GPU inference env installation: extract .7z/.zip into
 // %LOCALAPPDATA%\CosyVoiceStudio\env-gpu using the bundled 7za.
-async function installEnv(archivePath: string, kind: 'gpu' | 'cpu'): Promise<{ ok: boolean; message: string; dir?: string }> {
+async function installEnv(archivePath: string, kind: 'gpu' | 'cpu', signal?: AbortSignal): Promise<{ ok: boolean; message: string; dir?: string }> {
   if (installBusy) return { ok: false, message: '另一个安装任务正在进行，请稍候' };
+  if (signal?.aborted) return { ok: false, message: '已取消' };
   if (!archivePath || !fs.existsSync(archivePath)) return { ok: false, message: '找不到推理环境包文件' };
   if (kind !== 'gpu' && kind !== 'cpu') return { ok: false, message: '未知的环境类型' };
   const sevenZip = sevenZipTool();
@@ -1206,7 +1252,11 @@ async function installEnv(archivePath: string, kind: 'gpu' | 'cpu'): Promise<{ o
     const dest = path.join(base, kind === 'gpu' ? 'env-gpu' : 'env-cpu');
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.mkdirSync(tmp, { recursive: true });
-    const code = await extractArchive(archivePath, tmp, kind === 'gpu' ? 'env-gpu' : 'env-cpu');
+    const code = await extractArchive(archivePath, tmp, kind === 'gpu' ? 'env-gpu' : 'env-cpu', signal);
+    if (signal?.aborted) {
+      fs.rmSync(tmp, { recursive: true, force: true });
+      return { ok: false, message: '已取消' };
+    }
     if (code !== 0) {
       fs.rmSync(tmp, { recursive: true, force: true });
       return { ok: false, message: `解压失败（exit ${code}）` };
@@ -1236,6 +1286,10 @@ async function installEnv(archivePath: string, kind: 'gpu' | 'cpu'): Promise<{ o
     fs.writeFileSync(path.join(dest, 'env-meta.json'), JSON.stringify({ env_version: EXPECTED_ENV_VERSION, kind, installed_at: Date.now() }));
     return { ok: true, message: (kind === 'gpu' ? 'GPU' : 'CPU') + ' 推理环境安装完成', dir: dest };
   } catch (e) {
+    if (signal?.aborted) {
+      try { fs.rmSync(path.join(process.env.LOCALAPPDATA || '', 'CosyVoiceStudio', 'env-extract'), { recursive: true, force: true }); } catch { /* ignore */ }
+      return { ok: false, message: '已取消' };
+    }
     console.error('[main] env install failed', e);
     return { ok: false, message: `安装失败：${(e as Error).message}` };
   } finally {
@@ -1265,7 +1319,7 @@ function readEnvVersion(kind: 'gpu' | 'cpu'): number {
   return envVersionAt(path.join(process.env.LOCALAPPDATA || '', 'CosyVoiceStudio', kind === 'gpu' ? 'env-gpu' : 'env-cpu'));
 }
 
-ipcMain.handle('backend:status', () => {
+function cosyBackendStatus() {
   const b = resolveBackend();
   const la = process.env.LOCALAPPDATA || '';
   const gpuInstalled = fs.existsSync(path.join(la, 'CosyVoiceStudio', 'env-gpu', 'python', 'python.exe'));
@@ -1289,7 +1343,9 @@ ipcMain.handle('backend:status', () => {
     cpuCompatible: !userCpu || cpuVer >= EXPECTED_ENV_VERSION,
     autoLoad: readAutoLoad(),
   };
-});
+}
+
+ipcMain.handle('backend:status', () => cosyBackendStatus());
 
 // pick + validate an external backend directory (user's own CosyVoice env)
 // 7za with -bsp1 prints " 12%" progress to stdout (CR-separated). Forward it to
@@ -1328,12 +1384,16 @@ function archiveEntryCount(tool: string, archivePath: string): Promise<number> {
   });
 }
 
-async function extractArchive(archivePath: string, tmp: string, kind: InstallKind): Promise<number> {
+async function extractArchive(archivePath: string, tmp: string, kind: InstallKind, signal?: AbortSignal): Promise<number> {
+  if (signal?.aborted) return 1;
   const tool = sevenZipTool();
   if (!tool) return 1;
   const total = await archiveEntryCount(tool, archivePath);
+  if (signal?.aborted) return 1;
   return new Promise<number>((resolve) => {
-    const p = spawn(tool, ['x', '-y', '-bb1', `-o${tmp}`, archivePath], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(tool, ['x', '-y', '-bb1', `-o${tmp}`, archivePath], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const onAbort = (): void => { p.kill(); };
+    signal?.addEventListener('abort', onAbort, { once: true });
     let seen = 0;
     let buf = '';
     let lastSent = 0;
@@ -1358,12 +1418,13 @@ async function extractArchive(archivePath: string, tmp: string, kind: InstallKin
     p.stderr?.on('data', onChunk);
     sendInstallProgress(kind, 0, 'extract');
     p.on('exit', (c) => {
+      signal?.removeEventListener('abort', onAbort);
       // flush a trailing line without a newline
       if (buf.startsWith('- ')) seen += 1;
-      if (total > 0) sendInstallProgress(kind, Math.min(99, Math.round((seen / total) * 100)), 'extract');
-      resolve(c ?? 1);
+      if (!signal?.aborted && total > 0) sendInstallProgress(kind, Math.min(99, Math.round((seen / total) * 100)), 'extract');
+      resolve(signal?.aborted ? 1 : (c ?? 1));
     });
-    p.on('error', () => resolve(1));
+    p.on('error', () => { signal?.removeEventListener('abort', onAbort); resolve(1); });
   });
 }
 
@@ -1478,6 +1539,73 @@ ipcMain.handle('dl:uninstall-ov', () => {
   return { ok: true, message: 'OpenVINO 模型已卸载' };
 });
 
+// ---- external local engines (IndexTTS-2.5 / GPT-SoVITS V5) -----------------
+
+function isEngineId(v: unknown): v is EngineId {
+  return typeof v === 'string' && ENGINE_IDS.includes(v);
+}
+
+ipcMain.handle('engine:status', () => {
+  return ENGINE_IDS.map((id) => engineStatus(userDir(), id));
+});
+
+ipcMain.handle('engine:install', async (_e, id: unknown, opts?: { variant?: string }) => {
+  if (!isEngineId(id)) return { ok: false, message: '未知的本地引擎' };
+  if (dlJob?.isRunning || installBusy) return { ok: false, message: '已有下载任务在进行' };
+  return installEngine(userDir(), id, opts, {
+    emit: sendDl,
+    setJob: (j) => { dlJob = j; },
+  });
+});
+
+ipcMain.handle('engine:installEnv', async (_e, id: unknown, kind: unknown) => {
+  if (!isEngineId(id)) return { ok: false, message: '未知的本地引擎' };
+  if (kind !== 'gpu' && kind !== 'cpu') return { ok: false, message: '未知的运行环境类型' };
+  if (dlJob?.isRunning || installBusy) return { ok: false, message: '已有下载或安装任务在进行' };
+  return installEngineEnv(userDir(), id, { kind }, {
+    emit: sendDl,
+    setJob: (j) => { dlJob = j; },
+  });
+});
+
+ipcMain.handle('engine:configure', (_e, id: unknown, patch: EnginePatch) => {
+  if (!isEngineId(id)) return { ok: false, message: '未知的本地引擎' };
+  try {
+    configureEngine(userDir(), id, patch || {});
+    return { ok: true, message: '已保存，重启推理服务后生效' };
+  } catch (e) {
+    return { ok: false, message: (e as Error).message };
+  }
+});
+
+ipcMain.handle('engine:uninstall', (_e, id: unknown) => {
+  if (!isEngineId(id)) return { ok: false, message: '未知的本地引擎' };
+  if (dlJob?.isRunning) return { ok: false, message: '下载任务进行中，无法卸载' };
+  return uninstallEngine(userDir(), id);
+});
+
+ipcMain.handle('engine:pickPath', async (_e, kind: 'dir' | 'file', title?: string, start?: string) => {
+  const opts = {
+    title: title || '选择路径',
+    defaultPath: start || undefined,
+    properties: (kind === 'dir' ? ['openDirectory'] : ['openFile']) as ('openDirectory' | 'openFile')[],
+  };
+  const r = win && !win.isDestroyed()
+    ? await dialog.showOpenDialog(win, opts)
+    : await dialog.showOpenDialog(opts);
+  if (r.canceled || !r.filePaths.length) return { picked: false };
+  return { picked: true, path: r.filePaths[0] };
+});
+
+ipcMain.handle('engine:openFolder', async (_e, id: unknown, which?: 'base' | 'src' | 'models' | 'log') => {
+  if (!isEngineId(id)) return { ok: false, message: '未知的本地引擎' };
+  const p = resolveEnginePaths(userDir(), id);
+  const target = which === 'src' ? p.src : which === 'models' ? p.models : which === 'log' ? p.log : p.base;
+  if (!fs.existsSync(target)) return { ok: false, message: '路径尚未创建' };
+  const err = await shell.openPath(target);
+  return err ? { ok: false, message: err } : { ok: true };
+});
+
 // ---- ModelScope downloader -------------------------------------------------
 // Models are no longer shipped in the installer (9 GB). They are pulled from
 // ModelScope on first run; the same code path also fetches the optional GPU
@@ -1500,7 +1628,7 @@ const ENV_ARCHIVE_CPU = process.env.COSYVOICE_ENV_ARCHIVE_CPU || 'CosyVoice_Env_
 const OV_REPO = process.env.COSYVOICE_OV_REPO || 'snake7gun/Fun-CosyVoice3-0.5B-2512-fp16-ov';
 const OV_DIR_NAME = process.env.COSYVOICE_OV_NAME || 'Fun-CosyVoice3-0.5B-2512-ov';
 
-let dlJob: RepoDownloader | null = null;
+let dlJob: JobHandle | null = null;
 let dlLast: DlProgress | null = null;
 let dlPlan: { at: number; files: number; lite: number; full: number; ov: number } | null = null;
 
@@ -1610,7 +1738,7 @@ function cleanStaleInstallers(): void {
   const current = app.getVersion();
   for (const name of names) {
     if (!/\.exe$/i.test(name)) continue;
-    const ver = name.match(/CosyVoice_Studio_([\d.]+)/)?.[1];
+    const ver = name.match(/^(?:Voice_Desktop|CosyVoice_Studio)_([\d.]+)/)?.[1];
     if (!ver || cmpVersions(ver, current) <= 0) {
       try { fs.rmSync(path.join(dir, name), { force: true }); } catch { /* installer still running */ }
     }
@@ -1633,16 +1761,40 @@ ipcMain.handle('updater:install', () => {
   return { ok: true, message: '安装程序已打开，完成安装后会自动启动新版本' };
 });
 
-ipcMain.handle('dl:start', async (_e, opts: { job: 'models' | 'env-gpu' | 'env-cpu' | 'ov' | 'app-update'; variant?: ModelVariant }) => {
+async function cleanupJobTemp(job: string): Promise<void> {
+  const retryRm = async (dir: string): Promise<void> => {
+    for (let i = 0; i < 6; i += 1) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* retry */ }
+      if (!fs.existsSync(dir)) return;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  };
+  if (job === 'models') {
+    cleanPartials(modelsDest());
+  } else if (job === 'ov') {
+    cleanPartials(ovDest());
+  } else if (job === 'env-gpu' || job === 'env-cpu') {
+    const base = path.join(process.env.LOCALAPPDATA || '', 'CosyVoiceStudio');
+    await retryRm(path.join(base, 'env-download'));
+    await retryRm(path.join(base, 'env-extract'));
+  } else if (job === 'app-update') {
+    cleanPartials(appUpdateDir());
+  } else if (job.startsWith('engine-')) {
+    cleanEngineTemp(userDir(), job.slice('engine-'.length));
+  }
+}
+
+async function startDlJob(opts: { job: 'models' | 'env-gpu' | 'env-cpu' | 'ov' | 'app-update'; variant?: ModelVariant }) {
   if (dlJob?.isRunning) return { ok: false, message: '已有下载任务在进行' };
   const job = opts?.job;
   if (job === 'models') {
     const dest = modelsDest();
-    dlJob = new RepoDownloader(
+    const dl = new RepoDownloader(
       { job: 'models', kind: 'models' as RepoKind, repo: MODEL_REPO, dest, variant: opts.variant || 'lite' },
       sendDl,
     );
-    const r = await dlJob.run();
+    dlJob = dl;
+    const r = await dl.run();
     if (r.ok) {
       // the running python was started before the weights existed: it is in
       // model-less mode and would answer 503 until restarted
@@ -1652,11 +1804,12 @@ ipcMain.handle('dl:start', async (_e, opts: { job: 'models' | 'env-gpu' | 'env-c
   }
   if (job === 'ov') {
     const dest = ovDest();
-    dlJob = new RepoDownloader(
+    const dl = new RepoDownloader(
       { job: 'ov', kind: 'models' as RepoKind, repo: OV_REPO, dest, variant: 'ov' },
       sendDl,
     );
-    const r = await dlJob.run();
+    dlJob = dl;
+    const r = await dl.run();
     // the server only learns about the IR drop at engine-switch time, but a
     // restart keeps /api/settings' availability list honest either way
     if (r.ok) void restartServer();
@@ -1668,23 +1821,52 @@ ipcMain.handle('dl:start', async (_e, opts: { job: 'models' | 'env-gpu' | 'env-c
     const sizeHint = job === 'env-gpu' ? '约 2.3 GB' : '约 1 GB';
     if (!ENV_REPO) return { ok: false, message: `${kind === 'gpu' ? 'GPU' : 'CPU'} 环境包尚未托管，请先配置托管地址` };
     const dlDir = path.join(process.env.LOCALAPPDATA || '', 'CosyVoiceStudio', 'env-download');
-    dlJob = new RepoDownloader(
-      { job, kind: 'models' as RepoKind, repo: ENV_REPO, dest: dlDir, only: [archiveName] },
-      sendDl,
-    );
-    const r = await dlJob.run();
-    if (!r.ok) return r;
     const archive = path.join(dlDir, archiveName);
-    sendDl({
-      job, phase: 'extract', percent: 100, doneBytes: 0, totalBytes: 0,
-      speed: 0, etaSec: 0, file: `${archiveName} (${sizeHint})`, fileIndex: 1, fileCount: 1, message: '正在解压推理环境',
-    });
-    const res = await installEnv(archive, kind);
-    if (res.ok) fs.rmSync(archive, { force: true });
-    // No restart here: the new env only activates after an app relaunch anyway,
-    // so booting the backend now would be thrown away. The renderer raises the
-    // pending-restart banner instead and the user relaunches when ready.
-    return res;
+    let currentDl: RepoDownloader | null = null;
+    let abort: AbortController | null = null;
+    let running = true;
+    let cancelled = false;
+    const handle: JobHandle = {
+      get isRunning() { return running; },
+      pause() { currentDl?.pause(); },
+      cancel() { cancelled = true; currentDl?.cancel(); abort?.abort(); },
+    };
+    dlJob = handle;
+    try {
+      const dl = new RepoDownloader(
+        { job, kind: 'models' as RepoKind, repo: ENV_REPO, dest: dlDir, only: [archiveName] },
+        sendDl,
+      );
+      currentDl = dl;
+      const r = await dl.run();
+      currentDl = null;
+      if (!r.ok) {
+        if (r.message === '已取消') await cleanupJobTemp(job);
+        return r;
+      }
+      if (cancelled) {
+        await cleanupJobTemp(job);
+        return { ok: false, message: '已取消' };
+      }
+      sendDl({
+        job, phase: 'extract', percent: 100, doneBytes: 0, totalBytes: 0,
+        speed: 0, etaSec: 0, file: `${archiveName} (${sizeHint})`, fileIndex: 1, fileCount: 1, message: '正在解压推理环境',
+      });
+      abort = new AbortController();
+      const res = await installEnv(archive, kind, abort.signal);
+      if (cancelled || abort.signal.aborted) {
+        await cleanupJobTemp(job);
+        return { ok: false, message: '已取消' };
+      }
+      if (res.ok) fs.rmSync(archive, { force: true });
+      // No restart here: the new env only activates after an app relaunch anyway,
+      // so booting the backend now would be thrown away. The renderer raises the
+      // pending-restart banner instead and the user relaunches when ready.
+      return res;
+    } finally {
+      running = false;
+      if (dlJob === handle) dlJob = null;
+    }
   }
   if (job === 'app-update') {
     // The manifest was already validated by updater:check; re-read it here so a
@@ -1693,11 +1875,12 @@ ipcMain.handle('dl:start', async (_e, opts: { job: 'models' | 'env-gpu' | 'env-c
     if (!m.ok || !m.updateAvailable) return { ok: false, message: m.message || '没有可用的新版本' };
     // Download only. Launching is a separate, explicit step (updater:install)
     // so the user gets the normal NSIS wizard instead of a silent /S run.
-    dlJob = new RepoDownloader(
+    const dl = new RepoDownloader(
       { job: 'app-update', kind: 'models' as RepoKind, repo: ENV_REPO, dest: appUpdateDir(), only: [m.file!] },
       sendDl,
     );
-    const r = await dlJob.run();
+    dlJob = dl;
+    const r = await dl.run();
     if (!r.ok) return r;
     sendDl({
       job: 'app-update', phase: 'extract', percent: 100, doneBytes: 0, totalBytes: 0,
@@ -1706,16 +1889,26 @@ ipcMain.handle('dl:start', async (_e, opts: { job: 'models' | 'env-gpu' | 'env-c
     return { ok: true, message: '安装包已下载，点击「打开安装程序」完成安装' };
   }
   return { ok: false, message: '未知的下载任务' };
-});
+}
+
+ipcMain.handle('dl:start', async (_e, opts: { job: 'models' | 'env-gpu' | 'env-cpu' | 'ov' | 'app-update'; variant?: ModelVariant }) => startDlJob(opts));
 
 ipcMain.handle('dl:pause', () => {
   dlJob?.pause();
   return { ok: true };
 });
 
-ipcMain.handle('dl:cancel', (_e, opts?: { clean?: boolean }) => {
-  dlJob?.cancel();
-  if (opts?.clean) cleanPartials(modelsDest());
+ipcMain.handle('dl:cancel', async () => {
+  const active = dlJob;
+  const lastJob = dlLast?.job || '';
+  if (active?.isRunning) {
+    active.cancel();
+    const t0 = Date.now();
+    while (active.isRunning && Date.now() - t0 < 5000) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  await cleanupJobTemp(lastJob);
   return { ok: true };
 });
 
@@ -1735,6 +1928,229 @@ ipcMain.handle('dl:status', () => {
     ovInstalled: ovOk,
     ovDir: ovDest(),
   };
+});
+
+// ---- unified local provider resources ---------------------------------------
+
+function providerStatuses(): Record<string, any>[] {
+  return localProviders().map((prov) => {
+    if (prov.builtin) {
+      const b = cosyBackendStatus();
+      const dir = findModelOnDisk();
+      const ovDir = ovDest();
+      const ovInstalled = fs.existsSync(path.join(ovDir, 'openvino_model.xml'));
+      const la = process.env.LOCALAPPDATA || '';
+      const gpuDir = path.join(la, 'CosyVoiceStudio', 'env-gpu');
+      const cpuDir = path.join(la, 'CosyVoiceStudio', 'env-cpu');
+      return {
+        id: prov.id,
+        installed: !!dir && b.envKind !== 'none',
+        model: { installed: !!dir, path: dir || modelsDest() },
+        env: {
+          installed: b.envKind !== 'none' || b.gpuInstalled || b.cpuInstalled,
+          kind: b.envKind,
+          gpuInstalled: b.gpuInstalled,
+          cpuInstalled: b.cpuInstalled,
+          gpuCompatible: b.gpuCompatible,
+          cpuCompatible: b.cpuCompatible,
+          cpuBundled: b.cpuBundled,
+        },
+        extras: {
+          ov: { installed: ovInstalled, path: ovDir },
+        },
+        variant: '',
+        device: 'auto',
+        missing: [
+          ...(!dir ? ['model'] : []),
+          ...(b.envKind === 'none' ? ['env'] : []),
+        ],
+        canUninstall: true,
+        paths: {
+          base: dir || modelsDest(),
+          modelDir: dir || modelsDest(),
+          envGpu: gpuDir,
+          envCpu: cpuDir,
+          extraOv: ovDir,
+          code: b.dir,
+          envKind: b.envKind,
+        },
+      };
+    }
+    const st = engineStatus(userDir(), prov.id);
+    return {
+      id: prov.id,
+      installed: st.installed && st.envReady,
+      model: { installed: st.installed, path: st.paths.models || st.paths.src },
+      env: {
+        installed: st.envReady,
+        kind: st.envKind,
+        gpuInstalled: st.envReady && st.envKind === 'gpu',
+        cpuInstalled: st.envReady && st.envKind === 'cpu',
+        gpuCompatible: st.envKind === 'gpu' ? st.envCompatible : undefined,
+        cpuCompatible: st.envKind === 'cpu' ? st.envCompatible : undefined,
+        compatible: st.envCompatible,
+      },
+      extras: {},
+      variant: st.paths.variant,
+      device: st.paths.device,
+      missing: st.missing,
+      canUninstall: st.canUninstall,
+      paths: {
+        base: st.paths.base,
+        src: st.paths.src,
+        models: st.paths.models,
+        python: st.paths.python,
+        venv: st.paths.venv,
+        log: st.paths.log,
+      },
+    };
+  });
+}
+
+function isLocalProviderId(v: unknown): v is string {
+  return typeof v === 'string' && !!providerById(v);
+}
+
+ipcMain.handle('providers:manifest', () => readManifest());
+ipcMain.handle('providers:status', () => providerStatuses());
+
+ipcMain.handle('providers:installModel', async (_e, id: unknown, opts?: { variant?: string }) => {
+  if (!isLocalProviderId(id)) return { ok: false, message: '未知的本地引擎' };
+  const prov = providerById(id)!;
+  if (prov.builtin) {
+    const variant = opts?.variant === 'full' ? 'full' : 'lite';
+    return startDlJob({ job: 'models', variant });
+  }
+  if (dlJob?.isRunning || installBusy) return { ok: false, message: '已有下载任务在进行' };
+  return installEngine(userDir(), id, opts, {
+    emit: sendDl,
+    setJob: (j) => { dlJob = j; },
+  });
+});
+
+ipcMain.handle('providers:uninstallModel', async (_e, id: unknown) => {
+  if (!isLocalProviderId(id)) return { ok: false, message: '未知的本地引擎' };
+  const prov = providerById(id)!;
+  if (!prov.builtin) {
+    if (dlJob?.isRunning) return { ok: false, message: '下载任务进行中，无法卸载' };
+    return uninstallEngine(userDir(), id);
+  }
+  const dir = findModelOnDisk();
+  if (!dir) return { ok: false, message: '模型尚未安装' };
+  const localModels = path.join(process.env.LOCALAPPDATA || '', 'CosyVoiceStudio', 'models');
+  const rel = path.relative(localModels, dir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, message: '该模型不在应用数据目录内（内置或外部目录），请手动删除以释放空间' };
+  }
+  stopServer();
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { ok: true, message: '模型文件已卸载，重启应用生效' };
+});
+
+ipcMain.handle('providers:installEnv', async (_e, id: unknown, kind: unknown) => {
+  if (!isLocalProviderId(id)) return { ok: false, message: '未知的本地引擎' };
+  if (kind !== 'gpu' && kind !== 'cpu') return { ok: false, message: '未知的运行环境类型' };
+  const prov = providerById(id)!;
+  if (prov.builtin) {
+    return startDlJob({ job: kind === 'gpu' ? 'env-gpu' : 'env-cpu' });
+  }
+  if (dlJob?.isRunning || installBusy) return { ok: false, message: '已有下载或安装任务在进行' };
+  return installEngineEnv(userDir(), id, { kind }, {
+    emit: sendDl,
+    setJob: (j) => { dlJob = j; },
+  });
+});
+
+ipcMain.handle('providers:useEnv', async (_e, id: unknown, kind: unknown) => {
+  if (!isLocalProviderId(id)) return { ok: false, message: '未知的本地引擎' };
+  if (kind !== 'gpu' && kind !== 'cpu') return { ok: false, message: '未知的运行环境类型' };
+  const prov = providerById(id)!;
+  if (!prov.builtin) {
+    const st = engineStatus(userDir(), id);
+    if (st.envReady && st.envKind === kind) return { ok: true, message: '当前已使用该运行环境' };
+    return { ok: false, message: '该运行环境尚未安装，请先下载安装' };
+  }
+  const installed = kind === 'gpu'
+    ? fs.existsSync(path.join(gpuEnvDir(), 'python', 'python.exe'))
+    : (fs.existsSync(path.join(cpuEnvDir(), 'python', 'python.exe'))
+      || fs.existsSync(path.join(bundledCpuEnvDir(), 'python', 'python.exe')));
+  if (!installed) return { ok: false, message: '该运行环境尚未安装，请先下载安装' };
+  const prefs = readProviderPrefs();
+  prefs.cosyvoice = { ...(prefs.cosyvoice || {}), envKind: kind };
+  writeProviderPrefs(prefs);
+  if (serverAlive || serverPhase === 'starting') {
+    const ok = await restartServer();
+    return { ok, message: ok ? '已切换运行环境' : '已切换运行环境，但推理服务重启失败' };
+  }
+  return { ok: true, message: '已切换运行环境' };
+});
+
+ipcMain.handle('providers:uninstallEnv', async (_e, id: unknown, kind: unknown) => {
+  if (!isLocalProviderId(id)) return { ok: false, message: '未知的本地引擎' };
+  if (kind !== 'gpu' && kind !== 'cpu') return { ok: false, message: '未知的运行环境类型' };
+  const prov = providerById(id)!;
+  if (prov.builtin) {
+    const dir = path.join(process.env.LOCALAPPDATA || '', 'CosyVoiceStudio', kind === 'gpu' ? 'env-gpu' : 'env-cpu');
+    if (!fs.existsSync(dir)) return { ok: false, message: '该环境未安装' };
+    stopServer();
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      return { ok: false, message: `卸载失败：${(e as Error).message}` };
+    }
+    const prefs = readProviderPrefs();
+    if (prefs.cosyvoice?.envKind === kind) {
+      delete prefs.cosyvoice.envKind;
+      writeProviderPrefs(prefs);
+    }
+    return { ok: true, message: '已卸载，重启应用生效' };
+  }
+  const base = path.join(userDir(), 'engines', prov.vocab_dir || id);
+  const envDir = path.join(base, 'env');
+  try {
+    const root = path.resolve(path.join(userDir(), 'engines')) + path.sep;
+    if (!path.resolve(envDir).startsWith(root)) return { ok: false, message: '拒绝删除应用数据目录之外的路径' };
+    if (!fs.existsSync(envDir)) return { ok: false, message: '该运行环境尚未安装' };
+    fs.rmSync(envDir, { recursive: true, force: true });
+    return { ok: true, message: '运行环境已卸载' };
+  } catch (e) {
+    return { ok: false, message: `卸载失败（可能正在被推理进程占用，请先切换到其他引擎）：${(e as Error).message}` };
+  }
+});
+
+ipcMain.handle('providers:installExtra', async (_e, id: unknown, extraId: unknown) => {
+  if (!isLocalProviderId(id)) return { ok: false, message: '未知的本地引擎' };
+  const prov = providerById(id)!;
+  const extra = (prov.assets?.extras || []).find((x: any) => x.id === extraId);
+  if (!extra) return { ok: false, message: '未知的附加资源' };
+  if (prov.builtin && extra.id === 'ov') return startDlJob({ job: 'ov' });
+  return { ok: false, message: '暂不支持在线下载该资源' };
+});
+
+ipcMain.handle('providers:uninstallExtra', async (_e, id: unknown, extraId: unknown) => {
+  if (!isLocalProviderId(id)) return { ok: false, message: '未知的本地引擎' };
+  const prov = providerById(id)!;
+  const extra = (prov.assets?.extras || []).find((x: any) => x.id === extraId);
+  if (!extra) return { ok: false, message: '未知的附加资源' };
+  if (prov.builtin && extra.id === 'ov') {
+    const dir = ovDest();
+    if (!fs.existsSync(path.join(dir, 'openvino_model.xml'))) return { ok: false, message: 'OpenVINO 模型未下载' };
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { ok: true, message: 'OpenVINO 模型已卸载' };
+  }
+  return { ok: false, message: '暂不支持卸载该资源' };
+});
+
+ipcMain.handle('providers:configure', (_e, id: unknown, patch: EnginePatch) => {
+  if (!isLocalProviderId(id)) return { ok: false, message: '未知的本地引擎' };
+  const prov = providerById(id)!;
+  if (prov.builtin) return { ok: false, message: '该引擎无需额外配置' };
+  try {
+    configureEngine(userDir(), id, patch || {});
+    return { ok: true, message: '已保存，重启推理服务后生效' };
+  } catch (e) {
+    return { ok: false, message: (e as Error).message };
+  }
 });
 
 // ---- tray ----
@@ -1781,7 +2197,7 @@ function rebuildTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: en ? 'Quit CosyVoice Studio' : '退出 CosyVoice Studio',
+      label: en ? 'Quit Voice Desktop' : '退出 Voice Desktop',
       click: () => {
         quitting = true;
         app.quit();
@@ -1790,10 +2206,10 @@ function rebuildTrayMenu(): void {
   ]);
   tray.setContextMenu(menu);
   tray.setToolTip(serverAlive
-    ? (en ? 'CosyVoice Studio · Inference service running' : 'CosyVoice Studio · 推理服务运行中')
+    ? (en ? 'Voice Desktop · Inference service running' : 'Voice Desktop · 推理服务运行中')
     : serverPhase === 'starting'
-      ? (en ? 'CosyVoice Studio · Inference service starting…' : 'CosyVoice Studio · 推理服务启动中…')
-      : (en ? 'CosyVoice Studio · Service stopped' : 'CosyVoice Studio · 服务已停止'));
+      ? (en ? 'Voice Desktop · Inference service starting…' : 'Voice Desktop · 推理服务启动中…')
+      : (en ? 'Voice Desktop · Service stopped' : 'Voice Desktop · 服务已停止'));
 }
 
 ipcMain.on('app:setLang', (_e, lang: unknown) => {

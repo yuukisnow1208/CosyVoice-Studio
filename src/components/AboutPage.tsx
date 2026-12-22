@@ -34,7 +34,7 @@ function browserInfo(): AppInfo {
   const ua = navigator.userAgent;
   const pick = (re: RegExp) => ua.match(re)?.[1] || '';
   return {
-    name: 'CosyVoice Studio',
+    name: 'Voice Desktop',
     version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0',
     packaged: false,
     electron: pick(/Electron\/([\d.]+)/),
@@ -141,12 +141,12 @@ export function AboutPage() {
         <span className="about-mark" aria-hidden="true"><AudioWaveform size={32} /></span>
         <div className="about-copy">
           <h1 className="about-title">
-            CosyVoice Studio
+            Voice Desktop
             <span className="about-ver">v{info?.version || __APP_VERSION__} · {channel}</span>
           </h1>
           <p className="about-desc">
-            本地运行的 CosyVoice3 语音工作台：浏览音色、合成、克隆与回放。
-            推理与音频都在本机完成，不上传任何文本或录音。
+            多模型语音工作台：本地与云端语音模型统一接入，浏览音色、合成、克隆与回放。
+            推理、克隆与音频可全部在本机完成，也可按需使用云端服务。
           </p>
           <div className="about-tags">
             <span className="about-tag">本地推理</span>

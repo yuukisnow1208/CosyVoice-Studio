@@ -1,7 +1,8 @@
 import { Play, Square, Heart, Check, Trash2, Share2 } from 'lucide-react';
+import { LOCAL_ENGINE_LABELS, LOCAL_ENGINE_SHORT } from '../types';
 import type { Voice } from '../types';
 import { CoverArt, coverTint } from '../art';
-import { useStudio } from '../store';
+import { useStudio, voiceEngine } from '../store';
 import { favoriteVoice } from '../api';
 import { useAudition } from '../audition';
 
@@ -50,7 +51,14 @@ export function VoiceCard({ voice, onExport }: { voice: Voice; onExport?: (v: Vo
         <CoverArt name={voice.name} hue={voice.hue} kind={voice.art} />
         {selected
           ? <span className="cv-badge cv-badge-on"><Check size={12} />使用中</span>
-          : <span className="cv-badge">CV3</span>}
+          : (
+            <span
+              className="cv-badge"
+              title={voice.source === 'user' ? '本地模型共用音色' : `${LOCAL_ENGINE_LABELS[voiceEngine(voice)]} 音色`}
+            >
+              {voice.source === 'user' ? '通用' : LOCAL_ENGINE_SHORT[voiceEngine(voice)]}
+            </span>
+          )}
         <span className="cv-play" aria-hidden="true">
           <span
             role="button" aria-label={auditioning ? '停止试听' : '播放试听'} tabIndex={0}

@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import { ChevronDown, Dices, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { Dropdown } from './Dropdown';
-import { HelpTip } from './HelpTip';
 import { Switch } from './Switch';
 import { ALI_DEFAULTS, MINIMAX_DEFAULTS, VOLC_DEFAULTS } from '../cloud/engines';
 import {
@@ -15,14 +14,13 @@ import {
 } from '../../electron/cloud/contract';
 import type { ReplaceRule } from '../types';
 
-function Row({ label, value, hint, children }: {
-  label: string; value: string; hint?: string; children: ReactNode;
+function Row({ label, value, children }: {
+  label: string; value: string; children: ReactNode;
 }) {
   return (
     <div className="synth-param">
       <div className="synth-param-head">
         <span>{label}</span>
-        {hint && <em>{hint}</em>}
         <b>{value}</b>
       </div>
       {children}
@@ -92,15 +90,15 @@ type VolcBoolKey =
   | 'fidelityBoost' | 'dialectBoost' | 'similarityBoost' | 'textNormalization'
   | 'markdownFilter' | 'inlineTags' | 'ssml' | 'watermark';
 
-const VOLC_SWITCHES: { key: VolcBoolKey; label: string; note: string }[] = [
-  { key: 'fidelityBoost', label: '音质优先', note: '首包稍慢，可用 36 个标签' },
-  { key: 'dialectBoost', label: '方言增强', note: '按指令里的方言朗读' },
-  { key: 'similarityBoost', label: '复刻音色相似度增强', note: '仅对克隆音色生效' },
-  { key: 'textNormalization', label: '文本正则化', note: '数字、日期、符号自动转读法' },
-  { key: 'markdownFilter', label: 'Markdown 过滤', note: '先去掉 Markdown 语法再朗读' },
-  { key: 'inlineTags', label: '解析情感标签', note: '识别正文里的 [标签]' },
-  { key: 'ssml', label: 'SSML 模式', note: '按 SSML 文档合成，禁用内联标签' },
-  { key: 'watermark', label: 'AIGC 水印', note: '在音频中嵌入生成标识' },
+const VOLC_SWITCHES: { key: VolcBoolKey; label: string }[] = [
+  { key: 'fidelityBoost', label: '音质优先' },
+  { key: 'dialectBoost', label: '方言增强' },
+  { key: 'similarityBoost', label: '复刻音色相似度增强' },
+  { key: 'textNormalization', label: '文本正则化' },
+  { key: 'markdownFilter', label: 'Markdown 过滤' },
+  { key: 'inlineTags', label: '解析情感标签' },
+  { key: 'ssml', label: 'SSML 模式' },
+  { key: 'watermark', label: 'AIGC 水印' },
 ];
 
 /**
@@ -113,7 +111,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
   const {
     engine, volcParams, aliParams, minimaxParams,
     setVolcParams, resetVolcParams, setAliParams, resetAliParams,
-    setMinimaxParams, resetMinimaxParams, setView,
+    setMinimaxParams, resetMinimaxParams,
   } = useStudio();
   const isVolc = engine === 'volc';
   const isAli = engine === 'ali';
@@ -154,10 +152,6 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
         <div className="synth-card-head">
           <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
           <b>合成参数</b>
-          <HelpTip
-            label="合成参数：查看说明"
-            text="这些值会随每次云端请求一起发送，只作用于本次合成。云端引擎的采样率决定导出 WAV 的采样率；方言、相似度等开关仅对支持的音色生效。"
-          />
           <span className={`synth-flag ${dirty ? 'on' : ''}`}>
             {dirty ? '已调整' : '默认参数'}
           </span>
@@ -177,28 +171,28 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
           <div className="synth-params">
           {isVolc ? (
             <>
-              <Row label="语速" value={`${volcParams.speed.toFixed(2)}×`} hint="0.50–2.00，1.00 为原速">
+              <Row label="语速" value={`${volcParams.speed.toFixed(2)}×`}>
                 <input
                   className="md-slider" type="range" min={0.5} max={2} step={0.05}
                   value={volcParams.speed} aria-label="语速"
                   onChange={(e) => setVolcParams({ speed: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="音量" value={`${volcParams.volume.toFixed(2)}×`} hint="0.50–2.00，1.00 为原始音量">
+              <Row label="音量" value={`${volcParams.volume.toFixed(2)}×`}>
                 <input
                   className="md-slider" type="range" min={0.5} max={2} step={0.05}
                   value={volcParams.volume} aria-label="音量"
                   onChange={(e) => setVolcParams({ volume: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="音调" value={`${volcParams.pitch > 0 ? '+' : ''}${volcParams.pitch}`} hint="半音，负数更低">
+              <Row label="音调" value={`${volcParams.pitch > 0 ? '+' : ''}${volcParams.pitch}`}>
                 <input
                   className="md-slider" type="range" min={-12} max={12} step={1}
                   value={volcParams.pitch} aria-label="音调"
                   onChange={(e) => setVolcParams({ pitch: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="语种" value={langLabel(volcParams.languageCode)} hint="自动识别或指定语种 / 方言">
+              <Row label="语种" value={langLabel(volcParams.languageCode)}>
                 <Dropdown
                   value={volcParams.languageCode}
                   ariaLabel="语种"
@@ -206,7 +200,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                   onChange={(v) => setVolcParams({ languageCode: v })}
                 />
               </Row>
-              <Row label="采样率" value={rateLabel(volcParams.sampleRate)} hint="导出 WAV 的采样率">
+              <Row label="采样率" value={rateLabel(volcParams.sampleRate)}>
                 <Dropdown
                   value={String(volcParams.sampleRate)}
                   ariaLabel="采样率"
@@ -217,28 +211,28 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
             </>
           ) : isAli ? (
             <>
-              <Row label="语速" value={`${aliParams.rate.toFixed(2)}×`} hint="0.50–2.00，1.00 为原速">
+              <Row label="语速" value={`${aliParams.rate.toFixed(2)}×`}>
                 <input
                   className="md-slider" type="range" min={0.5} max={2} step={0.05}
                   value={aliParams.rate} aria-label="语速"
                   onChange={(e) => setAliParams({ rate: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="音调" value={`${aliParams.pitch.toFixed(2)}×`} hint="0.50–2.00，1.00 为原调">
+              <Row label="音调" value={`${aliParams.pitch.toFixed(2)}×`}>
                 <input
                   className="md-slider" type="range" min={0.5} max={2} step={0.05}
                   value={aliParams.pitch} aria-label="音调"
                   onChange={(e) => setAliParams({ pitch: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="音量" value={String(aliParams.volume)} hint="0–100">
+              <Row label="音量" value={String(aliParams.volume)}>
                 <input
                   className="md-slider" type="range" min={0} max={100} step={1}
                   value={aliParams.volume} aria-label="音量"
                   onChange={(e) => setAliParams({ volume: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="采样率" value={rateLabel(aliParams.sampleRate)} hint="导出 WAV 的采样率">
+              <Row label="采样率" value={rateLabel(aliParams.sampleRate)}>
                 <Dropdown
                   value={String(aliParams.sampleRate)}
                   ariaLabel="采样率"
@@ -249,7 +243,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
               <Row
                 label="随机种子"
                 value={aliParams.seed === null ? '每次随机' : String(aliParams.seed)}
-                hint="固定后相同文本与参数可复现同一段音频"
+               
               >
                 <div className="synth-seed">
                   <input
@@ -289,28 +283,28 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
             </>
           ) : (
             <>
-              <Row label="语速" value={`${minimaxParams.speed.toFixed(2)}×`} hint="0.50–2.00，1.00 为原速">
+              <Row label="语速" value={`${minimaxParams.speed.toFixed(2)}×`}>
                 <input
                   className="md-slider" type="range" min={0.5} max={2} step={0.05}
                   value={minimaxParams.speed} aria-label="语速"
                   onChange={(e) => setMinimaxParams({ speed: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="音量" value={String(minimaxParams.volume)} hint="0–10，10 为原始音量">
+              <Row label="音量" value={String(minimaxParams.volume)}>
                 <input
                   className="md-slider" type="range" min={0} max={10} step={1}
                   value={minimaxParams.volume} aria-label="音量"
                   onChange={(e) => setMinimaxParams({ volume: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="音调" value={`${minimaxParams.pitch > 0 ? '+' : ''}${minimaxParams.pitch}`} hint="半音，负数更低">
+              <Row label="音调" value={`${minimaxParams.pitch > 0 ? '+' : ''}${minimaxParams.pitch}`}>
                 <input
                   className="md-slider" type="range" min={-12} max={12} step={1}
                   value={minimaxParams.pitch} aria-label="音调"
                   onChange={(e) => setMinimaxParams({ pitch: Number(e.target.value) })}
                 />
               </Row>
-              <Row label="采样率" value={rateLabel(minimaxParams.sampleRate)} hint="导出 WAV 的采样率">
+              <Row label="采样率" value={rateLabel(minimaxParams.sampleRate)}>
                 <Dropdown
                   value={String(minimaxParams.sampleRate)}
                   ariaLabel="采样率"
@@ -345,19 +339,18 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                         />
                         <span>
                           <b>{s.label}</b>
-                          <em>{s.note}</em>
                         </span>
                       </div>
                     ))}
                   </div>
-                  <Row label="句尾静音" value={`${volcParams.silenceMs} ms`} hint="0–30000 ms，追加在最后一句之后">
+                  <Row label="句尾静音" value={`${volcParams.silenceMs} ms`}>
                     <input
                       className="md-slider" type="range" min={0} max={30000} step={100}
                       value={volcParams.silenceMs} aria-label="句尾静音"
                       onChange={(e) => setVolcParams({ silenceMs: Number(e.target.value) })}
                     />
                   </Row>
-                  <Row label="会话 ID" value={volcParams.sessionId ? '自定义' : '每次新会话'} hint="留空时每次合成使用新的会话">
+                  <Row label="会话 ID" value={volcParams.sessionId ? '自定义' : '每次新会话'}>
                     <input
                       className="synth-input"
                       value={volcParams.sessionId}
@@ -367,7 +360,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                       spellCheck={false}
                     />
                   </Row>
-                  <Row label="发音词典" value={`${volcParams.pronunciation.length} 条`} hint="每行一条，原文/替换">
+                  <Row label="发音词典" value={`${volcParams.pronunciation.length} 条`}>
                     <RulesEditor
                       rules={volcParams.pronunciation}
                       sep="/"
@@ -382,7 +375,6 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                   <Row
                     label="语种提示"
                     value={aliParams.languageHint ? langLabel(aliParams.languageHint) : '不指定'}
-                    hint={langHintEnabled ? '帮助模型判断语言，可留空' : '仅 3.1 Flash 且该音色支持语种提示时可用'}
                   >
                     <Dropdown
                       value={aliParams.languageHint}
@@ -402,7 +394,6 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                       />
                       <span>
                         <b>SSML 模式</b>
-                        <em>{aliSsmlSupported ? '按 SSML 文档合成，禁用内联标签' : '该音色不支持 SSML'}</em>
                       </span>
                     </div>
                     <div className="synth-adv-switch">
@@ -413,11 +404,10 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                       />
                       <span>
                         <b>Markdown 过滤</b>
-                        <em>先去掉 Markdown 语法再朗读</em>
                       </span>
                     </div>
                   </div>
-                  <Row label="发音纠正" value={`${aliParams.pronunciation.length} 条`} hint="每行一条，词=pin1 yin1">
+                  <Row label="发音纠正" value={`${aliParams.pronunciation.length} 条`}>
                     <RulesEditor
                       rules={aliParams.pronunciation}
                       sep="="
@@ -426,7 +416,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                       ariaLabel="发音纠正"
                     />
                   </Row>
-                  <Row label="文本替换" value={`${aliParams.replace.length} 条`} hint="每行一条，原文=替换">
+                  <Row label="文本替换" value={`${aliParams.replace.length} 条`}>
                     <RulesEditor
                       rules={aliParams.replace}
                       sep="="
@@ -441,7 +431,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                   <Row
                     label="情绪"
                     value={MINIMAX_EMOTIONS.find((e) => e.value === minimaxParams.emotion)?.label ?? '自动'}
-                    hint="部分音色支持情绪演绎，自动则跟随文本"
+                   
                   >
                     <Dropdown
                       value={minimaxParams.emotion}
@@ -453,7 +443,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
                   <Row
                     label="语种增强"
                     value={MINIMAX_LANGUAGE_BOOSTS.find((l) => l.value === minimaxParams.languageBoost)?.label ?? '自动'}
-                    hint="指定朗读语言，可提升多语种发音准确度"
+                   
                   >
                     <Dropdown
                       value={minimaxParams.languageBoost}
@@ -466,16 +456,6 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
               )}
             </div>
           )}
-          </div>
-
-          <div className="synth-param-foot">
-            <span>只作用于本次合成</span>
-            <button
-              className="cs-text sm"
-              onClick={() => { onClose(); setView('settings'); }}
-            >
-              API Key 在「设置 · 云端服务」
-            </button>
           </div>
         </div>
       </div>

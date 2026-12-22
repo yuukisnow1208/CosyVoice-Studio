@@ -56,8 +56,72 @@ export async function resampleMono(mono: Float32Array, from: number, to: number)
  * native rate. Cloud voice conversion slices these samples per segment before
  * resampling each slice to 16 kHz for recognition.
  */
+function decodeWavPcm(raw: ArrayBuffer): { samples: Float32Array; rate: number } | null {
+  if (raw.byteLength < 44) return null;
+  const view = new DataView(raw);
+  const tag = (off: number) => String.fromCharCode(
+    view.getUint8(off), view.getUint8(off + 1), view.getUint8(off + 2), view.getUint8(off + 3),
+  );
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+
+  let format = 0;
+  let channels = 0;
+  let rate = 0;
+  let bits = 0;
+  let dataOff = -1;
+  let dataLen = 0;
+  let off = 12;
+  while (off + 8 <= raw.byteLength) {
+    const id = tag(off);
+    const size = view.getUint32(off + 4, true);
+    const body = off + 8;
+    if (id === 'fmt ' && size >= 16 && body + 16 <= raw.byteLength) {
+      format = view.getUint16(body, true);
+      channels = view.getUint16(body + 2, true);
+      rate = view.getUint32(body + 4, true);
+      bits = view.getUint16(body + 14, true);
+      if (format === 0xfffe && size >= 26 && body + 26 <= raw.byteLength) {
+        format = view.getUint16(body + 24, true);
+      }
+    } else if (id === 'data') {
+      dataOff = body;
+      dataLen = size === 0xffffffff ? raw.byteLength - body : Math.min(size, raw.byteLength - body);
+      break;
+    }
+    off = body + size + (size % 2);
+  }
+  if (dataOff < 0 || channels <= 0 || rate <= 0 || dataLen <= 0) return null;
+  const bytes = bits / 8;
+  if (!Number.isInteger(bytes) || bytes < 1 || bytes > 4) return null;
+  if (!(format === 1 || (format === 3 && bits === 32))) return null;
+  const frameBytes = bytes * channels;
+  const frames = Math.floor(dataLen / frameBytes);
+  if (frames <= 0) return null;
+  const mono = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    let acc = 0;
+    for (let c = 0; c < channels; c++) {
+      const p = dataOff + i * frameBytes + c * bytes;
+      let v: number;
+      if (format === 3) v = view.getFloat32(p, true);
+      else if (bits === 8) v = (view.getUint8(p) - 128) / 128;
+      else if (bits === 16) v = view.getInt16(p, true) / 32768;
+      else if (bits === 24) {
+        let s = view.getUint8(p) | (view.getUint8(p + 1) << 8) | (view.getUint8(p + 2) << 16);
+        if (s & 0x800000) s -= 0x1000000;
+        v = s / 8388608;
+      } else v = view.getInt32(p, true) / 2147483648;
+      acc += v;
+    }
+    mono[i] = acc / channels;
+  }
+  return { samples: mono, rate };
+}
+
 export async function decodeMono(blob: Blob): Promise<{ samples: Float32Array; rate: number }> {
   const raw = await blob.arrayBuffer();
+  const wav = decodeWavPcm(raw);
+  if (wav) return wav;
   const Ctx = window.AudioContext
     || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) throw new Error('AudioContext unavailable');

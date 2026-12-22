@@ -1,16 +1,14 @@
 import { Dices, Minus, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { VC_DEFAULTS } from '../types';
-import { HelpTip } from './HelpTip';
 
-function Row({ label, value, hint, children }: {
-  label: string; value: string; hint?: string; children: React.ReactNode;
+function Row({ label, value, children }: {
+  label: string; value: string; children: React.ReactNode;
 }) {
   return (
     <div className="synth-param">
       <div className="synth-param-head">
         <span>{label}</span>
-        {hint && <em>{hint}</em>}
         <b>{value}</b>
       </div>
       {children}
@@ -41,10 +39,6 @@ export function VcParamsModal({ onClose }: { onClose: () => void }) {
         <div className="synth-card-head">
           <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
           <b>转换参数</b>
-          <HelpTip
-            label="转换参数：查看说明"
-            text="这些值只作用于本次语音转换。语速是波形级变速；推理步数越高音质越好但更慢；随机种子固定后，相同源语音与参数更容易得到一致的结果。"
-          />
           <span className={`synth-flag ${dirty ? 'on' : ''}`}>
             {dirty ? '已调整' : '默认'}
           </span>
@@ -58,7 +52,7 @@ export function VcParamsModal({ onClose }: { onClose: () => void }) {
 
         <div className="params-modal-body no-chain">
           <div className="synth-params">
-            <Row label="语速" value={`${p.speed.toFixed(2)}×`} hint="波形级变速，1.00 为原速">
+            <Row label="语速" value={`${p.speed.toFixed(2)}×`} >
               <div className="synth-speed">
                 <button className="synth-step" onClick={() => nudgeSpeed(-0.05)} aria-label="语速调慢" disabled={p.speed <= 0.5}>
                   <Minus size={16} />
@@ -74,7 +68,7 @@ export function VcParamsModal({ onClose }: { onClose: () => void }) {
               </div>
             </Row>
 
-            <Row label="推理步数" value={String(p.flowSteps)} hint="流匹配解码步数，越高越精细">
+            <Row label="推理步数" value={String(p.flowSteps)} >
               <input
                 className="md-slider" type="range" min={4} max={20} step={1}
                 value={p.flowSteps} aria-label="推理步数"
@@ -85,7 +79,6 @@ export function VcParamsModal({ onClose }: { onClose: () => void }) {
             <Row
               label="随机种子"
               value={p.seed === null ? '每次随机' : String(p.seed)}
-              hint="固定后相同源语音与参数更容易复现"
             >
               <div className="synth-seed">
                 <input
@@ -122,11 +115,6 @@ export function VcParamsModal({ onClose }: { onClose: () => void }) {
                 )}
               </div>
             </Row>
-          </div>
-
-          <div className="synth-param-foot">
-            <span>只作用于本次转换</span>
-            <span className="vc-param-foot-hint">长音频按静音切段后逐段转换</span>
           </div>
         </div>
       </div>

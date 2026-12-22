@@ -14,7 +14,7 @@ import { cloudEngineShort } from '../cloud/engines';
 import { voiceStatusKey } from '../cloud/service';
 import type {
   AliModel, AliParams, CloudAuditionRequest, CloudCatalogVoice, CloudVoiceStatus,
-  MinimaxModel, MinimaxParams, VolcParams,
+  MinimaxModel, MinimaxParams, Voice, VolcParams,
 } from '../types';
 
 type PickerVoice = CloudVoice & {
@@ -25,7 +25,7 @@ type PickerVoice = CloudVoice & {
   kind?: CloudCatalogVoice['kind'];
 };
 
-function CloudTile({ v, sub, on, status, audition, onSelect, onAudition }: {
+function CloudTile({ v, sub, on, status, audition, onSelect, onAudition, disabled, busy, badge: badgeText }: {
   v: CloudVoice;
   sub?: string;
   on: boolean;
@@ -33,9 +33,12 @@ function CloudTile({ v, sub, on, status, audition, onSelect, onAudition }: {
   audition: 'idle' | 'busy' | 'playing';
   onSelect(): void;
   onAudition?(): void;
+  disabled?: boolean;
+  busy?: boolean;
+  badge?: string;
 }) {
   const hue = hashHue(v.id);
-  const badge = status === 'denied' ? '无权限' : status === 'missing' ? '不存在' : '';
+  const badge = badgeText ?? (status === 'denied' ? '无权限' : status === 'missing' ? '不存在' : '');
   return (
     <div className={`voice-pick-cell${on ? ' on' : ''}`}>
       <button
@@ -43,6 +46,7 @@ function CloudTile({ v, sub, on, status, audition, onSelect, onAudition }: {
         aria-selected={on}
         className={`voice-pick-tile ${on ? 'on' : ''}`}
         title={v.desc || v.id}
+        disabled={disabled}
         onClick={onSelect}
       >
         <span className="voice-pick-art" style={coverTint(hue)}>
@@ -52,7 +56,9 @@ function CloudTile({ v, sub, on, status, audition, onSelect, onAudition }: {
           <b>{v.name}{badge && <em className="voice-pick-badge">{badge}</em>}</b>
           <span>{sub ?? voiceTags(v)}</span>
         </span>
-        {on && <span className="voice-pick-check"><Check size={14} strokeWidth={3} /></span>}
+        {busy
+          ? <span className="voice-pick-check"><Loader2 size={14} className="spin" /></span>
+          : on && <span className="voice-pick-check"><Check size={14} strokeWidth={3} /></span>}
       </button>
       {onAudition && (
         <button
@@ -91,6 +97,7 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
     cloudVoices, cloudCatalogs, cloudVoiceStatus,
     loadCloudCatalog, auditionCloudVoice, cancelCloudAudition,
     setVolcParams, setAliParams, setMinimaxParams,
+    voices, bindVoiceToCloud, showDialog,
   } = useStudio();
   const isVolc = engine === 'volc';
   const isAli = engine === 'ali';
@@ -106,6 +113,8 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
   const [auditionBusy, setAuditionBusy] = useState<string | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [auditionError, setAuditionError] = useState('');
+  const [bindBusy, setBindBusy] = useState<string | null>(null);
+  const [bindError, setBindError] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const busyRef = useRef<{ id: string; reqId: string } | null>(null);
   const cacheRef = useRef(new Map<string, string>());
@@ -169,6 +178,35 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
     }));
   }, [isMinimax, accountRows, isVolc, aliParams.model, statusFor]);
 
+  const sharedPicker = useCallback((voice: Voice, binding?: { id: string; model?: AliModel }): PickerVoice => ({
+    id: binding?.id || `local:${voice.id}`,
+    name: voice.name,
+    gender: '',
+    langs: [],
+    category: '本地共用',
+    desc: binding ? `${voice.name} · ${cloudEngineShort(provider)}` : voice.name,
+    model: binding?.model,
+    source: 'local',
+    status: binding ? statusFor({ id: binding.id, source: 'local' }) : undefined,
+  }), [provider, statusFor]);
+
+  const sharedAll = useMemo(
+    () => voices.filter((v) => v.source === 'user').sort((a, b) => a.name.localeCompare(b.name, 'zh')),
+    [voices],
+  );
+  const sharedRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return sharedAll
+      .filter((voice) => !q
+        || voice.name.toLowerCase().includes(q)
+        || voice.id.toLowerCase().includes(q)
+        || voice.tags.some((t) => t.toLowerCase().includes(q)))
+      .map((voice) => ({ voice, binding: voice.bindings?.[provider] }));
+  }, [sharedAll, provider, search]);
+  const canonicalIds = useMemo(() => new Set(
+    sharedAll.map((v) => v.bindings?.[provider]?.id).filter((id): id is string => !!id),
+  ), [sharedAll, provider]);
+
   const mine: PickerVoice[] = useMemo(() => {
     const q = search.trim().toLowerCase();
     const rows: PickerVoice[] = [];
@@ -176,6 +214,7 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
 
     for (const rec of cloudVoices) {
       if (rec.engine !== provider) continue;
+      if (canonicalIds.has(rec.id)) continue;
       const fromAccount = accountRows.find((v) => v.id === rec.id);
       const meta = staticMeta(rec.id);
       rows.push({
@@ -197,6 +236,7 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
       seen.add(rec.id);
     }
 
+    for (const id of canonicalIds) seen.add(id);
     for (const row of accountRows) {
       if (seen.has(row.id)) continue;
       if (isMinimax && row.kind === 'system') continue;
@@ -208,10 +248,14 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
     return rows
       .filter((v) => !q || v.name.toLowerCase().includes(q) || v.id.toLowerCase().includes(q))
       .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  }, [cloudVoices, provider, accountRows, isMinimax, search, staticMeta, statusFor]);
+  }, [cloudVoices, provider, accountRows, isMinimax, search, staticMeta, statusFor, canonicalIds]);
 
   const allRows = useMemo(() => [...base, ...mine], [base, mine]);
-  const selectedRow = allRows.find((v) => v.id === selectedId);
+  const selectedShared = useMemo(() => {
+    const voice = sharedAll.find((v) => v.bindings?.[provider]?.id === selectedId);
+    return voice ? sharedPicker(voice, voice.bindings![provider]) : null;
+  }, [sharedAll, provider, selectedId, sharedPicker]);
+  const selectedRow = allRows.find((v) => v.id === selectedId) ?? selectedShared ?? undefined;
   const customRow: PickerVoice | null = selectedId && !selectedRow
     ? { id: selectedId, name: selectedId, gender: '', langs: [], category: '自定义', desc: '', source: 'official' }
     : null;
@@ -418,7 +462,35 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
     select({ id, name: id, gender: '', langs: [], category: '自定义', desc: '', source: 'official' });
   };
 
-  const count = filtered.length + mine.length + (customRow ? 1 : 0);
+  const bindShared = async (voice: Voice) => {
+    setBindError('');
+    setBindBusy(voice.id);
+    const res = await bindVoiceToCloud(voice.id, provider, isAli ? aliParams.model : undefined);
+    setBindBusy(null);
+    if (!res.ok) {
+      setBindError(res.message);
+      return;
+    }
+    stopAudition();
+    if (!res.voiceId) return;
+    if (isVolc) setVolcParams({ voiceId: res.voiceId });
+    else if (isAli) setAliParams({ voice: res.voiceId, model: res.model ?? aliParams.model });
+    else setMinimaxParams({ voiceId: res.voiceId });
+    onClose();
+  };
+
+  const askBind = (voice: Voice) => {
+    showDialog({
+      tone: 'warn',
+      title: `创建 ${cloudEngineShort(provider)} 云端副本`,
+      message: `本地音色「${voice.name}」保留不变，另在 ${cloudEngineShort(provider)} 复刻一份云端音色，可能产生服务商费用。`,
+      confirmLabel: '创建副本',
+      cancelLabel: '取消',
+      onConfirm: () => { void bindShared(voice); },
+    });
+  };
+
+  const count = filtered.length + mine.length + sharedRows.length + (customRow ? 1 : 0);
   const selectedStatus = selectedRow ? statusFor(selectedRow) : undefined;
   const checking = catalog?.status === 'checking';
 
@@ -532,8 +604,48 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
         {catalog?.message && (
           <p className={`cloud-catalog-note${selectedStatus === 'denied' ? ' bad' : ''}`}>{catalog.message}</p>
         )}
+        {bindError && <p className="cloud-hint bad">{bindError}</p>}
 
         <div className="voice-pick-scroll no-chain" role="listbox" aria-label="云端音色">
+          {sharedRows.length > 0 && (
+            <section className="voice-pick-group">
+              <h3>本地共用音色</h3>
+              <div className="voice-pick-grid">
+                {sharedRows.map(({ voice, binding }) => {
+                  if (binding) {
+                    const row = sharedPicker(voice, binding);
+                    return (
+                      <CloudTile
+                        key={voice.id}
+                        v={row}
+                        sub={`已绑定 ${cloudEngineShort(provider)}${binding.model ? ` · ${binding.model}` : ''}`}
+                        on={binding.id === selectedId}
+                        status={statusFor({ id: row.id, source: row.source, status: row.status })}
+                        audition={auditionBusy === row.id ? 'busy' : playingId === row.id ? 'playing' : 'idle'}
+                        onSelect={() => select(row)}
+                        onAudition={() => void toggleAudition(row)}
+                      />
+                    );
+                  }
+                  const row = sharedPicker(voice);
+                  const busy = bindBusy === voice.id;
+                  return (
+                    <CloudTile
+                      key={voice.id}
+                      v={row}
+                      sub="创建云端副本"
+                      badge="未绑定"
+                      on={false}
+                      disabled={!!bindBusy}
+                      busy={busy}
+                      audition="idle"
+                      onSelect={() => askBind(voice)}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          )}
           {customRow && (
             <section className="voice-pick-group">
               <h3>当前自定义音色</h3>

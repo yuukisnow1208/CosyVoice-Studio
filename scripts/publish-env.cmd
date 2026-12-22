@@ -50,7 +50,7 @@ if not exist "%SRC%" (
 
 echo [publish] %SRC%  -^>  %REPO%/%ARCHIVE%
 REM modelscope-hub 0.4.6+: upload takes positional args (repo_id local path_in_repo)
-modelscope upload %REPO% "%SRC%" "%ARCHIVE%" --commit-message "CosyVoice Studio %KIND% env %VER%"
+modelscope upload %REPO% "%SRC%" "%ARCHIVE%" --commit-message "Voice Desktop %KIND% env %VER%"
 if errorlevel 1 (
   echo [publish] upload failed. 先确认已 modelscope login --token ^<token^>
   exit /b 1

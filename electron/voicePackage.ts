@@ -375,7 +375,7 @@ export function buildExportStaging(opts: {
   const manifest: VoicePackageManifest = {
     schema: PACKAGE_SCHEMA,
     created_at: opts.createdAt ?? new Date().toISOString(),
-    app: { name: 'CosyVoice Studio', version: opts.appVersion },
+    app: { name: 'Voice Desktop', version: opts.appVersion },
     voice: {
       name,
       tags,

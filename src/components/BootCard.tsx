@@ -75,7 +75,7 @@ export function BootCard() {
           <circle
             className={`boot-ring-fg ${bad ? 'bad' : ok ? 'ok' : ''}`}
             cx="20" cy="20" r={RING_R}
-            strokeDasharray={ok ? `${CIRC} ${CIRC}` : `${CIRC * 0.3} ${CIRC}`}
+            strokeDasharray={ok ? `${CIRC} 0` : `${CIRC * 0.3} ${CIRC * 0.7}`}
             strokeDashoffset={CIRC * 0.25}
           />
         </svg>

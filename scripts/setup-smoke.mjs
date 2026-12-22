@@ -69,7 +69,7 @@ const STUB = `
     },
     app: {
       relaunch: async () => {}, showWindow: async () => {},
-      info: async () => ({ name: 'CosyVoice Studio', version: '0.3.55', packaged: false, electron: '33', chrome: '130', node: '20', v8: '13', platform: 'win32', arch: 'x64', osVersion: '10.0', userData: '', logs: '', exec: '' }),
+      info: async () => ({ name: 'Voice Desktop', version: '0.3.55', packaged: false, electron: '33', chrome: '130', node: '20', v8: '13', platform: 'win32', arch: 'x64', osVersion: '10.0', userData: '', logs: '', exec: '' }),
       openFolder: async () => ({ ok: true }), openExternal: async () => ({ ok: true }),
     },
     win: {

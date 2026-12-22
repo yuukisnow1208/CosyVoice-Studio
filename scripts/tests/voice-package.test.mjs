@@ -53,7 +53,7 @@ function baseManifest(over = {}) {
   return {
     schema: PACKAGE_SCHEMA,
     created_at: '2026-12-13T00:00:00.000Z',
-    app: { name: 'CosyVoice Studio', version: '0.5.3' },
+    app: { name: 'Voice Desktop', version: '0.5.3' },
     voice: { name: '测试音色', tags: ['温柔', '女声'], hue: 24, prompt_text: '你好，世界。', duration_s: 3.2 },
     audio: {
       file: 'prompt.wav', format: 'wav/pcm_s16le', sample_rate: 24000,

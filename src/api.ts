@@ -1,4 +1,4 @@
-import type { Voice } from './types';
+import type { LocalEngineId, LocalEngineInfo, SentenceStamp, Voice } from './types';
 
 let base = 'http://127.0.0.1:51701';
 let apiKey = '';
@@ -31,6 +31,10 @@ export interface HealthPayload {
   warmup?: 'idle' | 'loading' | 'ready' | 'error';
   warmup_secs?: number;
   warmup_error?: string;
+  sample_rate?: number;
+  local_engine?: LocalEngineId;
+  local_engines?: Record<string, LocalEngineInfo>;
+  local_engine_status?: LocalEngineInfo | null;
 }
 
 export async function getHealth(): Promise<HealthPayload> {
@@ -103,6 +107,8 @@ export async function getSettings(): Promise<{
   ov_devices: { id: string; name: string }[];
   ov_model_dir: string;
   torch_fp16: boolean;
+  local_engine?: LocalEngineId;
+  local_engines?: Record<string, LocalEngineInfo>;
   engine_label?: string;
   engine_device?: string;
   engine_is_ov?: boolean;
@@ -115,12 +121,116 @@ export async function getSettings(): Promise<{
   return r.json();
 }
 
+export async function getEngines(): Promise<{ current: LocalEngineId; engines: LocalEngineInfo[] }> {
+  const r = await fetch(`${base}/api/engines`, { headers: authHeaders() });
+  if (!r.ok) throw new Error('engines failed');
+  return r.json();
+}
+
+export async function reloadLocalEngine(id: LocalEngineId): Promise<{ ok: boolean; engines?: Record<string, LocalEngineInfo> }> {
+  const r = await fetch(`${base}/api/engines/reload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ id }),
+  });
+  if (!r.ok) {
+    const j = await r.json().catch(() => null);
+    throw new Error(j?.detail || 'reload engine failed');
+  }
+  return r.json();
+}
+
+export interface TrainStep {
+  id: string;
+  label: string;
+  state: 'pending' | 'running' | 'done' | 'error' | 'cancelled';
+}
+
+export interface TrainArtifact {
+  gpt?: string;
+  sovits?: string;
+}
+
+export interface TrainJob {
+  id: string;
+  state: string;
+  exp_name?: string;
+  variant?: string;
+  dry_run?: boolean;
+  step_index?: number;
+  steps?: TrainStep[];
+  progress?: number;
+  params?: Record<string, any>;
+  artifacts?: TrainArtifact;
+  error?: string;
+  log?: string;
+  created_at?: number;
+  started_at?: number;
+  finished_at?: number;
+  plan?: { id: string; label: string; cmd: string[]; env: string[] }[];
+  paths?: Record<string, string>;
+  dataset?: Record<string, any>;
+}
+
+async function jsonOrThrow<T>(r: Response, fallback: string): Promise<T> {
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(j?.detail || j?.error || fallback);
+  return j as T;
+}
+
+export async function gsvTrainStart(body: Record<string, any>): Promise<TrainJob> {
+  const r = await fetch(`${base}/api/engines/gsv5/train`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
+  });
+  return jsonOrThrow<TrainJob>(r, '启动训练失败');
+}
+
+export async function gsvTrainLatest(): Promise<TrainJob | null> {
+  const r = await fetch(`${base}/api/engines/gsv5/train`, { headers: authHeaders() });
+  const j = await jsonOrThrow<{ job: TrainJob | null }>(r, '读取训练状态失败');
+  return j.job;
+}
+
+export async function gsvTrainGet(id: string): Promise<TrainJob> {
+  const r = await fetch(`${base}/api/engines/gsv5/train/${encodeURIComponent(id)}`, { headers: authHeaders() });
+  return jsonOrThrow<TrainJob>(r, '读取训练状态失败');
+}
+
+export async function gsvTrainCancel(id: string): Promise<TrainJob> {
+  const r = await fetch(`${base}/api/engines/gsv5/train/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: '{}',
+  });
+  return jsonOrThrow<TrainJob>(r, '取消训练失败');
+}
+
+export interface VoxManifestResult {
+  ok: boolean;
+  total: number;
+  valid: number;
+  errors: { line: number; message: string }[];
+  error_count: number;
+}
+
+export async function validateVoxManifest(path: string): Promise<VoxManifestResult> {
+  const r = await fetch(`${base}/api/engines/voxcpm/validate-manifest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ path }),
+  });
+  return jsonOrThrow<VoxManifestResult>(r, '校验清单失败');
+}
+
 export async function postSettings(patch: {
   keep_mode?: KeepMode; device?: DevicePref; auto_load?: boolean;
-  engine?: EngineId; torch_fp16?: boolean;
+  engine?: EngineId; torch_fp16?: boolean; local_engine?: LocalEngineId;
 }): Promise<{
   keep_mode: KeepMode; resident: string; device: DevicePref; active_device: string;
-  engine?: EngineId; engine_label?: string; engine_device?: string;
+  engine?: EngineId; local_engine?: LocalEngineId; local_engines?: Record<string, LocalEngineInfo>;
+  engine_label?: string; engine_device?: string;
   engine_is_ov?: boolean; supports_weights_switch?: boolean;
   supports_offload?: boolean; supports_seed?: boolean;
 }> {
@@ -146,6 +256,7 @@ export interface ServiceConfig {
   gen_defaults: {
     stream: boolean; speed: number; top_k: number; flow_steps: number;
     max_ratio: number; min_ratio: number; sent_min_len: number; text_frontend: boolean;
+    sentence_pause?: number;
   };
 }
 
@@ -192,12 +303,21 @@ export function voiceSampleUrl(id: string): string {
   return `${base}/api/voices/${id}/sample`;
 }
 
-export async function cloneVoice(file: File, promptText: string, name: string, tags: string): Promise<Voice> {
+export async function cloneVoice(
+  file: File,
+  promptText: string,
+  name: string,
+  tags: string,
+  engine: LocalEngineId = 'cosyvoice',
+  promptLang = 'auto',
+): Promise<Voice> {
   const fd = new FormData();
   fd.append('wav', file);
   fd.append('prompt_text', promptText);
   fd.append('name', name);
   fd.append('tags', tags);
+  fd.append('engine', engine);
+  fd.append('prompt_lang', promptLang);
   const r = await fetch(`${base}/api/clone`, { method: 'POST', body: fd, headers: authHeaders() });
   if (!r.ok) throw new Error((await r.json()).detail || 'clone failed');
   return r.json();
@@ -213,6 +333,23 @@ export async function decodeAudio(file: File): Promise<Blob> {
   if (!r.ok) {
     const j = await r.json().catch(() => null);
     throw new Error(j?.detail || 'transcode failed');
+  }
+  return r.blob();
+}
+
+/** Trim silence and/or denoise a sample into a 24 kHz mono WAV. */
+export async function preprocessAudio(
+  file: File,
+  opts: { trim?: boolean; denoise?: boolean },
+): Promise<Blob> {
+  const fd = new FormData();
+  fd.append('file', file);
+  if (opts.trim) fd.append('trim', 'true');
+  if (opts.denoise) fd.append('denoise', 'true');
+  const r = await fetch(`${base}/api/audio/preprocess`, { method: 'POST', body: fd, headers: authHeaders() });
+  if (!r.ok) {
+    const j = await r.json().catch(() => null);
+    throw new Error(j?.detail || 'preprocess failed');
   }
   return r.blob();
 }
@@ -254,6 +391,25 @@ export async function favoriteVoice(id: string, fav: boolean): Promise<void> {
   if (!r.ok) throw new Error('update failed');
 }
 
+export async function updateVoice(
+  id: string,
+  patch: { name?: string; tags?: string[]; prompt_text?: string; bindings?: Voice['bindings'] },
+): Promise<Voice> {
+  const r = await fetch(`${base}/api/voices/${id}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(patch),
+  });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'update failed');
+  return r.json();
+}
+
+export async function getVoiceSample(id: string): Promise<Blob> {
+  const r = await fetch(`${base}/api/voices/${id}/sample`, { headers: authHeaders() });
+  if (!r.ok) throw new Error('sample unavailable');
+  return r.blob();
+}
+
 export interface GenParams {
   voice_id: string;
   text: string;
@@ -267,6 +423,33 @@ export interface GenParams {
   min_ratio?: number;
   text_frontend?: boolean;
   sent_min_len?: number;
+  sentence_pause?: number;
+  timestamps?: boolean;
+  engine?: LocalEngineId;
+  lang?: string;
+  prompt_lang?: string;
+  duration_factor?: number;
+  emo_alpha?: number;
+  emo_vector?: number[];
+  use_emo_text?: boolean;
+  emo_text?: string;
+  variant?: string;
+  sample_steps?: number | null;
+  cfg_rate?: number | null;
+  top_p?: number;
+  temperature?: number;
+  repetition_penalty?: number;
+  mode?: string;
+  style?: string;
+  normalize?: boolean;
+  retry_badcase?: boolean;
+  emo_audio_prompt?: string;
+  max_text_tokens_per_segment?: number;
+  interval_silence?: number;
+  cfg_value?: number;
+  inference_timesteps?: number;
+  text_split_method?: string;
+  fragment_interval?: number;
 }
 
 export interface GenMetrics {
@@ -286,6 +469,10 @@ export interface StreamHandlers {
   onSentence?(done: number, total: number): void;
   /** non-fatal advice from the server (e.g. a hard split with no silence). */
   onWarning?(message: string): void;
+  /** live sentence timestamp (local streaming only). */
+  onTimestamp?(stamp: SentenceStamp): void;
+  /** complete sentence timeline delivered with `done` when timestamps were requested. */
+  onTimeline?(timeline: SentenceStamp[]): void;
   onDone(metrics: GenMetrics): void;
   onError(message: string): void;
 }
@@ -358,11 +545,26 @@ function streamWs(
           (Array.isArray(msg.warnings) ? msg.warnings : []).forEach((w: string) => h.onWarning?.(w));
         } else if (msg.type === 'progress') {
           h.onSentence?.(msg.done ?? 0, msg.total ?? 0);
+        } else if (msg.type === 'sentence' && typeof msg.index === 'number') {
+          h.onTimestamp?.({
+            index: msg.index,
+            text: String(msg.text || ''),
+            start: Number(msg.start) || 0,
+            end: Number(msg.end) || 0,
+          });
         } else if (msg.type === 'warning') {
           h.onWarning?.(msg.message || '');
         } else if (msg.type === 'done') {
           queue.then(() => {
             if (cancelled) return;
+            if (Array.isArray(msg.timeline)) {
+              h.onTimeline?.(msg.timeline.map((s: any) => ({
+                index: Number(s.index) || 0,
+                text: String(s.text || ''),
+                start: Number(s.start) || 0,
+                end: Number(s.end) || 0,
+              })));
+            }
             h.onDone({
               first_ms: msg.first_ms ?? 0,
               total_ms: msg.total_ms ?? 0,

@@ -20,8 +20,10 @@ import { URL } from 'node:url';
 
 export type RepoKind = 'models' | 'datasets';
 export type ModelVariant = 'lite' | 'full' | 'ov';
+export type FileSource = 'modelscope' | 'hf';
 
-export type RemoteFile = { path: string; size: number; sha256: string };
+export type RemoteFile = { path: string; size: number; sha256: string; url?: string };
+export type UrlFile = { path: string; url: string; size?: number; sha256?: string };
 
 export type DlPhase = 'listing' | 'download' | 'verify' | 'extract' | 'done' | 'error' | 'paused';
 
@@ -40,9 +42,17 @@ export type DlProgress = {
   message?: string;
 };
 
+/** Anything the main process can pause or cancel as the active download job. */
+export interface JobHandle {
+  readonly isRunning: boolean;
+  pause(): void;
+  cancel(): void;
+}
+
 const UA = 'CosyVoiceStudio/1.0 (+https://github.com/yuukisnow1208)';
 const API = 'https://modelscope.cn/api/v1';
 const RESOLVE = 'https://modelscope.cn';
+const HF = process.env.COSYVOICE_HF_ENDPOINT || 'https://hf-mirror.com';
 const MAX_REDIRECTS = 6;
 
 // Inference only ever reads these. Everything else in the repo is a variant we
@@ -155,16 +165,72 @@ export async function fetchRepoJson(kind: RepoKind, repo: string, file: string, 
       const sub = await listRepo(kind, repo, revision, p);
       out.push(...sub);
     } else if (e.Type === 'blob') {
-      out.push({ path: p, size: Number(e.Size) || 0, sha256: String(e.Sha256 || '') });
+      out.push({
+        path: p,
+        size: Number(e.Size) || 0,
+        sha256: String(e.Sha256 || ''),
+        url: `${RESOLVE}/${kind}/${repo}/resolve/${encodeURIComponent(revision)}/` +
+          p.split('/').map(encodeURIComponent).join('/'),
+      });
     }
   }
   return out;
 }
 
+/** Recursively list a HuggingFace-compatible repo through hf-mirror. */
+export async function listHfRepo(repo: string, revision = 'main'): Promise<RemoteFile[]> {
+  const url = `${HF}/api/models/${repo}/tree/${encodeURIComponent(revision)}?recursive=true`;
+  const json = await getJson(url);
+  if (!Array.isArray(json)) throw new Error('无法解析 HuggingFace 仓库文件清单');
+  const out: RemoteFile[] = [];
+  for (const e of json) {
+    if (e?.type !== 'file') continue;
+    const p = String(e.path || '');
+    if (!p || p.startsWith('.')) continue;
+    const lfs = e.lfs && typeof e.lfs === 'object' ? e.lfs : null;
+    const lfsOid = lfs?.oid ? String(lfs.oid) : '';
+    out.push({
+      path: p,
+      size: Number(lfs?.size ?? e.size) || 0,
+      sha256: /^[a-f0-9]{64}$/i.test(lfsOid) ? lfsOid : '',
+      url: `${HF}/${repo}/resolve/${encodeURIComponent(revision)}/` +
+        p.split('/').map(encodeURIComponent).join('/'),
+    });
+  }
+  return out;
+}
+
+/** Best-effort Content-Length lookup for direct URLs (codeload may omit it). */
+function probeSize(url: string): Promise<{ size: number; sha256: string }> {
+  return new Promise((resolve) => {
+    const req = https.request(url, { method: 'HEAD', headers: { 'User-Agent': UA } }, (res) => {
+      const code = res.statusCode || 0;
+      if (code >= 300 && code < 400 && res.headers.location) {
+        res.resume();
+        if (res.headers.location) {
+          probeSize(new URL(res.headers.location, url).toString()).then(resolve);
+          return;
+        }
+      }
+      res.resume();
+      const len = Number(res.headers['content-length'] || 0);
+      resolve({ size: Number.isFinite(len) && len > 0 ? len : 0, sha256: '' });
+    });
+    req.setTimeout(12000, () => { req.destroy(); resolve({ size: 0, sha256: '' }); });
+    req.on('error', () => resolve({ size: 0, sha256: '' }));
+    req.end();
+  });
+}
+
 type Opened = { res: http.IncomingMessage; url: string; req: http.ClientRequest };
 
 /** GET with redirect following, manual so the final signed URL can be re-resolved. */
-function open(url: string, headers: Record<string, string>, redirects = 0): Promise<Opened> {
+function open(
+  url: string,
+  headers: Record<string, string>,
+  redirects = 0,
+  onRequest?: (req: http.ClientRequest) => void,
+): Promise<Opened> {
   return new Promise((resolve, reject) => {
     const req = https.get(url, { headers: { 'User-Agent': UA, ...headers } }, (res) => {
       const code = res.statusCode || 0;
@@ -175,52 +241,78 @@ function open(url: string, headers: Record<string, string>, redirects = 0): Prom
           return;
         }
         const next = new URL(res.headers.location, url).toString();
-        open(next, headers, redirects + 1).then(resolve, reject);
+        open(next, headers, redirects + 1, onRequest).then(resolve, reject);
         return;
       }
       resolve({ res, url, req });
     });
+    onRequest?.(req);
     req.setTimeout(45000, () => req.destroy(new Error('连接超时')));
     req.on('error', reject);
   });
 }
 
-function sha256File(file: string): Promise<string> {
+function sha256File(file: string, stop?: () => Error | null): Promise<string> {
   return new Promise((resolve, reject) => {
     const h = crypto.createHash('sha256');
     const s = fs.createReadStream(file, { highWaterMark: 1 << 22 });
-    s.on('data', (c) => h.update(c));
-    s.on('error', reject);
-    s.on('end', () => resolve(h.digest('hex')));
+    let stopped = false;
+    s.on('data', (c) => {
+      if (stopped) return;
+      const err = stop?.();
+      if (err) {
+        stopped = true;
+        s.destroy();
+        reject(err);
+        return;
+      }
+      h.update(c);
+    });
+    s.on('error', (e) => { if (!stopped) reject(e); });
+    s.on('end', () => { if (!stopped) resolve(h.digest('hex')); });
   });
 }
 
 export type JobSpec = {
   /** stable id: 'models' | 'env-gpu' ... */
   job: string;
-  kind: RepoKind;
-  repo: string;
+  source?: FileSource;
+  kind?: RepoKind;
+  repo?: string;
   revision?: string;
   /** final folder on disk; files are written under it with their repo paths */
   dest: string;
   variant?: ModelVariant;
   /** optional: only these repo paths (used for env archives) */
   only?: string[];
+  /** optional: custom repo path filter */
+  match?: (remotePath: string) => boolean;
+  /** optional: explicit URL downloads instead of a repo listing */
+  files?: UrlFile[];
+  /** optional: remap a remote path to a different relative destination */
+  destFor?: (remotePath: string) => string;
 };
 
-export class RepoDownloader {
+export class RepoDownloader implements JobHandle {
   private spec: JobSpec;
   private onProgress: (p: DlProgress) => void;
   private paused = false;
   private cancelled = false;
   private active: import('node:http').ClientRequest | null = null;
+  private activeRes: http.IncomingMessage | null = null;
+  private activeWs: fs.WriteStream | null = null;
   private running = false;
   private doneBytes = 0;
+  private baseBytes = 0;
   private totalBytes = 0;
   private fileIndex = 0;
   private fileCount = 0;
   private currentFile = '';
-  private recent: { t: number; b: number }[] = [];
+  private transfer: { t: number; n: number }[] = [];
+  private lastEmitAt = 0;
+  private lastDataAt = 0;
+  private streaming = false;
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
   private files: RemoteFile[] = [];
 
   constructor(spec: JobSpec, onProgress: (p: DlProgress) => void) {
@@ -235,23 +327,62 @@ export class RepoDownloader {
   pause(): void {
     if (!this.running) return;
     this.paused = true;
-    this.active?.destroy(new Error('paused'));
+    this.abortActive();
     this.emit('paused', '已暂停');
   }
 
   cancel(): void {
+    if (!this.running) return;
     this.cancelled = true;
     this.paused = false;
-    this.active?.destroy(new Error('cancelled'));
+    this.abortActive();
+  }
+
+  private abortActive(): void {
+    const err = this.stopError() || new Error('aborted');
+    this.activeRes?.destroy(err);
+    this.active?.destroy(err);
+    this.activeWs?.destroy();
+  }
+
+  private stopError = (): Error | null => (
+    this.cancelled ? new Error('cancelled') : this.paused ? new Error('paused') : null
+  );
+
+  /** Count only bytes that arrived from the network in the last few seconds, so
+   *  resumed partials and retry bookkeeping never show up as transfer speed. */
+  private recordTransfer(n: number): void {
+    const now = Date.now();
+    this.transfer.push({ t: now, n });
+    while (this.transfer.length && now - this.transfer[0].t > 5000) this.transfer.shift();
+  }
+
+  private currentSpeed(now: number): number {
+    while (this.transfer.length && now - this.transfer[0].t > 5000) this.transfer.shift();
+    if (!this.transfer.length) return 0;
+    const span = (now - this.transfer[0].t) / 1000;
+    if (span < 0.5) return 0;
+    let bytes = 0;
+    for (const s of this.transfer) bytes += s.n;
+    return bytes / span;
+  }
+
+  private maybeEmitDownload(): void {
+    if (Date.now() - this.lastEmitAt < 120) return;
+    this.emit('download');
+  }
+
+  private tick(): void {
+    if (!this.running || this.paused || this.cancelled || !this.streaming) return;
+    const now = Date.now();
+    if (now - this.lastDataAt < 1200 || now - this.lastEmitAt < 900) return;
+    this.emit('download');
   }
 
   private emit(phase: DlPhase, message?: string, percent?: number): void {
     const now = Date.now();
-    this.recent.push({ t: now, b: this.doneBytes });
-    while (this.recent.length > 2 && now - this.recent[0].t > 5000) this.recent.shift();
-    const first = this.recent[0];
-    const dt = (now - first.t) / 1000;
-    const speed = dt > 0.5 ? (this.doneBytes - first.b) / dt : 0;
+    this.lastEmitAt = now;
+    const speed = phase === 'download' ? this.currentSpeed(now) : 0;
     const remaining = Math.max(0, this.totalBytes - this.doneBytes);
     this.onProgress({
       job: this.spec.job,
@@ -273,27 +404,28 @@ export class RepoDownloader {
     });
   }
 
-  /** Download one file to `<dest>/<path>`, resuming from a `.part` sibling. */
-  private async fetchFile(file: RemoteFile): Promise<void> {
-    const target = path.join(this.spec.dest, file.path);
+  /** Download one file to `<dest>/<relPath>`, resuming from a `.part` sibling. */
+  private async fetchFile(file: RemoteFile, relPath: string): Promise<void> {
+    const target = path.join(this.spec.dest, relPath);
     const part = target + '.part';
     fs.mkdirSync(path.dirname(target), { recursive: true });
 
     // already complete and verified? skip entirely
-    if (fs.existsSync(target) && fs.statSync(target).size === file.size) {
-      if (!file.sha256 || (await sha256File(target)) === file.sha256) {
-        this.doneBytes += file.size;
+    if (file.size > 0 && fs.existsSync(target) && fs.statSync(target).size === file.size) {
+      if (!file.sha256 || (await sha256File(target, this.stopError)) === file.sha256) {
+        this.baseBytes += file.size;
+        this.doneBytes = this.baseBytes;
         this.emit('download');
         return;
       }
     }
 
     let start = fs.existsSync(part) ? fs.statSync(part).size : 0;
-    if (start > file.size) {
+    if (file.size > 0 && start > file.size) {
       fs.rmSync(part, { force: true });
       start = 0;
     }
-    this.doneBytes += start;
+    this.doneBytes = this.baseBytes + start;
 
     let attempt = 0;
     for (;;) {
@@ -303,67 +435,128 @@ export class RepoDownloader {
         await this.streamOnce(file, part, start);
         break;
       } catch (e) {
+        if (this.cancelled) throw new Error('cancelled');
+        if (this.paused) throw new Error('paused');
         const msg = (e as Error).message;
         if (msg === 'cancelled' || msg === 'paused') throw e;
         attempt += 1;
         if (attempt > 3) throw e;
         // re-read what actually landed; a CDN hiccup usually kept most of it
-        const now = fs.existsSync(part) ? fs.statSync(part).size : 0;
-        this.doneBytes -= Math.max(0, now - start);
-        start = now;
+        start = fs.existsSync(part) ? fs.statSync(part).size : 0;
+        if (file.size > 0 && start > file.size) {
+          fs.rmSync(part, { force: true });
+          start = 0;
+        }
+        this.doneBytes = this.baseBytes + start;
+        this.transfer = [];
         await new Promise((r) => setTimeout(r, 1200 * attempt));
       }
     }
 
     // verify before renaming so a bad download never looks installed
     const size = fs.statSync(part).size;
-    if (size !== file.size) throw new Error(`${file.path} 大小不符（${size}/${file.size}）`);
+    if (file.size > 0 && size !== file.size) throw new Error(`${file.path} 大小不符（${size}/${file.size}）`);
     if (file.sha256) {
       this.emit('verify', `校验 ${path.basename(file.path)}`);
-      const got = await sha256File(part);
+      const got = await sha256File(part, this.stopError);
       if (got !== file.sha256) {
         fs.rmSync(part, { force: true });
         throw new Error(`${file.path} 校验失败（SHA-256 不匹配）`);
       }
     }
+    const stopped = this.stopError();
+    if (stopped) throw stopped;
+    fs.rmSync(target, { force: true });
     fs.renameSync(part, target);
+    this.baseBytes += size;
+    this.doneBytes = this.baseBytes;
   }
 
   private streamOnce(file: RemoteFile, part: string, start: number): Promise<void> {
-    const resolveUrl =
-      `${RESOLVE}/${this.spec.kind}/${this.spec.repo}/resolve/` +
+    const resolveUrl = file.url ||
+      `${RESOLVE}/${this.spec.kind || 'models'}/${this.spec.repo}/resolve/` +
       `${encodeURIComponent(this.spec.revision || 'master')}/` +
       file.path.split('/').map(encodeURIComponent).join('/');
 
     return new Promise<void>((resolve, reject) => {
-      open(resolveUrl, start > 0 ? { Range: `bytes=${start}-` } : {}).then(({ res, req }) => {
+      let settled = false;
+      const fail = (err: Error): void => {
+        if (settled) return;
+        settled = true;
+        this.streaming = false;
+        this.activeRes?.destroy();
+        this.activeWs?.destroy();
+        this.active = null;
+        this.activeRes = null;
+        this.activeWs = null;
+        reject(err);
+      };
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        this.streaming = false;
+        this.active = null;
+        this.activeRes = null;
+        this.activeWs = null;
+        this.emit('download');
+        resolve();
+      };
+      open(resolveUrl, start > 0 ? { Range: `bytes=${start}-` } : {}, 0, (req) => {
+        this.active = req;
+      }).then(({ res, req }) => {
+        if (settled) {
+          req.destroy();
+          res.resume();
+          return;
+        }
+        const stopped = this.stopError();
+        if (stopped) {
+          req.destroy();
+          res.resume();
+          fail(stopped);
+          return;
+        }
         const code = res.statusCode || 0;
         if (code !== 200 && code !== 206) {
           res.resume();
-          reject(new Error(`下载失败 HTTP ${code}`));
+          fail(new Error(`下载失败 HTTP ${code}`));
           return;
         }
         // server ignored Range → restart this file from zero
         let offset = start;
         if (code === 200 && start > 0) {
-          this.doneBytes -= start;
+          this.doneBytes = this.baseBytes;
+          this.transfer = [];
           offset = 0;
         }
         this.active = req;
+        this.activeRes = res;
+        this.streaming = true;
+        this.lastDataAt = Date.now();
         const ws = fs.createWriteStream(part, { flags: offset > 0 ? 'a' : 'w' });
+        this.activeWs = ws;
+        req.on('error', (e) => fail(this.stopError() || e));
         res.on('data', (c: Buffer) => {
+          if (settled) return;
+          const pause = this.stopError();
+          if (pause) { fail(pause); return; }
           this.doneBytes += c.length;
-          this.emit('download');
+          this.lastDataAt = Date.now();
+          this.recordTransfer(c.length);
+          this.maybeEmitDownload();
         });
+        res.on('error', (e) => fail(this.stopError() || e));
+        res.on('aborted', () => fail(this.stopError() || new Error('连接中断')));
+        res.on('close', () => {
+          if (!res.complete) fail(this.stopError() || new Error('连接中断'));
+        });
+        ws.on('error', (e) => fail(e));
+        ws.on('close', () => {
+          if (!settled) fail(this.stopError() || new Error('连接中断'));
+        });
+        ws.on('finish', done);
         res.pipe(ws);
-        ws.on('error', reject);
-        res.on('error', reject);
-        res.on('aborted', () => reject(new Error('连接中断')));
-        ws.on('finish', () => {
-          this.active = null;
-          resolve();
-        });
-      }, reject);
+      }, fail);
     });
   }
 
@@ -373,13 +566,34 @@ export class RepoDownloader {
     this.paused = false;
     this.cancelled = false;
     this.doneBytes = 0;
+    this.baseBytes = 0;
     this.totalBytes = 0;
+    this.transfer = [];
+    this.lastEmitAt = 0;
+    this.streaming = false;
+    this.tickTimer = setInterval(() => this.tick(), 1000);
     try {
       this.emit('listing', '正在获取文件清单');
-      const all = await listRepo(this.spec.kind, this.spec.repo, this.spec.revision);
-      let files = this.spec.only
-        ? all.filter((f) => this.spec.only!.includes(f.path))
-        : pickFiles(all, this.spec.variant || 'full');
+      let files: RemoteFile[];
+      if (this.spec.files?.length) {
+        files = [];
+        for (const f of this.spec.files) {
+          let size = Number(f.size) || 0;
+          if (!size) {
+            const probed = await probeSize(f.url);
+            size = probed.size;
+          }
+          files.push({ path: f.path, size, sha256: f.sha256 || '', url: f.url });
+        }
+      } else {
+        const source = this.spec.source || 'modelscope';
+        const all = source === 'hf'
+          ? await listHfRepo(this.spec.repo!, this.spec.revision || 'main')
+          : await listRepo(this.spec.kind || 'models', this.spec.repo!, this.spec.revision);
+        if (this.spec.only) files = all.filter((f) => this.spec.only!.includes(f.path));
+        else if (this.spec.match) files = all.filter((f) => this.spec.match!(f.path));
+        else files = pickFiles(all, this.spec.variant || 'full');
+      }
       if (!files.length) throw new Error('清单为空，仓库地址可能不对');
       this.files = files;
       this.fileCount = files.length;
@@ -390,11 +604,17 @@ export class RepoDownloader {
       for (let i = 0; i < files.length; i += 1) {
         this.fileIndex = i + 1;
         this.currentFile = files[i].path;
-        await this.fetchFile(files[i]);
+        const rel = this.spec.destFor ? this.spec.destFor(files[i].path) : files[i].path;
+        const resolved = path.resolve(this.spec.dest, rel);
+        const root = path.resolve(this.spec.dest) + path.sep;
+        if (!resolved.startsWith(root)) throw new Error(`非法的目标路径：${rel}`);
+        await this.fetchFile(files[i], rel);
       }
+      const stopped = this.stopError();
+      if (stopped) throw stopped;
 
       const meta = {
-        repo: this.spec.repo,
+        repo: this.spec.repo || '',
         revision: this.spec.revision || 'master',
         variant: this.spec.variant || 'full',
         files: files.length,
@@ -408,12 +628,25 @@ export class RepoDownloader {
       const msg = (e as Error).message;
       if (msg === 'paused') return { ok: false, message: '已暂停', dir: this.spec.dest };
       if (msg === 'cancelled') {
+        this.active = null;
+        this.activeRes = null;
+        this.activeWs = null;
+        await new Promise((r) => setTimeout(r, 120));
+        try { cleanPartials(this.spec.dest); } catch { /* best-effort */ }
         this.emit('error', '已取消');
         return { ok: false, message: '已取消' };
       }
       this.emit('error', msg);
       return { ok: false, message: msg, dir: this.spec.dest };
     } finally {
+      if (this.tickTimer) {
+        clearInterval(this.tickTimer);
+        this.tickTimer = null;
+      }
+      this.streaming = false;
+      this.active = null;
+      this.activeRes = null;
+      this.activeWs = null;
       this.running = false;
     }
   }

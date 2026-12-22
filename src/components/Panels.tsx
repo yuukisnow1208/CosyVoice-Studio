@@ -5,11 +5,10 @@ import { useStudio } from '../store';
 import { initPanelBridge } from '../panelSync';
 import { useDomI18n } from '../i18n';
 import { themeStyle } from '../theme';
-import { ToneEditor } from './ToneEditor';
 import { ALL_IDS, SECTION_META, StreamSectionBody } from './StreamSections';
 import type { SecId } from './StreamSections';
 
-export type PanelKind = 'tone' | 'stream';
+export type PanelKind = 'stream';
 
 function PanelFrame({ title, icon: Icon, pinned, onPin, children }: {
   title: string;
@@ -57,15 +56,6 @@ function usePin(): [boolean, () => void] {
   return [pinned, toggle];
 }
 
-function TonePanel() {
-  const [pinned, togglePin] = usePin();
-  return (
-    <PanelFrame title="语气调音" icon={Pin} pinned={pinned} onPin={togglePin}>
-      <ToneEditor />
-    </PanelFrame>
-  );
-}
-
 function StreamPanel({ section }: { section?: string }) {
   const bootstrap = useStudio((s) => s.bootstrap);
   const [pinned, togglePin] = usePin();
@@ -83,7 +73,7 @@ function StreamPanel({ section }: { section?: string }) {
   );
 }
 
-/** Root of a secondary window (hash `#panel=tone` / `#panel=stream&section=…`). */
+/** Root of the detachable 对外服务 window (hash `#panel=stream&section=…`). */
 export function PanelApp({ kind, section }: { kind: PanelKind; section?: string }) {
   const theme = useStudio((s) => s.theme);
   const lang = useStudio((s) => s.lang);
@@ -98,7 +88,7 @@ export function PanelApp({ kind, section }: { kind: PanelKind; section?: string 
       className={`panel-app panel-${kind}`}
       style={themeStyle(theme) as React.CSSProperties}
     >
-      {kind === 'tone' ? <TonePanel /> : <StreamPanel section={section} />}
+      <StreamPanel section={section} />
     </div>
   );
 }

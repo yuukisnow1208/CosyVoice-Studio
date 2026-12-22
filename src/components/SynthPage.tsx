@@ -1,25 +1,35 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform, Play, Pause, Square, Download, Type, UserRound, Server,
-  SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap, Mic, Cloud,
+  SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap, Mic, Cloud, BookmarkPlus,
+  Clock, Copy, Check, ArrowLeftRight,
 } from 'lucide-react';
-import { useStudio } from '../store';
+import { useStudio, voicesForEngine } from '../store';
 import { CoverArt, coverTint } from '../art';
-import { TAG_INSERTS, VC_DEFAULTS } from '../types';
-import type { TonePreset } from '../types';
-import { HelpTip } from './HelpTip';
+import { LOCAL_ENGINE_LABELS, TAG_INSERTS, VC_DEFAULTS } from '../types';
 import { Dropdown } from './Dropdown';
+import { HelpTip } from './HelpTip';
+import {
+  LOCAL_PROVIDER_IDS, isProviderNoRef, isProviderUsable, providerById, providerLanguageLabel,
+  providerLanguageOptions, providerName, providerNoRefLabel, providerParamDefaults, providerParamsDirty,
+  providerStateText, supportsCapability,
+} from '../providers';
 import { Switch } from './Switch';
 import { CloudExpression } from './CloudExpression';
 import { CloudParamsModal } from './CloudParams';
+import { LocalEngineParamsModal } from './LocalEngineParams';
 import { CloudUnavailable } from './CloudUnavailable';
 import { CloudVoicePicker } from './CloudVoicePicker';
 import { PolishButton, PolishPanel } from './PolishPanel';
-import { ToneEditor, toneSig } from './ToneEditor';
+import { ToneEditor } from './ToneEditor';
+import { expressionChips, expressionMeta, liveExpressionSignature, normalizePresetEngine, presetSignature } from '../expression';
+import { voiceFit, voiceFitTitle } from '../voiceFit';
 import { VoicePicker } from './VoicePicker';
 import { VcSourceCard } from './VcSourceCard';
 import { VcParamsModal } from './VcParamsModal';
+import { PronunciationModal } from './PronunciationModal';
 import { ServiceModal } from './ServiceModal';
+import { CompareModal } from './CompareModal';
 import type { SecId } from './StreamSections';
 import {
   ALI_DEFAULTS, ENGINE_OPTIONS, MINIMAX_DEFAULTS, VOLC_DEFAULTS,
@@ -27,18 +37,24 @@ import {
 } from '../cloud/engines';
 import { cloudVoiceMeta } from '../cloud/voiceMeta';
 import { cloudServiceGate } from '../cloud/service';
-import type { TtsEngineId } from '../types';
+import type { TonePreset, TtsEngineId } from '../types';
 
 const BARS = 48;
 
-function ParamRow({ label, value, hint, children }: {
-  label: string; value: string; hint?: string; children: React.ReactNode;
+function fmtStamp(sec: number): string {
+  const safe = Math.max(0, sec);
+  const min = Math.floor(safe / 60);
+  const rem = safe - min * 60;
+  return `${String(min).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
+}
+
+function ParamRow({ label, value, children }: {
+  label: string; value: string; children: React.ReactNode;
 }) {
   return (
     <div className="synth-param">
       <div className="synth-param-head">
         <span>{label}</span>
-        {hint && <em>{hint}</em>}
         <b>{value}</b>
       </div>
       {children}
@@ -65,17 +81,28 @@ export function SynthPage() {
     engine, cloud, setEngine, volcParams, aliParams, minimaxParams, ignoredTags, runLabel,
     cloudCatalogs, loadCloudCatalog,
     waveBars, playedRatio, timeLabel, paused, hasAudio,
-    togglePlay, replay, downloadWav, lastMetrics, setView,
+    togglePlay, replay, downloadWav, lastMetrics, setView, lastRunEngine, saveGeneratedVoice,
     tonePresets, theme,
     synthMode, setSynthMode,
     vcSource, vcUploading, vcParams, setVcParams, runVc,
-    lastRunKind,
+    lastRunKind, lastTimeline,
+    localEngine, localEngines, localEngineSaving, localEngineError,
+    localParams, setLocalEngine,
   } = useStudio();
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   // caret 位置必须自己记：点按钮会先把焦点抢走，textarea 一失去焦点
   // selectionStart 就归零，于是标记永远落在文字末尾
   const caretRef = useRef(-1);
+  const selRef = useRef({ start: 0, end: 0 });
+  const pronSelRef = useRef({ start: 0, end: 0 });
+  const [pronKind, setPronKind] = useState<'cosyvoice' | 'index25' | null>(null);
+  const [pronWord, setPronWord] = useState('');
+  const [pronHasSelection, setPronHasSelection] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveName, setSaveName] = useState('');
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [advOpen, setAdvOpen] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [toneOpen, setToneOpen] = useState(false);
@@ -83,14 +110,32 @@ export function SynthPage() {
   const [cloudParamsOpen, setCloudParamsOpen] = useState(false);
   const [vcParamsOpen, setVcParamsOpen] = useState(false);
   const [serviceOpen, setServiceOpen] = useState(false);
+  const [extParamsOpen, setExtParamsOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [timelineCopied, setTimelineCopied] = useState(false);
   const [serviceTab, setServiceTab] = useState<SecId>('api');
   const generating = status === 'generating';
   const playing = status === 'playing';
-  const hasPanel = typeof window !== 'undefined' && !!window.studio?.panel;
   const isVc = synthMode === 'vc';
   const resultMine = lastRunKind === synthMode;
 
-  const voice = voices.find((v) => v.id === currentVoiceId) || voices[0];
+  const localIsBuiltin = !!providerById(localEngine)?.builtin;
+  const localIsWorker = !localIsBuiltin;
+  const localHasTone = supportsCapability(localEngine, 'tone');
+  const localVcCapable = supportsCapability(localEngine, 'vc');
+  const localEngineInfo = localEngines.find((e) => e.id === localEngine);
+  const localEngineUsable = engine !== 'local' || isProviderUsable(localEngine, localEngineInfo);
+  const activeVoices = engine === 'local' ? voicesForEngine(voices, localEngine) : voices;
+  const voice = activeVoices.find((v) => v.id === currentVoiceId) || activeVoices[0];
+  const localParameters = localParams[localEngine] || providerParamDefaults(localEngine);
+  const voxNoRef = engine === 'local' && isProviderNoRef(localEngine, localParameters);
+  const voxNoRefLabel = providerNoRefLabel(localEngine, localParameters);
+  const toneMeta = expressionMeta(localEngine);
+  const localFit = engine === 'local' && voice && !voxNoRef
+    ? voiceFit(voice, localEngine, { voxMode: String(localParameters.mode || '') })
+    : null;
+  const voiceBlocked = localFit?.status === 'blocked';
   // cloud header: engine picker left of the primary button, plus a key hint
   const cloudProvider = engine === 'volc' || engine === 'ali' || engine === 'minimax' ? engine : null;
   const cloudVoiceIdOf = (e: typeof engine) =>
@@ -115,27 +160,64 @@ export function SynthPage() {
   const canCloudVc = cloudProvider !== null && cloudReady && asrKeySet;
   const canGenerate = (cloudProvider !== null
     ? cloudReady
-    : canSynthesize({ engine, serverOnline, cloud }))
+    : canSynthesize({ engine, serverOnline, cloud }) && localEngineUsable
+      && (voxNoRef || (!!voice && !voiceBlocked)))
     && (text.trim().length > 0 || generating);
   const canConvert = engine === 'local'
-    ? (!!vcSource && !vcUploading && serverOnline)
+    ? (localVcCapable && !!vcSource && !vcUploading && serverOnline)
     : (!!vcSource && !vcUploading && canCloudVc);
   const canRun = isVc ? (generating || canConvert) : canGenerate;
   const vcDirty = vcParams.speed !== VC_DEFAULTS.speed
     || vcParams.flowSteps !== VC_DEFAULTS.flowSteps
     || vcParams.seed !== VC_DEFAULTS.seed;
   const desktopOnly = typeof window !== 'undefined' && !window.studio;
-  const engineOptions = ENGINE_OPTIONS.map((o) => ({
-    value: o.id,
-    label: o.id !== 'local' && desktopOnly ? `${o.label}（桌面版可用）` : o.label,
-  }));
+  const engineOptions = [
+    ...LOCAL_PROVIDER_IDS.map((id) => {
+      const info = localEngines.find((e) => e.id === id);
+      const ready = isProviderUsable(id, info);
+      const st = providerStateText(id, info);
+      return {
+        value: id,
+        label: `本地 · ${providerName(id)}${st ? `（${st}）` : ''}`,
+        disabled: !ready,
+      };
+    }),
+    ...ENGINE_OPTIONS.filter((o) => o.id !== 'local').map((o) => ({
+      value: o.id as string,
+      label: desktopOnly ? `${o.label}（桌面版可用）` : o.label,
+    })),
+  ];
+  const engineValue = engine === 'local' ? localEngine : engine;
+  const pickEngine = async (v: string) => {
+    if (v === 'volc' || v === 'ali' || v === 'minimax') {
+      setEngine(v);
+      return;
+    }
+    const target = v;
+    if (engine === 'local') {
+      if (target !== localEngine) await setLocalEngine(target);
+    } else if (target === localEngine) {
+      setEngine('local');
+    } else {
+      const ok = await setLocalEngine(target);
+      if (ok) setEngine('local');
+    }
+  };
+  const extDirty = providerParamsDirty(localEngine, localParameters);
+  const extChips = expressionChips(localEngine, localParameters, localEngineInfo?.variant);
+  if (localEngine === 'index25' && typeof localEngineInfo?.qwen_emo === 'boolean') {
+    extChips.push(localEngineInfo.qwen_emo ? 'Qwen 情感已加载' : 'Qwen 情感未加载');
+  }
   const pct = Math.round(genProgress * 100);
   const p = synthParams;
   const toneCount = chips.length + (customInstruct.trim() ? 1 : 0);
 
-  const { seed: _seed, ...toneParams } = p;
-  const curSig = toneSig(chips, customInstruct, toneParams);
-  const activePreset: TonePreset | undefined = tonePresets.find((t) => toneSig(t.chips, t.customInstruct, t.params) === curSig);
+  const curSig = liveExpressionSignature(localEngine, {
+    chips, customInstruct, synthParams: p, values: localParameters,
+  });
+  const activePreset: TonePreset | undefined = tonePresets.find(
+    (t) => normalizePresetEngine(t.engine) === localEngine && presetSignature(t) === curSig,
+  );
 
   const openService = () => {
     setVoiceOpen(false);
@@ -143,13 +225,23 @@ export function SynthPage() {
     setParamsOpen(false);
     setCloudParamsOpen(false);
     setVcParamsOpen(false);
+    setExtParamsOpen(false);
+    setCompareOpen(false);
     setServiceOpen(true);
   };
 
-  const openTone = () => {
-    if (hasPanel) void window.studio?.panel.open('tone', undefined, { dark: theme === 'dark' });
-    else setToneOpen(true);
+  const openCompare = () => {
+    setVoiceOpen(false);
+    setToneOpen(false);
+    setParamsOpen(false);
+    setCloudParamsOpen(false);
+    setVcParamsOpen(false);
+    setExtParamsOpen(false);
+    setServiceOpen(false);
+    setCompareOpen(true);
   };
+
+  const openTone = () => setToneOpen(true);
 
   useEffect(() => {
     if (!cloudProvider || !cloudKeySet || cloudCatalog) return;
@@ -163,7 +255,7 @@ export function SynthPage() {
   }, [cloudProvider, cloudReady]);
 
   useEffect(() => {
-    if (!voiceOpen && !toneOpen && !paramsOpen && !cloudParamsOpen && !vcParamsOpen && !serviceOpen) return;
+    if (!voiceOpen && !toneOpen && !paramsOpen && !cloudParamsOpen && !vcParamsOpen && !serviceOpen && !extParamsOpen && !timelineOpen && !compareOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setVoiceOpen(false);
@@ -171,28 +263,80 @@ export function SynthPage() {
       setParamsOpen(false);
       setCloudParamsOpen(false);
       setVcParamsOpen(false);
+      setExtParamsOpen(false);
       setServiceOpen(false);
+      setTimelineOpen(false);
+      setCompareOpen(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen]);
+  }, [voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen, extParamsOpen, timelineOpen, compareOpen]);
+
+  useEffect(() => {
+    if (engine === 'local' && !localVcCapable && synthMode === 'vc') setSynthMode('tts');
+  }, [engine, localVcCapable, synthMode, setSynthMode]);
 
   useEffect(() => {
     if (!isVc) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
-      if (voiceOpen || toneOpen || paramsOpen || cloudParamsOpen || vcParamsOpen || serviceOpen) return;
+      if (voiceOpen || toneOpen || paramsOpen || cloudParamsOpen || vcParamsOpen || serviceOpen || extParamsOpen) return;
       e.preventDefault();
       if (!canRun) return;
       void runVc();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isVc, canRun, runVc, voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen]);
+  }, [isVc, canRun, runVc, voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen, extParamsOpen]);
 
   const rememberCaret = () => {
     const el = taRef.current;
-    if (el) caretRef.current = el.selectionStart;
+    if (!el) return;
+    caretRef.current = el.selectionStart;
+    selRef.current = { start: el.selectionStart, end: el.selectionEnd };
+  };
+
+  const openPron = (kind: 'cosyvoice' | 'index25') => {
+    const el = taRef.current;
+    const start = Math.max(0, Math.min(el ? el.selectionStart : selRef.current.start, text.length));
+    const end = Math.max(start, Math.min(el ? el.selectionEnd : selRef.current.end, text.length));
+    pronSelRef.current = { start, end };
+    setPronHasSelection(end > start);
+    setPronWord(kind === 'index25' ? text.slice(start, end).trim() : '');
+    setPronKind(kind);
+  };
+
+  const applyPron = (annotation: string) => {
+    const { start, end } = pronSelRef.current;
+    const s0 = Math.min(start, text.length);
+    const e0 = Math.max(s0, Math.min(end, text.length));
+    const next = text.slice(0, s0) + annotation + text.slice(e0);
+    const caret = s0 + annotation.length;
+    setText(next);
+    caretRef.current = caret;
+    selRef.current = { start: caret, end: caret };
+    setPronKind(null);
+    requestAnimationFrame(() => {
+      const el = taRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    });
+  };
+
+  const saveVoice = async () => {
+    const name = saveName.trim();
+    if (!name) return;
+    setSaveBusy(true);
+    setSaveError('');
+    const res = await saveGeneratedVoice(name, '声音设计');
+    setSaveBusy(false);
+    if (res.ok) {
+      setSaveOpen(false);
+      setSaveName('');
+    } else {
+      setSaveError(res.message || '保存失败');
+    }
   };
 
   const insertTag = (tag: string) => {
@@ -273,7 +417,8 @@ export function SynthPage() {
                   role="tab"
                   aria-selected={isVc}
                   className={`synth-tab${isVc ? ' on' : ''}`}
-                  disabled={generating}
+                  disabled={generating || (engine === 'local' && !localVcCapable)}
+                  title={engine === 'local' && !localVcCapable ? `${providerName(localEngine)} 不支持语音转换` : undefined}
                   onClick={() => setSynthMode('vc')}
                 >
                   <AudioWaveform size={15} />语音转语音
@@ -281,7 +426,44 @@ export function SynthPage() {
               </div>
             </div>
             <span className="synth-kbd">
-              {cloudGate && cloudGate.state !== 'ready' ? (
+              {engine === 'local' && localIsWorker && localEngineInfo && (!localEngineInfo.installed || localEngineInfo.needs_env) ? (
+                <>
+                  {localEngineInfo.needs_env
+                    ? `${LOCAL_ENGINE_LABELS[localEngine]} 缺少运行环境，下载运行环境后才能合成`
+                    : `${LOCAL_ENGINE_LABELS[localEngine]} 尚未安装`}
+                  <button className="cs-text sm synth-key-link" onClick={() => setView('downloads')}>
+                    去下载管理
+                  </button>
+                </>
+              ) : engine === 'local' && localIsWorker && localEngineInfo?.state === 'error' ? (
+                <>
+                  {LOCAL_ENGINE_LABELS[localEngine]} 启动失败：{localEngineInfo.error || '请检查配置或模型文件'}
+                  <button className="cs-text sm synth-key-link" onClick={() => setView('downloads')}>
+                    去下载管理
+                  </button>
+                </>
+              ) : engine === 'local' && localEngineError ? (
+                <>
+                  {localEngineError}
+                  <button className="cs-text sm synth-key-link" onClick={() => setView('downloads')}>
+                    去下载管理
+                  </button>
+                </>
+              ) : engine === 'local' && !voice && !voxNoRef ? (
+                <>
+                  {LOCAL_ENGINE_LABELS[localEngine]} 还没有可用音色
+                  <button className="cs-text sm synth-key-link" onClick={() => setView('clone')}>
+                    去声音克隆
+                  </button>
+                </>
+              ) : engine === 'local' && voiceBlocked && localFit ? (
+                <>
+                  {localFit.reason}
+                  <button className="cs-text sm synth-key-link" onClick={() => setVoiceOpen(true)}>
+                    更换音色
+                  </button>
+                </>
+              ) : cloudGate && cloudGate.state !== 'ready' ? (
                 <>
                   {cloudGate.message}
                   {cloudGate.state === 'no-key' ? (
@@ -308,11 +490,21 @@ export function SynthPage() {
             </span>
           </div>
           <div className="synth-head-actions">
+            {!isVc && (
+              <button
+                className="cs-ghost synth-ab-btn"
+                disabled={generating || localEngineSaving}
+                onClick={openCompare}
+              >
+                <ArrowLeftRight size={16} />A/B 对比
+              </button>
+            )}
             <Dropdown
-              value={engine}
+              value={engineValue}
               ariaLabel={isVc ? '转换引擎' : '合成引擎'}
               options={engineOptions}
-              onChange={(v) => setEngine(v as TtsEngineId)}
+              disabled={generating || localEngineSaving}
+              onChange={(v) => void pickEngine(v)}
             />
             <button
               className={`cs-primary lg ${generating ? 'stop' : ''}`}
@@ -348,7 +540,11 @@ export function SynthPage() {
             ref={taRef}
             className="synth-textarea"
             value={text}
-            onChange={(e) => { setText(e.target.value); caretRef.current = e.target.selectionStart; }}
+            onChange={(e) => {
+              setText(e.target.value);
+              caretRef.current = e.target.selectionStart;
+              selRef.current = { start: e.target.selectionStart, end: e.target.selectionStart };
+            }}
             onSelect={rememberCaret}
             onClick={rememberCaret}
             onKeyUp={rememberCaret}
@@ -367,6 +563,7 @@ export function SynthPage() {
           <PolishPanel />
 
           {engine === 'local' ? (
+            localHasTone ? (
           <>
           <div className="synth-tone">
             <div className="synth-tone-top">
@@ -402,8 +599,11 @@ export function SynthPage() {
               <span>插入标记</span>
               <HelpTip
                 label="插入标记：查看说明"
-                text="点一下就会插入到光标处。这些是模型认识的声音事件：breath 换气、laughter 笑、sigh 叹气、cough 咳嗽、noise 杂音、lipsmack 咂嘴；<strong> 包住的字会被加重读音。"
+                text="点一下就会插入到光标处。这些是模型认识的声音事件：breath 换气、quick_breath 急促换气、laughter 笑、sigh 叹气、cough 咳嗽、noise 杂音、lipsmack 咂嘴、clucking 咂舌、hissing 嘶声、mn 嗯声；<strong> 包住的字会被加重读音。"
               />
+              <button className="cs-text sm synth-block-action" onClick={() => openPron('cosyvoice')}>
+                <Type size={14} />发音修正
+              </button>
             </div>
             <div className="synth-tags">
               {TAG_INSERTS.map((t) => (
@@ -420,6 +620,39 @@ export function SynthPage() {
             </div>
           </div>
           </>
+            ) : (
+            <div className="synth-tone synth-ext">
+              <div className="synth-tone-top">
+                <span className="synth-card-icon"><Wand2 size={16} /></span>
+                <b>{toneMeta.title}</b>
+                {extDirty && <span className="synth-count">已调整</span>}
+                <span className="synth-tone-spacer" />
+                {supportsCapability(localEngine, 'pronunciation_control') && (
+                  <button className="cs-ghost sm" onClick={() => openPron(localEngine === 'cosyvoice' ? 'cosyvoice' : 'index25')}>
+                    <Type size={16} />发音修正
+                  </button>
+                )}
+                <button className="cs-ghost sm" onClick={() => setExtParamsOpen(true)}>
+                  <SlidersHorizontal size={16} />调整参数
+                </button>
+                <button className="cs-tonal sm" onClick={openTone}>
+                  <Wand2 size={16} />{toneMeta.action}
+                </button>
+              </div>
+              <div className="synth-tone-chips">
+                {extChips.length === 0 ? (
+                  <span className="synth-tone-empty">{toneMeta.empty}</span>
+                ) : extChips.map((t) => (
+                  <span key={t} className="chip synth-chip-static">{t}</span>
+                ))}
+              </div>
+              <div className="synth-tone-foot">
+                <button className="synth-tone-link" onClick={openTone}>
+                  {activePreset ? `预设 · ${activePreset.name}` : '未套用预设'}
+                </button>
+              </div>
+            </div>
+            )
           ) : (
             <CloudExpression onInsert={insertTag} />
           )}
@@ -451,12 +684,24 @@ export function SynthPage() {
                 onSettings={() => setView('settings')}
                 onRetry={() => void loadCloudCatalog(cloudProvider, true)}
               />
+            ) : voxNoRef ? (
+            <div className="synth-current" aria-label="无需参考音色">
+              <span className="synth-current-cover" style={coverTint(18)}>
+                <CoverArt name={voxNoRefLabel} hue={18} kind="rings" />
+              </span>
+              <span className="synth-current-meta">
+                <b>{voxNoRefLabel.includes('声音设计') ? '声音设计' : '基础 TTS'}</b>
+                <span>无需参考音色</span>
+              </span>
+            </div>
             ) : (
+            <>
             <button
               className="synth-current"
-              onClick={() => setVoiceOpen(true)}
-              aria-haspopup="dialog"
-              aria-label="选择音色"
+              onClick={() => (voice ? setVoiceOpen(true) : setView('clone'))}
+              aria-haspopup={voice ? 'dialog' : undefined}
+              aria-label={voice ? '选择音色' : '去声音克隆'}
+              title={voiceFitTitle(localFit)}
             >
               {cloudVoiceMode && cloudMeta ? (
                 <>
@@ -485,9 +730,17 @@ export function SynthPage() {
                   </span>
                 </>
               ) : (
-                <span className="synth-tone-empty">还没有可用音色</span>
+                <span className="synth-tone-empty">还没有可用音色，点击去声音克隆</span>
               )}
             </button>
+            {localFit && (voiceBlocked || localFit.hints.length > 0) && (
+              <p className={`synth-voice-fit ${voiceBlocked ? 'bad' : localFit.status === 'warn' ? 'warn' : ''}`}>
+                {[...(voiceBlocked ? [localFit.reason] : []), ...localFit.hints].map((part, i) => (
+                  <span key={i}>{i > 0 ? ' · ' : ''}{part}</span>
+                ))}
+              </p>
+            )}
+            </>
             )}
           </section>
 
@@ -500,7 +753,13 @@ export function SynthPage() {
                   <span className="synth-count">{runLabel || voice?.name}</span>
                 )
               ) : engine === 'local' ? (
-                voice && <span className="synth-count">{voice.name}</span>
+                voxNoRef ? (
+                  <span className="synth-count">{voxNoRefLabel}</span>
+                ) : voice && (
+                  <span className="synth-count">
+                    {voice.name}{localIsWorker ? ` · ${LOCAL_ENGINE_LABELS[localEngine]}` : ''}
+                  </span>
+                )
               ) : runLabel ? (
                 <span className="synth-count">{runLabel}</span>
               ) : cloudReady ? (
@@ -542,6 +801,16 @@ export function SynthPage() {
                       return <i key={i} className={cls} style={{ height: `${Math.round(h * 100)}%` }} />;
                     })}
                   </div>
+                  {!isVc && lastTimeline.length > 0 && (
+                    <button
+                      className="cs-iconbtn"
+                      onClick={() => { setTimelineCopied(false); setTimelineOpen(true); }}
+                      aria-label="时间轴"
+                      title="时间轴"
+                    >
+                      <Clock size={18} />
+                    </button>
+                  )}
                   <button className="cs-iconbtn" onClick={downloadWav} aria-label="下载 WAV" title="下载 WAV">
                     <Download size={18} />
                   </button>
@@ -553,6 +822,39 @@ export function SynthPage() {
                   {lastMetrics?.rtf != null && <span>RTF {lastMetrics.rtf.toFixed(2)}</span>}
                   {lastRunSeed != null && <span title="本次使用的随机种子">种子 {lastRunSeed}</span>}
                 </div>
+                {!isVc && lastRunEngine === 'voxcpm' && hasAudio && (
+                  <div className="synth-save-voice">
+                    {saveOpen ? (
+                      <div className="synth-seed">
+                        <input
+                          className="synth-input"
+                          value={saveName}
+                          maxLength={40}
+                          placeholder="音色名称"
+                          aria-label="音色名称"
+                          spellCheck={false}
+                          autoFocus
+                          onChange={(e) => setSaveName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void saveVoice();
+                            if (e.key === 'Escape') { setSaveOpen(false); setSaveError(''); }
+                          }}
+                        />
+                        <button className="cs-tonal sm" disabled={saveBusy || !saveName.trim()} onClick={() => void saveVoice()}>
+                          {saveBusy ? '保存中…' : '保存'}
+                        </button>
+                        <button className="cs-ghost sm" onClick={() => { setSaveOpen(false); setSaveError(''); }}>
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button className="cs-ghost sm" onClick={() => { setSaveName(''); setSaveError(''); setSaveOpen(true); }}>
+                        <BookmarkPlus size={16} />存为音色
+                      </button>
+                    )}
+                    {saveError && <span className="synth-save-err">{saveError}</span>}
+                  </div>
+                )}
               </div>
             ) : (
               <p className="synth-empty">
@@ -628,11 +930,18 @@ export function SynthPage() {
           </section>
           ) : null) : engine === 'local' ? (
           <section className="synth-quick">
-            <button className="synth-quick-row" onClick={() => setParamsOpen(true)}>
+            <button
+              className="synth-quick-row"
+              onClick={() => (localHasTone ? setParamsOpen(true) : setExtParamsOpen(true))}
+            >
               <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
               <span className="synth-quick-txt">
                 <b>合成参数</b>
-                <span>{synthDirty ? '已调整 · 速度、音质与切句' : '默认 · 速度、音质与切句'}</span>
+                <span>
+                  {localHasTone
+                    ? synthDirty ? '已调整 · 速度、音质与切句' : '默认 · 速度、音质与切句'
+                    : `${extDirty || synthDirty ? '已调整' : '默认'} · 参数与随机种子`}
+                </span>
               </span>
             </button>
             <div className="synth-quick-row">
@@ -687,12 +996,12 @@ export function SynthPage() {
             className="tone-modal"
             role="dialog"
             aria-modal="true"
-            aria-label="语气调音"
+            aria-label={toneMeta.editorTitle}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="synth-card-head">
               <span className="synth-card-icon"><Wand2 size={18} /></span>
-              <b>语气调音</b>
+              <b>{toneMeta.editorTitle}</b>
               <button className="cs-iconbtn" aria-label="关闭" onClick={() => setToneOpen(false)}>
                 <X size={18} />
               </button>
@@ -716,10 +1025,6 @@ export function SynthPage() {
             <div className="synth-card-head">
               <span className="synth-card-icon"><SlidersHorizontal size={18} /></span>
               <b>合成参数</b>
-              <HelpTip
-                label="合成参数：查看说明"
-                text="这里的每个值都直接对应后端的一次推理参数，只作用于本次合成。语速是波形级变速；推理步数越高音质越好但更慢；长度上下限限制单句生成的最长/最短时长。"
-              />
               <span className={`synth-flag ${synthDirty ? 'on' : ''}`}>
                 {synthDirty ? '已调整' : '跟随服务默认'}
               </span>
@@ -737,7 +1042,17 @@ export function SynthPage() {
 
             <div className="params-modal-body no-chain">
               <div className="synth-params">
-                <ParamRow label="语速" value={`${p.speed.toFixed(2)}×`} hint="波形级变速，1.00 为原速">
+                {localEngine === 'cosyvoice' && (
+                  <ParamRow label="语种" value={providerLanguageLabel('cosyvoice', p.lang || 'auto')}>
+                    <Dropdown
+                      value={p.lang || 'auto'}
+                      ariaLabel="语种"
+                      options={providerLanguageOptions('cosyvoice')}
+                      onChange={(v) => setSynthParams({ lang: v })}
+                    />
+                  </ParamRow>
+                )}
+                <ParamRow label="语速" value={`${p.speed.toFixed(2)}×`} >
                   <div className="synth-speed">
                     <button className="synth-step" onClick={() => nudgeSpeed(-0.05)} aria-label="语速调慢" disabled={p.speed <= 0.5}>
                       <Minus size={16} />
@@ -759,7 +1074,6 @@ export function SynthPage() {
                 <ParamRow
                   label="随机种子"
                   value={p.seed === null ? '每次随机' : String(p.seed)}
-                  hint="固定后相同文本与参数可复现同一段音频"
                 >
                   <div className="synth-seed">
                     <input
@@ -804,39 +1118,46 @@ export function SynthPage() {
 
                 {advOpen && (
                   <div className="synth-adv">
-                    <ParamRow label="推理步数" value={String(p.flowSteps)} hint="流匹配解码步数，越高越精细">
+                    <ParamRow label="推理步数" value={String(p.flowSteps)} >
                       <input
                         className="md-slider" type="range" min={4} max={20} step={1}
                         value={p.flowSteps} aria-label="推理步数"
                         onChange={(e) => setSynthParams({ flowSteps: Number(e.target.value) })}
                       />
                     </ParamRow>
-                    <ParamRow label="采样 Top-K" value={String(p.topK)} hint="LLM 每步采样的候选范围">
+                    <ParamRow label="采样 Top-K" value={String(p.topK)} >
                       <input
                         className="md-slider" type="range" min={1} max={100} step={1}
                         value={p.topK} aria-label="采样 Top-K"
                         onChange={(e) => setSynthParams({ topK: Number(e.target.value) })}
                       />
                     </ParamRow>
-                    <ParamRow label="长度上限" value={`${p.maxRatio}×`} hint="语音 / 文本 token 最大比">
+                    <ParamRow label="长度上限" value={`${p.maxRatio}×`} >
                       <input
                         className="md-slider" type="range" min={2} max={60} step={1}
                         value={p.maxRatio} aria-label="长度上限"
                         onChange={(e) => setSynthParams({ maxRatio: Number(e.target.value) })}
                       />
                     </ParamRow>
-                    <ParamRow label="长度下限" value={`${p.minRatio}×`} hint="最小比，太低会吞字">
+                    <ParamRow label="长度下限" value={`${p.minRatio}×`} >
                       <input
                         className="md-slider" type="range" min={1} max={20} step={1}
                         value={p.minRatio} aria-label="长度下限"
                         onChange={(e) => setSynthParams({ minRatio: Number(e.target.value) })}
                       />
                     </ParamRow>
-                    <ParamRow label="切分长度" value={`${p.sentMinLen} 字`} hint="越小首包越快，但语调更碎">
+                    <ParamRow label="切分长度" value={`${p.sentMinLen} 字`} >
                       <input
                         className="md-slider" type="range" min={6} max={60} step={2}
                         value={p.sentMinLen} aria-label="切分长度"
                         onChange={(e) => setSynthParams({ sentMinLen: Number(e.target.value) })}
+                      />
+                    </ParamRow>
+                    <ParamRow label="句间停顿" value={p.sentencePause > 0 ? `${p.sentencePause.toFixed(2)} s` : '自动'} >
+                      <input
+                        className="md-slider" type="range" min={0} max={2} step={0.05}
+                        value={p.sentencePause} aria-label="句间停顿"
+                        onChange={(e) => setSynthParams({ sentencePause: Number(e.target.value) })}
                       />
                     </ParamRow>
                     <div className="synth-adv-switch">
@@ -847,21 +1168,10 @@ export function SynthPage() {
                       />
                       <span>
                         <b>文本正则化</b>
-                        <em>数字、日期、符号自动转换成读法；关掉后由模型自己猜</em>
                       </span>
                     </div>
                   </div>
                 )}
-              </div>
-
-              <div className="synth-param-foot">
-                <span>只作用于本次合成</span>
-                <button
-                  className="cs-text sm"
-                  onClick={openService}
-                >
-                  对外接口在「对外服务」
-                </button>
               </div>
             </div>
           </div>
@@ -872,7 +1182,68 @@ export function SynthPage() {
         <CloudParamsModal onClose={() => setCloudParamsOpen(false)} />
       )}
 
+      {extParamsOpen && engine === 'local' && !localHasTone && (
+        <LocalEngineParamsModal
+          engine={localEngine}
+          onClose={() => setExtParamsOpen(false)}
+        />
+      )}
+
       {vcParamsOpen && isVc && <VcParamsModal onClose={() => setVcParamsOpen(false)} />}
+
+      {pronKind && (
+        <PronunciationModal
+          kind={pronKind}
+          initialWord={pronWord}
+          hasSelection={pronHasSelection}
+          onApply={applyPron}
+          onClose={() => setPronKind(null)}
+        />
+      )}
+
+      {compareOpen && <CompareModal onClose={() => setCompareOpen(false)} />}
+
+      {timelineOpen && (
+        <div className="ovl-mask dialog-ovl no-chain" onClick={() => setTimelineOpen(false)}>
+          <div
+            className="params-modal timeline-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="时间轴"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="synth-card-head">
+              <span className="synth-card-icon"><Clock size={18} /></span>
+              <b>时间轴</b>
+              <button
+                className="cs-ghost sm timeline-copy"
+                onClick={() => {
+                  const lines = lastTimeline.map((s) => `[${fmtStamp(s.start)} – ${fmtStamp(s.end)}] ${s.text}`);
+                  void navigator.clipboard?.writeText(lines.join('\n')).then(() => {
+                    setTimelineCopied(true);
+                    window.setTimeout(() => setTimelineCopied(false), 1400);
+                  }).catch(() => { /* clipboard blocked */ });
+                }}
+              >
+                {timelineCopied ? <Check size={16} /> : <Copy size={16} />}复制
+              </button>
+              <button className="cs-iconbtn" aria-label="关闭" onClick={() => setTimelineOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="params-modal-body no-chain">
+              <div className="timeline-list">
+                {lastTimeline.map((s, i) => (
+                  <div className="timeline-row" key={`${s.index}-${i}`}>
+                    <span className="timeline-time">{fmtStamp(s.start)} – {fmtStamp(s.end)}</span>
+                    <span className="timeline-text">{s.text}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {serviceOpen && (
         <ServiceModal

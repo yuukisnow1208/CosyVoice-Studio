@@ -7,22 +7,44 @@ import {
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { fmtDur, clock, dayKey, dayTitle, fmtDateTime } from '../historyFormat';
+import { LOCAL_ENGINE_LABELS } from '../types';
 import type { HistoryItem } from '../types';
+import { CLOUD_PROVIDERS, LOCAL_PROVIDER_IDS } from '../providers';
+import { cloudEngineShort } from '../cloud/engines';
 import { HelpTip } from './HelpTip';
 import { Collapse } from './Collapse';
 import { Dropdown } from './Dropdown';
 import { DateFilter } from './DateFilter';
 import { ClearHistoryDialog } from './ClearHistoryDialog';
 
+const CLOUD_ENGINES = new Set(['volc', 'ali', 'minimax']);
+
+function modelKeyOf(h: HistoryItem): string {
+  return h.engine && CLOUD_ENGINES.has(h.engine)
+    ? `cloud:${h.engine}`
+    : `local:${h.localEngine || 'cosyvoice'}`;
+}
+
+function modelLabelOf(key: string): string {
+  const [scope, id] = key.split(':');
+  if (scope === 'cloud') {
+    return CLOUD_PROVIDERS.find((p) => p.id === id)?.name || id;
+  }
+  return LOCAL_ENGINE_LABELS[id] || id;
+}
+
 export function HistoryPage() {
   const {
     history, removeHistory, setView, voices, selectVoice, setText,
     setEngine, setVolcParams, setAliParams, setMinimaxParams, setSynthMode, showDialog,
+    localEngine, setLocalEngine,
     histId, histPlaying, histProgress, histElapsed, histDuration, histError,
     toggleHistoryPlay, stopHistory, downloadHistory, exportHistory, exportFile,
   } = useStudio();
   const [q, setQ] = useState('');
   const [clearOpen, setClearOpen] = useState(false);
+  const [modelFilter, setModelFilter] = useState('all');
+  const [kindFilter, setKindFilter] = useState('all');
   const [voiceFilter, setVoiceFilter] = useState('all');
   const [chipFilter, setChipFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState<string[]>([]);
@@ -93,6 +115,35 @@ export function HistoryPage() {
     return () => document.removeEventListener('keydown', onKey);
   }, [exportOpen, exporting]);
 
+  const modelOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    history.forEach((h) => {
+      const key = modelKeyOf(h);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    const order = [
+      ...LOCAL_PROVIDER_IDS.map((id) => `local:${id}`),
+      ...CLOUD_PROVIDERS.map((p) => `cloud:${p.id}`),
+    ];
+    const out: [string, { label: string; count: number }][] = [];
+    order.forEach((key) => {
+      const count = counts.get(key);
+      if (count) {
+        out.push([key, { label: modelLabelOf(key), count }]);
+        counts.delete(key);
+      }
+    });
+    counts.forEach((count, key) => out.push([key, { label: modelLabelOf(key), count }]));
+    return out;
+  }, [history]);
+
+  const kindCounts = useMemo(() => {
+    let tts = 0;
+    let vc = 0;
+    history.forEach((h) => { if (h.kind === 'vc') vc += 1; else tts += 1; });
+    return { tts, vc };
+  }, [history]);
+
   // Voices that actually appear in the history, most used first.
   const voiceOptions = useMemo(() => {
     const map = new Map<string, { name: string; count: number }>();
@@ -116,6 +167,8 @@ export function HistoryPage() {
     const days = dateFilter.length ? new Set(dateFilter) : null;
     return [...history].sort((a, b) => b.createdAt - a.createdAt).filter((h) => {
       if (days && !days.has(dayKey(h.createdAt))) return false;
+      if (modelFilter !== 'all' && modelKeyOf(h) !== modelFilter) return false;
+      if (kindFilter !== 'all' && (h.kind === 'vc' ? 'vc' : 'tts') !== kindFilter) return false;
       if (voiceFilter !== 'all' && h.voiceId !== voiceFilter) return false;
       if (chipFilter !== 'all' && !h.chips.includes(chipFilter)) return false;
       if (!needle) return true;
@@ -125,7 +178,7 @@ export function HistoryPage() {
         h.chips.join(' ').toLowerCase().includes(needle)
       );
     });
-  }, [history, q, voiceFilter, chipFilter, dateFilter]);
+  }, [history, q, modelFilter, kindFilter, voiceFilter, chipFilter, dateFilter]);
 
   const scopeItems = useMemo(
     () => (selMode && sel.size > 0 ? history.filter((h) => sel.has(h.id)) : filtered),
@@ -157,9 +210,22 @@ export function HistoryPage() {
 
   const totalSec = history.reduce((a, h) => a + (h.duration || 0), 0);
 
-  const reuse = (h: HistoryItem) => {
+  const reuse = async (h: HistoryItem) => {
+    const switchLocal = async (target: typeof localEngine): Promise<boolean> => {
+      if (localEngine === target) return true;
+      const ok = await setLocalEngine(target);
+      if (!ok) {
+        showDialog({
+          tone: 'warn',
+          title: `无法切换到 ${LOCAL_ENGINE_LABELS[target]}`,
+          message: useStudio.getState().localEngineError || '请先在下载管理安装该引擎并完成运行环境配置。',
+        });
+      }
+      return ok;
+    };
     // VC sources are temporary uploads; only the converted result is stored.
     if (h.kind === 'vc') {
+      if (!(await switchLocal('cosyvoice'))) return;
       if (voices.some((v) => v.id === h.voiceId)) selectVoice(h.voiceId);
       setSynthMode('vc');
       setView('synth');
@@ -186,6 +252,8 @@ export function HistoryPage() {
       setView('synth');
       return;
     }
+    const target = h.localEngine || 'cosyvoice';
+    if (!(await switchLocal(target))) return;
     if (voices.some((v) => v.id === h.voiceId)) selectVoice(h.voiceId);
     setSynthMode('tts');
     setText(h.text);
@@ -194,6 +262,8 @@ export function HistoryPage() {
 
   const resetFilters = () => {
     setQ('');
+    setModelFilter('all');
+    setKindFilter('all');
     setVoiceFilter('all');
     setChipFilter('all');
     setDateFilter([]);
@@ -249,6 +319,7 @@ export function HistoryPage() {
           kind: h.kind || 'tts',
           sourceName: h.sourceName,
           segments: h.segments,
+          ...(h.timeline?.length ? { timeline: h.timeline } : {}),
         })),
       }, null, 2);
     }
@@ -299,7 +370,7 @@ export function HistoryPage() {
             合成历史
             <HelpTip
               label="合成历史：查看说明"
-              text="音频保存在本机用户目录，可随时重播或导出（CSV / JSON）。上方筛选可按音色、指令、具体日期（支持多选）组合使用；记录按日历日期分组，每天折叠状态单独记忆。"
+              text="音频保存在本机用户目录，可随时重播或导出（CSV / JSON）。上方筛选可按模型、类型、音色、指令、具体日期（支持多选）组合使用；记录按日历日期分组，每天折叠状态单独记忆。"
             />
           </h1>
           <p className="hist-sub">
@@ -313,6 +384,27 @@ export function HistoryPage() {
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索文本 / 音色 / 指令" />
             {q && <button className="cs-iconbtn" aria-label="清除搜索" onClick={() => setQ('')}><X size={13} /></button>}
           </div>
+
+          <Dropdown
+            value={modelFilter}
+            ariaLabel="按模型筛选"
+            onChange={setModelFilter}
+            options={[
+              { value: 'all', label: `全部模型（${history.length}）` },
+              ...modelOptions.map(([id, m]) => ({ value: id, label: `${m.label}（${m.count}）` })),
+            ]}
+          />
+
+          <Dropdown
+            value={kindFilter}
+            ariaLabel="按类型筛选"
+            onChange={setKindFilter}
+            options={[
+              { value: 'all', label: `全部类型（${history.length}）` },
+              { value: 'tts', label: `文字合成（${kindCounts.tts}）` },
+              { value: 'vc', label: `语音转换（${kindCounts.vc}）` },
+            ]}
+          />
 
           <Dropdown
             value={voiceFilter}
@@ -404,7 +496,7 @@ export function HistoryPage() {
       {history.length > 0 && filtered.length === 0 && (
         <div className="empty-tip">
           {q ? `没有匹配「${q}」的记录` : '当前筛选条件下没有记录'}
-          {(q || voiceFilter !== 'all' || chipFilter !== 'all' || dateFilter.length > 0) && (
+          {(q || modelFilter !== 'all' || kindFilter !== 'all' || voiceFilter !== 'all' || chipFilter !== 'all' || dateFilter.length > 0) && (
             <button className="cs-text" style={{ marginLeft: 8 }} onClick={resetFilters}>重置筛选</button>
           )}
         </div>
@@ -467,6 +559,13 @@ export function HistoryPage() {
                     <div className="hist-text" title={h.text}>{h.text}</div>
                     <div className="hist-meta">
                       {h.kind === 'vc' && <span className="hist-kind">语音转换</span>}
+                      {h.kind !== 'vc' && (
+                        <span className="hist-engine">
+                          {h.engine === 'volc' || h.engine === 'ali' || h.engine === 'minimax'
+                            ? cloudEngineShort(h.engine)
+                            : LOCAL_ENGINE_LABELS[h.localEngine || 'cosyvoice']}
+                        </span>
+                      )}
                       <span className="hist-voice">{h.voiceName}</span>
                       {h.kind === 'vc' && h.sourceName && (
                         <span className="hist-source" title={h.sourceName}>{h.sourceName}</span>
@@ -491,7 +590,7 @@ export function HistoryPage() {
                       className="cs-iconbtn"
                       aria-label={h.kind === 'vc' ? '回到语音转语音' : '用同样内容再合成一次'}
                       title={h.kind === 'vc' ? '回到语音转语音（源语音需重新添加）' : '用同样内容再合成'}
-                      onClick={() => reuse(h)}
+                      onClick={() => void reuse(h)}
                     ><Repeat size={15} /></button>
                     <button className="cs-iconbtn"
                       aria-label="导出文本" title="导出文本"

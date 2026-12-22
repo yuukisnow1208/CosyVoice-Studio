@@ -2,13 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ChevronUp, PenLine, Play, Pause, AudioWaveform, Download, History as HistoryIcon, Check, Maximize2,
 } from 'lucide-react';
-import { useStudio } from '../store';
+import { useStudio, voicesForEngine } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { CAT_LABELS } from '../types';
+import { isProviderNoRef, isProviderUsable, providerName, providerNoRefLabel, providerParamDefaults, supportsCapability } from '../providers';
 import { canSynthesize, cloudEngineShort, cloudVoiceName } from '../cloud/engines';
 import { cloudServiceGate } from '../cloud/service';
 import { hashHue } from '../cloud/voiceMeta';
 import { CloudVoicePicker } from './CloudVoicePicker';
+import { expressionChips } from '../expression';
+import { voiceFit, voiceFitTitle } from '../voiceFit';
 
 const BARS = 48;
 
@@ -31,9 +34,24 @@ export function BottomBar() {
     waveBars, liveBars, playedRatio, timeLabel, paused, hasAudio,
     generate, togglePlay, replay, downloadWav,
     synthMode, vcSource, vcUploading, runVc,
+    localEngine, localEngines, localParams,
   } = useStudio();
 
-  const voice = voices.find((v) => v.id === currentVoiceId) || voices[0];
+  const activeVoices = engine === 'local' ? voicesForEngine(voices, localEngine) : voices;
+  const localEngineInfo = localEngines.find((e) => e.id === localEngine);
+  const localEngineUsable = engine !== 'local' || isProviderUsable(localEngine, localEngineInfo);
+  const localVcOk = engine !== 'local' || supportsCapability(localEngine, 'vc');
+  const localParameters = localParams[localEngine] || providerParamDefaults(localEngine);
+  const voxNoRef = engine === 'local' && isProviderNoRef(localEngine, localParameters);
+  const voxLabel = voxNoRef ? providerNoRefLabel(localEngine, localParameters) : '';
+  const voice = activeVoices.find((v) => v.id === currentVoiceId) || activeVoices[0];
+  const localFit = engine === 'local' && voice && !voxNoRef
+    ? voiceFit(voice, localEngine, { voxMode: String(localParameters.mode || '') })
+    : null;
+  const voiceBlocked = localFit?.status === 'blocked';
+  const barChips = engine === 'local'
+    ? expressionChips(localEngine, localParameters, localEngineInfo?.variant)
+    : chips;
   const [voicePopOpen, setVoicePopOpen] = useState(false);
   const voicePopRef = useRef<HTMLDivElement | null>(null);
 
@@ -55,11 +73,11 @@ export function BottomBar() {
   const playing = status === 'playing';
 
   const popSections = [
-    { id: 'mine', label: '我的克隆 · 收藏', items: voices.filter((v) => v.source === 'user' || v.favorite) },
-    { id: 'hot', label: CAT_LABELS.hot, items: voices.filter((v) => v.cat === 'hot' && v.source === 'preset') },
-    { id: 'dialect', label: CAT_LABELS.dialect, items: voices.filter((v) => v.cat === 'dialect') },
-    { id: 'lang', label: CAT_LABELS.lang, items: voices.filter((v) => v.cat === 'lang') },
-    { id: 'emo', label: CAT_LABELS.emo, items: voices.filter((v) => v.cat === 'emo') },
+    { id: 'mine', label: '我的克隆 · 收藏', items: activeVoices.filter((v) => v.source === 'user' || v.favorite) },
+    { id: 'hot', label: CAT_LABELS.hot, items: activeVoices.filter((v) => v.cat === 'hot' && v.source === 'preset') },
+    { id: 'dialect', label: CAT_LABELS.dialect, items: activeVoices.filter((v) => v.cat === 'dialect') },
+    { id: 'lang', label: CAT_LABELS.lang, items: activeVoices.filter((v) => v.cat === 'lang') },
+    { id: 'emo', label: CAT_LABELS.emo, items: activeVoices.filter((v) => v.cat === 'emo') },
   ].filter((s) => s.items.length > 0);
 
   const isVc = synthMode === 'vc';
@@ -87,53 +105,66 @@ export function BottomBar() {
     : cloudGate?.state === 'error' ? '服务不可用' : '未接入';
   const barName = cloudEngine
     ? (cloudReady ? cloudVoiceName(cloudEngine, cloudVoiceId) : `${cloudEngineShort(cloudEngine)} · ${cloudLabel}`)
-    : voice?.name;
+    : voxNoRef ? voxLabel : voice?.name;
   const barTags = cloudEngine
     ? (cloudReady ? [cloudEngineShort(cloudEngine)] : ['API Key 未接入'])
-    : voice?.tags ?? [];
+    : voxNoRef ? ['无需参考音色'] : voice?.tags ?? [];
   const barHue = cloudEngine
     ? (cloudReady ? hashHue(cloudVoiceId) : hashHue(cloudEngine))
-    : voice?.hue ?? 18;
+    : voxNoRef ? 18 : voice?.hue ?? 18;
   const canGenerate = isVc
-    ? (generating || (!!vcSource && !vcUploading && serverOnline))
+    ? (generating || (localVcOk && !!vcSource && !vcUploading && serverOnline))
     : canSynthesize({ engine, serverOnline, cloud })
+      && (engine !== 'local' || (localEngineUsable && (voxNoRef || (!!voice && !voiceBlocked))))
       && (cloudEngine === null || cloudReady)
       && (text.trim().length > 0 || generating);
   const sendTitle = isVc
     ? generating
       ? '停止转换'
-      : vcUploading
-        ? '正在解析源语音'
-        : !vcSource
-          ? '先添加一段源语音'
-          : !serverOnline
-            ? '后端未连接'
-            : '开始转换'
+      : !localVcOk
+        ? `${providerName(localEngine)} 不支持语音转语音`
+        : vcUploading
+          ? '正在解析源语音'
+          : !vcSource
+            ? '先添加一段源语音'
+            : !serverOnline
+              ? '后端未连接'
+              : '开始转换'
     : generating
       ? '停止合成'
       : engine === 'local'
-        ? (serverOnline ? '开始合成' : '后端未连接')
+        ? (!serverOnline
+          ? '后端未连接'
+          : !localEngineUsable
+            ? `${providerName(localEngine)} 尚未安装或缺少运行环境，请前往下载管理`
+            : !voice && !voxNoRef
+              ? `${providerName(localEngine)} 还没有可用音色，请先创建或导入`
+              : voiceBlocked && localFit
+                ? localFit.reason
+                : '开始合成')
         : cloudGate?.state === 'ready'
           ? '开始合成'
           : cloudGate?.message ?? '正在读取云端设置…';
 
   return (
     <div className="cs-bar">
-      {(voice || cloudEngine) && (
+      {(voice || cloudEngine || voxNoRef) && (
         <div className="cs-cur-wrap" ref={voicePopRef}>
           <button
             className={`cs-cur ${voicePopOpen ? 'open' : ''}`}
-            aria-label={cloudEngine ? (cloudReady ? '切换云端音色' : '打开合成工作台接入 API') : '切换音色'}
-            aria-haspopup={cloudEngine && !cloudReady ? undefined : 'listbox'}
-            aria-expanded={cloudEngine ? undefined : voicePopOpen}
+            aria-label={cloudEngine ? (cloudReady ? '切换云端音色' : '打开合成工作台接入 API') : voxNoRef ? '打开合成参数' : '切换音色'}
+            aria-haspopup={cloudEngine && !cloudReady ? undefined : voxNoRef ? undefined : 'listbox'}
+            aria-expanded={cloudEngine || voxNoRef ? undefined : voicePopOpen}
+            title={voiceFitTitle(localFit)}
             onClick={() => {
+              if (voxNoRef && !cloudEngine) { setView('synth'); return; }
               if (!cloudEngine) { setVoicePopOpen(!voicePopOpen); return; }
               if (cloudReady) setCloudPickOpen(true);
               else setView('synth');
             }}
           >
             <span className="cs-cover cs-cover-sm" style={coverTint(barHue)}>
-              <CoverArt name={barName ?? ''} hue={barHue} kind={cloudEngine ? 'rings' : voice?.art ?? 'rings'} />
+              <CoverArt name={barName ?? ''} hue={barHue} kind={cloudEngine || voxNoRef ? 'rings' : voice?.art ?? 'rings'} />
             </span>
             <span className="cs-cur-meta">
               <b>{barName}</b>
@@ -141,23 +172,31 @@ export function BottomBar() {
             </span>
             <ChevronUp size={18} className="cs-cur-chevron" />
           </button>
-          {voicePopOpen && !cloudEngine && (
+          {voicePopOpen && !cloudEngine && !voxNoRef && (
             <div className="cs-voice-pop" role="listbox" aria-label="音色列表">
               <div className="cs-voice-pop-head">
                 <b>切换音色</b>
-                <span>{voices.length} 个</span>
+                <span>{activeVoices.length} 个</span>
               </div>
               <div className="cs-voice-pop-list">
                 {popSections.map((sec) => (
                   <div key={sec.id} className="cs-voice-pop-sec">
                     <div className="cs-voice-pop-sec-head">{sec.label}</div>
-                    {sec.items.map((v) => (
+                    {sec.items.map((v) => {
+                      const fit = engine === 'local' && !voxNoRef
+                        ? voiceFit(v, localEngine, { voxMode: String(localParameters.mode || '') })
+                        : null;
+                      const blocked = fit?.status === 'blocked';
+                      return (
                       <button
                         key={v.id}
                         role="option"
                         aria-selected={v.id === currentVoiceId}
-                        className={`cs-vitem ${v.id === currentVoiceId ? 'active' : ''}`}
-                        onClick={() => { selectVoice(v.id); setVoicePopOpen(false); }}
+                        aria-disabled={blocked || undefined}
+                        disabled={blocked}
+                        title={voiceFitTitle(fit)}
+                        className={`cs-vitem ${v.id === currentVoiceId ? 'active' : ''}${blocked ? ' blocked' : ''}`}
+                        onClick={() => { if (!blocked) { selectVoice(v.id); setVoicePopOpen(false); } }}
                       >
                         <span className="cs-vitem-cover" style={coverTint(v.hue)}>
                           <CoverArt name={v.name} hue={v.hue} kind={v.art} />
@@ -168,7 +207,8 @@ export function BottomBar() {
                         </span>
                         {v.id === currentVoiceId && <Check size={18} className="cs-vitem-check" />}
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 ))}
               </div>
@@ -201,9 +241,9 @@ export function BottomBar() {
             aria-label={isVc ? '语音转语音源文件' : '要合成的文字'}
             spellCheck={false}
           />
-          {!isVc && chips.length > 0 && (
+          {!isVc && barChips.length > 0 && (
             <span className="cs-input-chips">
-              {chips.slice(0, 2).map((c) => <span key={c} className="cs-tag hl">{c}</span>)}
+              {barChips.slice(0, 2).map((c) => <span key={c} className="cs-tag hl">{c}</span>)}
             </span>
           )}
           <button

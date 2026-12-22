@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Check, TriangleAlert, CircleX, AppWindow, Minimize2, Power } from 'lucide-react';
+import { Check, TriangleAlert, CircleX, AppWindow, Minimize2, Power, Pause, Play, X } from 'lucide-react';
 import { useStudio } from '../store';
 
 const R = 46;
@@ -11,22 +11,35 @@ const CIRC = 2 * Math.PI * R;
  */
 export function InstallOverlay() {
   const job = useStudio((s) => s.installJob);
-  if (!job) return null;
+  const patchInstall = useStudio((s) => s.patchInstall);
+  if (!job || job.minimized) return null;
 
   const indeterminate = job.phase === 'starting';
   const pct = Math.max(0, Math.min(100, job.percent));
   const dash = indeterminate ? CIRC * 0.28 : (CIRC * pct) / 100;
+  const paused = job.phase === 'paused' || !!job.paused;
 
   return (
     <div className="ovl-mask install-ovl" role="dialog" aria-modal="true" aria-label={job.title}>
       <div className="ovl-card install-card">
+        {job.phase !== 'error' && (
+          <button
+            type="button"
+            className="cs-iconbtn install-min"
+            aria-label="后台下载"
+            title="后台下载"
+            onClick={() => patchInstall({ minimized: true })}
+          >
+            <Minimize2 size={18} />
+          </button>
+        )}
         <div className="install-ring-wrap">
           <svg className={`install-ring ${indeterminate ? 'spin-ring' : ''}`} viewBox="0 0 112 112" width="112" height="112" aria-hidden="true">
             <circle className="install-ring-bg" cx="56" cy="56" r={R} />
             <circle
               className={`install-ring-fg ${job.phase === 'error' ? 'bad' : ''}`}
               cx="56" cy="56" r={R}
-              strokeDasharray={`${dash} ${CIRC}`}
+              strokeDasharray={`${dash} ${CIRC - dash}`}
               strokeDashoffset={CIRC * 0.25}
             />
           </svg>
@@ -39,6 +52,63 @@ export function InstallOverlay() {
 
         {job.phase === 'starting' && (
           <div className="install-dots" aria-hidden="true"><i /><i /><i /></div>
+        )}
+
+        {(job.canPause || job.canCancel || paused) && (
+          <div className="install-actions">
+            {paused ? (
+              <>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!!job.cancelling}
+                  onClick={() => job.onResume?.()}
+                >
+                  <Play size={16} />继续下载
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={!!job.cancelling}
+                  onClick={() => {
+                    patchInstall({ cancelling: true, paused: false, canPause: false, canCancel: false, stage: '正在取消，删除临时文件…' });
+                    job.onCancel?.();
+                  }}
+                >
+                  <X size={16} />取消下载
+                </button>
+              </>
+            ) : (
+              <>
+                {job.canPause && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={!!job.pausing || !!job.cancelling}
+                    onClick={() => {
+                      patchInstall({ pausing: true, canPause: false, stage: '正在暂停…' });
+                      void window.studio?.dl.pause();
+                    }}
+                  >
+                    <Pause size={16} />暂停
+                  </button>
+                )}
+                {job.canCancel && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={!!job.cancelling}
+                    onClick={() => {
+                      patchInstall({ cancelling: true, canPause: false, canCancel: false, stage: '正在取消，删除临时文件…' });
+                      void window.studio?.dl.cancel();
+                    }}
+                  >
+                    <X size={16} />取消下载
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         )}
       </div>
     </div>

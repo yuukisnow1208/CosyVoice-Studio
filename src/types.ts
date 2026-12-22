@@ -59,8 +59,95 @@ export type {
   CloudBridge,
 } from '../electron/cloud/contract';
 
-import type { CloudBridge, TtsEngineId } from '../electron/cloud/contract';
+import type { AliModel, CloudBridge, TtsEngineId } from '../electron/cloud/contract';
 import type { CheckItem, SharePreview } from '../electron/voiceShareTypes';
+import { LOCAL_PROVIDERS, LOCAL_PROVIDER_IDS, providerParamDefaults } from './providers';
+
+export type LocalEngineId = string;
+
+export interface LocalEngineCapabilities {
+  instruct?: boolean;
+  tone?: boolean;
+  vc?: boolean;
+  seed?: boolean;
+  inserts?: boolean;
+  emotion_vector?: boolean;
+  emotion_text?: boolean;
+  duration_factor?: boolean;
+  params?: string[];
+  [key: string]: any;
+}
+
+export interface LocalEngineInfo {
+  id: LocalEngineId;
+  name: string;
+  short: string;
+  description: string;
+  license: string;
+  sample_rate: number;
+  languages: string[];
+  variants: string[];
+  builtin: boolean;
+  requires_prompt_text?: boolean;
+  capabilities: LocalEngineCapabilities;
+  installed: boolean;
+  needs_env?: boolean;
+  missing: string[];
+  warnings: string[];
+  state: 'builtin' | 'stopped' | 'loading' | 'ready' | 'error' | 'needs_env' | 'missing';
+  error: string;
+  variant?: string;
+  device?: string;
+  qwen_emo?: boolean | null;
+  weights?: { gpt?: string; sovits?: string; lora?: string };
+  active_weights?: { gpt?: string; sovits?: string; lora?: string };
+  paths: {
+    dir?: string;
+    src?: string;
+    models?: string;
+    python?: string;
+    venv?: string;
+    log?: string;
+  };
+}
+
+export type LocalEngineParams = Record<string, Record<string, any>>;
+
+export const LOCAL_ENGINE_PARAMS_DEFAULT: LocalEngineParams = Object.fromEntries(
+  LOCAL_PROVIDER_IDS.map((id) => [id, providerParamDefaults(id)]),
+);
+
+export const LOCAL_ENGINE_LABELS: Record<string, string> = Object.fromEntries(
+  LOCAL_PROVIDERS.map((p) => [p.id, p.name]),
+);
+
+export const LOCAL_ENGINE_SHORT: Record<string, string> = Object.fromEntries(
+  LOCAL_PROVIDERS.map((p) => [p.id, p.short]),
+);
+
+export interface ProviderEnvStatus {
+  installed: boolean;
+  kind: 'gpu' | 'cpu' | 'none' | 'legacy' | string;
+  gpuInstalled?: boolean;
+  cpuInstalled?: boolean;
+  gpuCompatible?: boolean;
+  cpuCompatible?: boolean;
+  cpuBundled?: boolean;
+  compatible?: boolean;
+}
+
+export interface UnifiedProviderStatus {
+  id: string;
+  installed: boolean;
+  model: { installed: boolean; path?: string };
+  env: ProviderEnvStatus;
+  extras: Record<string, { installed: boolean; path?: string }>;
+  variant: string;
+  device: string;
+  missing: string[];
+  canUninstall: boolean;
+  paths: Record<string, string | undefined>;
+}
 
 export interface VoiceOrigin {
   schema?: string;
@@ -79,6 +166,20 @@ export interface Voice {
   duration: number;
   favorite: boolean;
   source: 'preset' | 'user';
+  /** Local engine this voice belongs to; absent means CosyVoice3 (older rows). */
+  engine?: LocalEngineId;
+  prompt_lang?: string;
+  has_prompt_text?: boolean;
+  /** Reference transcript; editable on user voices. */
+  prompt_text?: string;
+  /** Provenance of the stored reference clip (user voices). */
+  source_duration?: number;
+  source_sample_rate?: number;
+  stored_rate?: number;
+  resampled?: boolean;
+  truncated?: boolean;
+  /** Provider-side clone ids bound to this shared user voice. */
+  bindings?: Partial<Record<'volc' | 'ali' | 'minimax', { id: string; model?: AliModel }>>;
   /** Present when the voice arrived through an imported .cvvoice package. */
   origin?: VoiceOrigin | null;
 }
@@ -88,6 +189,13 @@ export interface ModelEntry {
   label: string;
   file: string;
   size_gb: number;
+}
+
+export interface SentenceStamp {
+  index: number;
+  text: string;
+  start: number;
+  end: number;
 }
 
 export interface HistoryItem {
@@ -100,8 +208,12 @@ export interface HistoryItem {
   chips: string[];
   duration: number;
   createdAt: number;
+  /** Optional sentence-level timeline (local native runs, when requested). */
+  timeline?: SentenceStamp[];
   /** Which engine produced the clip; absent means the local engine (older rows). */
   engine?: TtsEngineId;
+  /** Which local engine produced the clip; absent means CosyVoice3 (older rows). */
+  localEngine?: LocalEngineId;
   /** Text-to-speech (absent for older rows) or voice conversion. */
   kind?: 'tts' | 'vc';
   /** VC only: the source file name that was converted. */
@@ -223,7 +335,7 @@ export interface WindowStudio {
   };
   /** small independent windows: 语气 editor and 对外服务 cards */
   panel: {
-    open(kind: 'tone' | 'stream', section?: string, opts?: { pin?: boolean; dark?: boolean }): Promise<{ ok: boolean }>;
+    open(kind: 'stream', section?: string, opts?: { pin?: boolean; dark?: boolean }): Promise<{ ok: boolean }>;
     close(): Promise<{ ok: boolean }>;
     setPin(on: boolean): Promise<{ ok: boolean; pinned: boolean }>;
     state(): Promise<{ pinned: boolean }>;
@@ -281,6 +393,31 @@ export interface WindowStudio {
     discard(token: string): Promise<{ ok: boolean }>;
     onProgress(cb: (p: { token: string; phase: string; message: string }) => void): () => void;
   };
+  engines: {
+    status(): Promise<{
+      id: string;
+      installed: boolean;
+      envReady: boolean;
+      envKind: 'gpu' | 'cpu' | 'legacy' | 'none';
+      envCompatible: boolean;
+      missing: string[];
+      canUninstall: boolean;
+      paths: {
+        id: string; base: string; src: string; models: string; venv: string;
+        python: string; variant: string; device: string; qwen_emo: string;
+        gpt_weights: string; sovits_weights: string; lora_weights: string; log: string;
+      };
+    }[]>;
+    install(id: string, opts?: { variant?: string }): Promise<{ ok: boolean; message: string; dir?: string }>;
+    installEnv(id: string, kind: 'gpu' | 'cpu'): Promise<{ ok: boolean; message: string }>;
+    configure(
+      id: string,
+      patch: { src?: string; models?: string; python?: string; venv?: string; variant?: string; device?: string; qwen_emo?: string; gpt_weights?: string; sovits_weights?: string; lora_weights?: string },
+    ): Promise<{ ok: boolean; message: string }>;
+    uninstall(id: string): Promise<{ ok: boolean; message: string }>;
+    pickPath(kind: 'dir' | 'file', title?: string, start?: string): Promise<{ picked: boolean; path?: string }>;
+    openFolder(id: string, which?: 'base' | 'src' | 'models' | 'log'): Promise<{ ok: boolean; message?: string }>;
+  };
   dl: {
     plan(refresh?: boolean): Promise<{ ok: boolean; files?: number; lite?: number; full?: number; ov?: number; message?: string }>;
     start(job: DlJob, variant?: ModelVariant): Promise<{ ok: boolean; message: string; dir?: string }>;
@@ -297,6 +434,18 @@ export interface WindowStudio {
     }>;
     onProgress(cb: (p: DlProgress) => void): void;
     uninstallOv(): Promise<{ ok: boolean; message: string }>;
+  };
+  providers: {
+    manifest(): Promise<{ schema: number; asset_repo?: string; cloud: any[]; local: any[] }>;
+    status(): Promise<UnifiedProviderStatus[]>;
+    installModel(id: string, opts?: { variant?: string }): Promise<{ ok: boolean; message: string; dir?: string }>;
+    uninstallModel(id: string): Promise<{ ok: boolean; message: string }>;
+    installEnv(id: string, kind: 'gpu' | 'cpu'): Promise<{ ok: boolean; message: string }>;
+    useEnv(id: string, kind: 'gpu' | 'cpu'): Promise<{ ok: boolean; message: string }>;
+    uninstallEnv(id: string, kind: 'gpu' | 'cpu'): Promise<{ ok: boolean; message: string }>;
+    installExtra(id: string, extraId: string): Promise<{ ok: boolean; message: string }>;
+    uninstallExtra(id: string, extraId: string): Promise<{ ok: boolean; message: string }>;
+    configure(id: string, patch: Record<string, string>): Promise<{ ok: boolean; message: string }>;
   };
   gpu(): Promise<{
     name: string; cuda: boolean; vramMb: number;
@@ -320,7 +469,8 @@ export type DlPhase = 'listing' | 'download' | 'verify' | 'extract' | 'done' | '
 
 /** Streamed from the main process while a ModelScope download runs. */
 export interface DlProgress {
-  job: DlJob;
+  /** `engine-<id>` jobs are emitted by external engine installs. */
+  job: DlJob | `engine-${string}` | (string & {});
   phase: DlPhase;
   percent: number;
   doneBytes: number;
@@ -356,16 +506,18 @@ export const CAT_LABELS: Record<string, string> = {
 // The dialect list is the exact set the model was trained on
 // (cosyvoice/utils/common.py#instruct_list); the rest are natural-language
 // controls the instruct model also follows.
-export type ChipGroup = 'd' | 'e' | 's' | 'v' | 't';
+export type ChipGroup = 'd' | 'l' | 'e' | 's' | 'v' | 't';
 
 export interface ChipDef {
   label: string;
   group: ChipGroup;
   instruct: string;
+  free?: boolean;
 }
 
 export const CHIP_GROUPS: { id: ChipGroup; label: string; kind: 'select' | 'chips' }[] = [
   { id: 'd', label: '方言', kind: 'select' },
+  { id: 'l', label: '语种', kind: 'chips' },
   { id: 'e', label: '情绪', kind: 'chips' },
   { id: 's', label: '语速', kind: 'chips' },
   { id: 'v', label: '音量', kind: 'chips' },
@@ -389,6 +541,14 @@ export const INSTRUCT_CHIPS: ChipDef[] = [
     group: 'd' as ChipGroup,
     instruct: DIALECT_INSTRUCT[label] || `请用${label}表达。`,
   })),
+  { label: '英语', group: 'l', instruct: '请用英语表达。' },
+  { label: '日语', group: 'l', instruct: '请用日语表达。' },
+  { label: '韩语', group: 'l', instruct: '请用韩语表达。' },
+  { label: '德语', group: 'l', instruct: '请用德语表达。' },
+  { label: '西班牙语', group: 'l', instruct: '请用西班牙语表达。' },
+  { label: '法语', group: 'l', instruct: '请用法语表达。' },
+  { label: '意大利语', group: 'l', instruct: '请用意大利语表达。' },
+  { label: '俄语', group: 'l', instruct: '请用俄语表达。' },
   { label: '开心', group: 'e', instruct: '请非常开心地说一句话。' },
   { label: '伤心', group: 'e', instruct: '请非常伤心地说一句话。' },
   { label: '生气', group: 'e', instruct: '请非常生气地说一句话。' },
@@ -406,17 +566,23 @@ export const INSTRUCT_CHIPS: ChipDef[] = [
   { label: '新闻播报', group: 't', instruct: '请用新闻播音员的语气播报这句话。' },
   { label: '讲故事', group: 't', instruct: '请像给孩子讲故事一样说这句话。' },
   { label: '耳语', group: 't', instruct: '请用耳语的音量说这句话。' },
-  { label: '小猪佩奇', group: 't', instruct: '我想体验一下小猪佩奇风格，可以吗？' },
-  { label: '机器人', group: 't', instruct: '你可以尝试用机器人的方式解答吗？' },
+  { label: '小猪佩奇', group: 't', instruct: '我想体验一下小猪佩奇风格，可以吗？', free: true },
+  { label: '机器人', group: 't', instruct: '你可以尝试用机器人的方式解答吗？', free: true },
 ];
 
 export const TAG_INSERTS: { label: string; tag: string }[] = [
   { label: 'breath', tag: '[breath]' },
+  { label: 'quick_breath', tag: '[quick_breath]' },
   { label: 'laughter', tag: '[laughter]' },
   { label: 'sigh', tag: '[sigh]' },
   { label: 'cough', tag: '[cough]' },
   { label: 'noise', tag: '[noise]' },
   { label: 'lipsmack', tag: '[lipsmack]' },
+  { label: 'clucking', tag: '[clucking]' },
+  { label: 'accent', tag: '[accent]' },
+  { label: 'hissing', tag: '[hissing]' },
+  { label: 'vocalized-noise', tag: '[vocalized-noise]' },
+  { label: 'mn', tag: '[mn]' },
   { label: 'strong', tag: '<strong></strong>' },
   { label: 'laughter 标签', tag: '<laughter></laughter>' },
 ];
@@ -436,7 +602,11 @@ export interface SynthParams {
   maxRatio: number;
   minRatio: number;
   sentMinLen: number;
+  /** 0 = automatic punctuation-based pause; otherwise seconds between sentences. */
+  sentencePause: number;
   textFrontend: boolean;
+  /** CosyVoice3 output language hint; 'auto' lets the text decide. */
+  lang: string;
 }
 
 export const SYNTH_DEFAULTS: SynthParams = {
@@ -447,7 +617,9 @@ export const SYNTH_DEFAULTS: SynthParams = {
   maxRatio: 20,
   minRatio: 2,
   sentMinLen: 18,
+  sentencePause: 0,
   textFrontend: true,
+  lang: 'auto',
 };
 
 /** The knobs a tone preset remembers. `seed` stays out on purpose: a preset
@@ -459,8 +631,12 @@ export type TonePresetParams = Omit<SynthParams, 'seed'>;
 export interface TonePreset {
   id: string;
   name: string;
+  /** Local engine this preset belongs to; absent on older rows means CosyVoice3. */
+  engine?: LocalEngineId;
   chips: string[];
   customInstruct: string;
   params: TonePresetParams;
+  /** Engine-native params snapshot for non-builtin engines. */
+  values?: Record<string, any>;
   createdAt: number;
 }

@@ -520,6 +520,8 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
         language: result.language,
       };
       if (result.requestId) ok.requestId = result.requestId;
+      if (result.confidence !== undefined) ok.confidence = result.confidence;
+      if (result.emotion) ok.emotion = result.emotion;
       return ok;
     } catch (error) {
       if (timedOut) return { ok: false, code: 'timeout', message: ASR_TIMEOUT_MESSAGE };

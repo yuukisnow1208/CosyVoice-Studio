@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 
-export type DropdownOpt = { value: string; label: string };
+export type DropdownOpt = { value: string; label: string; disabled?: boolean };
 
 /**
  * Custom single-select dropdown. Replaces the native <select> on the history
@@ -119,8 +119,10 @@ export function Dropdown({ value, options, onChange, ariaLabel, disabled }: {
               type="button"
               role="option"
               aria-selected={o.value === value}
+              aria-disabled={o.disabled || undefined}
+              disabled={o.disabled}
               className={`cs-dd-opt ${o.value === value ? 'sel' : ''}`}
-              onClick={() => { onChange(o.value); setOpen(false); }}
+              onClick={() => { if (o.disabled) return; onChange(o.value); setOpen(false); }}
             >
               <span className="cs-dd-opt-txt">{o.label}</span>
               {o.value === value && <Check size={15} />}

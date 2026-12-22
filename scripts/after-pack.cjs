@@ -56,7 +56,7 @@ exports.default = async function afterPack(context) {
   // pass, which leaves the exe advertising "Electron 33.4.11 / GitHub, Inc."
   // in file properties and Task Manager. Stamp the real identity here.
   const appInfo = context.packager.appInfo;
-  const name = appInfo.productName || 'CosyVoice Studio';
+  const name = appInfo.productName || 'Voice Desktop';
   const ver = (appInfo.version || '0.0.0').split('.').concat(['0', '0', '0']).slice(0, 4).join('.');
   const args = [
     exe,

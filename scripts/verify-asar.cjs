@@ -129,7 +129,7 @@ const icoPath = path.join(root, 'build', 'icon.ico');
 if (fs.existsSync(icoPath)) {
   const ico = fs.readFileSync(icoPath);
   const count = ico.readUInt16LE(4);
-  const appExe = path.join(appDir, 'CosyVoice Studio.exe');
+  const appExe = path.join(appDir, 'Voice Desktop.exe');
   if (fs.existsSync(appExe)) {
     const exe = fs.readFileSync(appExe);
     let embedded = 0;
@@ -145,7 +145,7 @@ if (fs.existsSync(icoPath)) {
     problems.push('app exe missing');
   }
 
-  const setup = path.join(root, releaseDir, `CosyVoice_Studio_${require('../package.json').version}_Beta_Setup.exe`);
+  const setup = path.join(root, releaseDir, `Voice_Desktop_${require('../package.json').version}_Beta_Setup.exe`);
   if (fs.existsSync(setup)) {
     const bytes = fs.readFileSync(setup);
     let hits = 0;

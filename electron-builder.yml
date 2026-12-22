@@ -1,5 +1,5 @@
 appId: com.cosyvoice.studio
-productName: CosyVoice Studio
+productName: Voice Desktop
 directories:
   output: release
 afterPack: scripts/after-pack.cjs
@@ -19,6 +19,8 @@ extraResources:
     to: tray.png
   - from: node_modules/7zip-bin/win/x64/7za.exe
     to: tools/7za.exe
+  - from: shared/providers.json
+    to: providers.json
   - from: backend-stage/server
     to: backend/server
   - from: backend-stage/cosyvoice
@@ -35,7 +37,7 @@ win:
   # true would force a winCodeSign download+extract, which needs symlink rights
   # we don't have here; scripts/after-pack.cjs applies the icon with rcedit instead.
   signAndEditExecutable: false
-  artifactName: CosyVoice_Studio_${version}_Beta_Setup.${ext}
+  artifactName: Voice_Desktop_${version}_Beta_Setup.${ext}
 nsis:
   include: build/installer.nsh
   oneClick: false
@@ -45,11 +47,11 @@ nsis:
   createStartMenuShortcut: true
   # after the wizard finishes, start the new version again
   runAfterFinish: true
-  shortcutName: CosyVoice Studio
+  shortcutName: Voice Desktop
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
   installerHeaderIcon: build/icon.ico
-  artifactName: CosyVoice_Studio_${version}_Beta_Setup.${ext}
+  artifactName: Voice_Desktop_${version}_Beta_Setup.${ext}
   differentialPackage: false
 electronDownload:
   mirror: https://npmmirror.com/mirrors/electron/

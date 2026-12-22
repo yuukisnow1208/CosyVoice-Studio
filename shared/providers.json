@@ -1,0 +1,1191 @@
+{
+  "schema": 1,
+  "asset_repo": "yuukisnow/cosyvoice-studio-env",
+  "cloud": [
+    {
+      "id": "volc",
+      "name": "火山豆包 Seed-TTS 3.0",
+      "short": "火山",
+      "vendor": "火山引擎",
+      "description": "云端语音合成与声音复刻",
+      "capabilities": {
+        "clone": true,
+        "vc": false,
+        "instruct": false,
+        "ssml": false
+      }
+    },
+    {
+      "id": "ali",
+      "name": "阿里云百炼 Qwen-TTS",
+      "short": "百炼",
+      "vendor": "阿里云",
+      "description": "云端语音合成与声音复刻",
+      "capabilities": {
+        "clone": true,
+        "vc": false,
+        "instruct": true,
+        "ssml": true
+      }
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax Speech",
+      "short": "MiniMax",
+      "vendor": "MiniMax",
+      "description": "云端语音合成与声音复刻",
+      "capabilities": {
+        "clone": true,
+        "vc": false,
+        "instruct": false,
+        "ssml": false
+      }
+    }
+  ],
+  "local": [
+    {
+      "id": "cosyvoice",
+      "name": "CosyVoice3",
+      "short": "CosyVoice3",
+      "vendor": "FunAudioLLM",
+      "description": "Fun-CosyVoice3-0.5B，支持语气指令与语音转换",
+      "license": "Apache-2.0（代码）",
+      "sample_rate": 24000,
+      "runtime": "builtin",
+      "adapter": "cosyvoice",
+      "builtin": true,
+      "vocab_dir": "",
+      "languages": [
+        "auto",
+        "zh",
+        "en",
+        "ja",
+        "ko",
+        "de",
+        "es",
+        "fr",
+        "it",
+        "ru"
+      ],
+      "language_options": [
+        {
+          "value": "auto",
+          "label": "自动识别"
+        },
+        {
+          "value": "zh",
+          "label": "中文"
+        },
+        {
+          "value": "en",
+          "label": "英语"
+        },
+        {
+          "value": "ja",
+          "label": "日语"
+        },
+        {
+          "value": "ko",
+          "label": "韩语"
+        },
+        {
+          "value": "de",
+          "label": "德语"
+        },
+        {
+          "value": "es",
+          "label": "西班牙语"
+        },
+        {
+          "value": "fr",
+          "label": "法语"
+        },
+        {
+          "value": "it",
+          "label": "意大利语"
+        },
+        {
+          "value": "ru",
+          "label": "俄语"
+        }
+      ],
+      "variants": [],
+      "default_variant": "",
+      "requires_prompt_text": true,
+      "prompt_max_seconds": 30,
+      "capabilities": {
+        "clone": true,
+        "vc": true,
+        "instruct": true,
+        "tone": true,
+        "inserts": true,
+        "seed": true,
+        "emotion_vector": false,
+        "emotion_text": false,
+        "duration_factor": false,
+        "cross_lingual": true,
+        "pronunciation_control": true,
+        "params": [
+          "speed",
+          "seed",
+          "instruct",
+          "lang",
+          "prompt_lang",
+          "top_k",
+          "flow_steps",
+          "max_ratio",
+          "min_ratio",
+          "text_frontend"
+        ]
+      },
+      "param_schema": [],
+      "assets": {
+        "model": {
+          "type": "repo",
+          "repo": "FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
+          "dir_name": "Fun-CosyVoice3-0.5B-2512",
+          "marker": "cosyvoice3.yaml",
+          "size_label": "精简约 5.4 GB / 完整约 9.1 GB",
+          "variants": [
+            {
+              "id": "lite",
+              "label": "精简"
+            },
+            {
+              "id": "full",
+              "label": "完整"
+            }
+          ]
+        },
+        "env": {
+          "gpu": {
+            "archive": "CosyVoice_Env_GPU.7z",
+            "size_label": "约 2.3 GB"
+          },
+          "cpu": {
+            "archive": "CosyVoice_Env_CPU.7z",
+            "size_label": "约 210 MB"
+          }
+        },
+        "extras": [
+          {
+            "id": "ov",
+            "name": "OpenVINO 模型",
+            "type": "repo",
+            "repo": "snake7gun/Fun-CosyVoice3-0.5B-2512-fp16-ov",
+            "dir_name": "Fun-CosyVoice3-0.5B-2512-ov",
+            "variant": "ov",
+            "size_label": "约 2.7 GB"
+          }
+        ]
+      }
+    },
+    {
+      "id": "index25",
+      "name": "IndexTTS-2.5",
+      "short": "IndexTTS 2.5",
+      "vendor": "IndexTeam",
+      "description": "IndexTeam 最新自回归零样本 TTS，支持情感向量与情感文本控制",
+      "license": "代码 Apache-2.0；模型权重遵循 IndexTeam/IndexTTS-2.5 许可",
+      "sample_rate": 22050,
+      "runtime": "worker",
+      "adapter": "worker",
+      "builtin": false,
+      "worker": "index25_worker.py",
+      "vocab_dir": "index25",
+      "model_layout": "separate",
+      "python_label": "内置 Python 3.10",
+      "languages": [
+        "auto",
+        "zh",
+        "en",
+        "ja",
+        "yue",
+        "es",
+        "ar"
+      ],
+      "language_options": [
+        {
+          "value": "auto",
+          "label": "自动识别"
+        },
+        {
+          "value": "zh",
+          "label": "中文"
+        },
+        {
+          "value": "en",
+          "label": "英语"
+        },
+        {
+          "value": "ja",
+          "label": "日语"
+        },
+        {
+          "value": "yue",
+          "label": "粤语"
+        },
+        {
+          "value": "es",
+          "label": "西班牙语"
+        },
+        {
+          "value": "ar",
+          "label": "阿拉伯语"
+        }
+      ],
+      "variants": [],
+      "default_variant": "",
+      "requires_prompt_text": false,
+      "prompt_max_seconds": 15,
+      "capabilities": {
+        "clone": true,
+        "vc": false,
+        "instruct": false,
+        "tone": false,
+        "inserts": false,
+        "seed": true,
+        "emotion_vector": true,
+        "emotion_text": true,
+        "emotion_audio": true,
+        "duration_factor": true,
+        "pronunciation_control": true,
+        "params": [
+          "seed",
+          "lang",
+          "duration_factor",
+          "emo_alpha",
+          "emo_vector",
+          "emo_audio_prompt",
+          "use_emo_text",
+          "emo_text",
+          "max_text_tokens_per_segment",
+          "interval_silence"
+        ],
+        "vllm": false,
+        "vllm_external": true
+      },
+      "param_schema": [
+        {
+          "key": "lang",
+          "label": "语种",
+          "type": "select",
+          "apiKey": "lang",
+          "default": "auto",
+          "optionsFrom": "language_options",
+          "summary_label": "语种"
+        },
+        {
+          "key": "durationFactor",
+          "label": "时长系数",
+          "type": "slider",
+          "apiKey": "duration_factor",
+          "min": 0.5,
+          "max": 2,
+          "step": 0.05,
+          "default": 1,
+          "format": "times",
+          "summary_label": "时长"
+        },
+        {
+          "key": "emoAlpha",
+          "label": "情感强度",
+          "type": "slider",
+          "apiKey": "emo_alpha",
+          "min": 0,
+          "max": 1,
+          "step": 0.05,
+          "default": 1,
+          "format": "fixed2",
+          "summary_label": "情感强度"
+        },
+        {
+          "key": "emoVector",
+          "label": "情感向量",
+          "type": "emotion_vector",
+          "apiKey": "emo_vector",
+          "default": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "format": "fixed2",
+          "clearLabel": "清零情感向量",
+          "emotions": [
+            {
+              "key": "happy",
+              "label": "高兴"
+            },
+            {
+              "key": "angry",
+              "label": "愤怒"
+            },
+            {
+              "key": "sad",
+              "label": "悲伤"
+            },
+            {
+              "key": "afraid",
+              "label": "恐惧"
+            },
+            {
+              "key": "disgusted",
+              "label": "反感"
+            },
+            {
+              "key": "melancholic",
+              "label": "低落"
+            },
+            {
+              "key": "surprised",
+              "label": "惊讶"
+            },
+            {
+              "key": "calm",
+              "label": "自然"
+            }
+          ],
+          "summary_label": "情感向量"
+        },
+        {
+          "key": "emoAudio",
+          "label": "情感参考音频",
+          "type": "audio_file",
+          "apiKey": "emo_audio_prompt",
+          "default": "",
+          "placeholder": "选择音频文件"
+        },
+        {
+          "key": "emoText",
+          "switchKey": "useEmoText",
+          "label": "情感文本",
+          "type": "emotion_text",
+          "apiKey": "emo_text",
+          "switchApiKey": "use_emo_text",
+          "default": false,
+          "textDefault": "",
+          "maxLength": 300,
+          "placeholder": "例如：带着一点委屈和颤抖的语气",
+          "disabledByVector": "emoVector",
+          "disabledByAudio": "emoAudio",
+          "disabledByWarning": "qwen_emo_missing"
+        },
+        {
+          "key": "maxTokens",
+          "label": "分段字数",
+          "type": "number",
+          "apiKey": "max_text_tokens_per_segment",
+          "min": 40,
+          "max": 220,
+          "step": 10,
+          "default": 120,
+          "summary_label": "分段"
+        },
+        {
+          "key": "intervalSilence",
+          "label": "句间停顿",
+          "type": "slider",
+          "apiKey": "interval_silence",
+          "min": 0,
+          "max": 1000,
+          "step": 50,
+          "default": 0,
+          "format": "ms",
+          "summary_label": "停顿"
+        },
+        {
+          "key": "seed",
+          "label": "随机种子",
+          "type": "seed",
+          "source": "synth",
+          "default": null
+        },
+        {
+          "key": "textFrontend",
+          "label": "文本正则化",
+          "type": "switch",
+          "source": "synth",
+          "default": true
+        }
+      ],
+      "summary_fields": [
+        "lang",
+        "durationFactor",
+        "emoAlpha",
+        "emoVector"
+      ],
+      "requirements": {
+        "source": [
+          "indextts/infer_v2_5.py",
+          "indextts/__init__.py"
+        ],
+        "models": [
+          "config.yaml",
+          "gpt.pth",
+          "s2mel.pth",
+          "codec.pth",
+          "feat1.pt",
+          "feat2.pt",
+          "wav2vec2bert_stats.pt",
+          "multilingual_zh_ja_yue_char_del.tiktoken",
+          "hf_cache/w2v-bert-2.0/config.json",
+          "hf_cache/w2v-bert-2.0/model.safetensors",
+          "hf_cache/semantic_codec_model.safetensors",
+          "hf_cache/campplus_cn_common.bin",
+          "hf_cache/bigvgan/config.json",
+          "hf_cache/bigvgan/bigvgan_generator.pt"
+        ],
+        "warnings": [
+          {
+            "id": "qwen_emo_missing",
+            "files": [
+              "qwen0.6bemo4-merge/config.json",
+              "qwen0.6bemo4-merge/model.safetensors"
+            ]
+          }
+        ]
+      },
+      "assets": {
+        "model": {
+          "type": "archive",
+          "archive": "IndexTTS25_Engine.7z",
+          "size_label": "约 7.2 GB",
+          "upstream": {
+            "repo": "IndexTeam/IndexTTS-2.5",
+            "commit": "39207d91c30899cad1e7c1b9eb678c241f678e55"
+          }
+        },
+        "env": {
+          "gpu": {
+            "archive": "IndexTTS25_Env_GPU.7z",
+            "size_label": "约 2.1 GB"
+          },
+          "cpu": {
+            "archive": "IndexTTS25_Env_CPU.7z",
+            "size_label": "约 316 MB"
+          }
+        },
+        "extras": []
+      },
+      "worker_payload": {
+        "fields": {
+          "lang": {
+            "from": "p.lang",
+            "default": "auto"
+          },
+          "duration_factor": {
+            "from": "p.duration_factor",
+            "default": 1,
+            "type": "float"
+          },
+          "emo_alpha": {
+            "from": "p.emo_alpha",
+            "default": 1,
+            "type": "float"
+          },
+          "emo_vector": {
+            "from": "p.emo_vector"
+          },
+          "use_emo_text": {
+            "from": "p.use_emo_text",
+            "default": false,
+            "type": "bool"
+          },
+          "emo_text": {
+            "from": "p.emo_text",
+            "default": ""
+          },
+          "emo_audio_prompt": {
+            "from": "p.emo_audio_prompt",
+            "default": ""
+          },
+          "max_text_tokens_per_segment": {
+            "from": "p.max_text_tokens_per_segment",
+            "default": 120,
+            "type": "int"
+          },
+          "interval_silence": {
+            "from": "p.interval_silence",
+            "default": 0,
+            "type": "int"
+          },
+          "text_normalization": {
+            "from": "p.text_frontend",
+            "default": true,
+            "type": "bool"
+          }
+        }
+      }
+    },
+    {
+      "id": "gsv5",
+      "name": "GPT-SoVITS V5",
+      "short": "GPT-SoVITS V5",
+      "vendor": "RVC-Boss",
+      "description": "RVC-Boss GPT-SoVITS V5 零样本克隆，输出 48 kHz，克隆需填写参考文本",
+      "license": "代码 MIT；模型权重遵循 RVC-Boss/GPT-SoVITS 说明",
+      "sample_rate": 48000,
+      "runtime": "worker",
+      "adapter": "worker",
+      "builtin": false,
+      "worker": "gsv5_worker.py",
+      "vocab_dir": "gsv5",
+      "model_layout": "embedded",
+      "python_label": "内置 Python 3.12",
+      "languages": [
+        "auto",
+        "zh",
+        "en",
+        "ja",
+        "yue",
+        "ko"
+      ],
+      "language_options": [
+        {
+          "value": "auto",
+          "label": "自动识别"
+        },
+        {
+          "value": "zh",
+          "label": "中文"
+        },
+        {
+          "value": "en",
+          "label": "英语"
+        },
+        {
+          "value": "ja",
+          "label": "日语"
+        },
+        {
+          "value": "yue",
+          "label": "粤语"
+        },
+        {
+          "value": "ko",
+          "label": "韩语"
+        }
+      ],
+      "variants": [
+        {
+          "id": "v5dev",
+          "label": "V5 Dev",
+          "short": "Dev"
+        },
+        {
+          "id": "v5turbo",
+          "label": "V5 Turbo",
+          "short": "Turbo"
+        }
+      ],
+      "default_variant": "v5dev",
+      "requires_prompt_text": true,
+      "prompt_max_seconds": 15,
+      "capabilities": {
+        "clone": true,
+        "vc": false,
+        "instruct": false,
+        "tone": false,
+        "inserts": false,
+        "seed": true,
+        "emotion_vector": false,
+        "emotion_text": false,
+        "duration_factor": false,
+        "params": [
+          "speed",
+          "seed",
+          "lang",
+          "prompt_lang",
+          "variant",
+          "sample_steps",
+          "cfg_rate",
+          "top_k",
+          "top_p",
+          "temperature",
+          "repetition_penalty",
+          "text_split_method",
+          "fragment_interval",
+          "aux_ref_audio_paths"
+        ],
+        "custom_weights": true,
+        "fine_tune": true
+      },
+      "param_schema": [
+        {
+          "key": "lang",
+          "label": "语种",
+          "type": "select",
+          "apiKey": "lang",
+          "default": "auto",
+          "optionsFrom": "language_options",
+          "summary_label": "语种"
+        },
+        {
+          "key": "promptLang",
+          "label": "参考语种",
+          "type": "select",
+          "apiKey": "prompt_lang",
+          "default": "",
+          "options": [
+            {
+              "value": "",
+              "label": "跟随音色"
+            },
+            {
+              "value": "auto",
+              "label": "自动识别"
+            },
+            {
+              "value": "zh",
+              "label": "中文"
+            },
+            {
+              "value": "en",
+              "label": "英语"
+            },
+            {
+              "value": "ja",
+              "label": "日语"
+            },
+            {
+              "value": "yue",
+              "label": "粤语"
+            },
+            {
+              "value": "ko",
+              "label": "韩语"
+            }
+          ],
+          "summary_label": "参考语种"
+        },
+        {
+          "key": "auxRefs",
+          "label": "附加参考音频",
+          "type": "audio_files",
+          "apiKey": "aux_ref_audio_paths",
+          "default": []
+        },
+        {
+          "key": "splitMethod",
+          "label": "切分策略",
+          "type": "select",
+          "apiKey": "text_split_method",
+          "default": "cut1",
+          "options": [
+            {
+              "value": "cut0",
+              "label": "不切分"
+            },
+            {
+              "value": "cut1",
+              "label": "四句一切"
+            },
+            {
+              "value": "cut2",
+              "label": "50 字一切"
+            },
+            {
+              "value": "cut3",
+              "label": "中文句号"
+            },
+            {
+              "value": "cut5",
+              "label": "按标点"
+            }
+          ],
+          "summary_label": "切分"
+        },
+        {
+          "key": "fragmentInterval",
+          "label": "片段间隔",
+          "type": "slider",
+          "apiKey": "fragment_interval",
+          "min": 0,
+          "max": 1,
+          "step": 0.05,
+          "default": 0,
+          "format": "fixed2",
+          "summary_label": "间隔"
+        },
+        {
+          "key": "speed",
+          "label": "语速",
+          "type": "slider",
+          "source": "synth",
+          "min": 0.5,
+          "max": 2,
+          "step": 0.05,
+          "default": 1,
+          "format": "times",
+          "apiKey": "speed"
+        },
+        {
+          "key": "sampleSteps",
+          "label": "采样步数",
+          "type": "number",
+          "apiKey": "sample_steps",
+          "min": 4,
+          "max": 64,
+          "step": 1,
+          "default": null,
+          "nullable": true,
+          "placeholder": "模型默认",
+          "summary_label": "步数"
+        },
+        {
+          "key": "cfgRate",
+          "label": "CFG 系数",
+          "type": "number",
+          "apiKey": "cfg_rate",
+          "min": 0,
+          "max": 3,
+          "step": 0.05,
+          "default": null,
+          "nullable": true,
+          "placeholder": "模型默认",
+          "format": "fixed2",
+          "summary_label": "CFG"
+        },
+        {
+          "key": "topK",
+          "label": "采样 Top-K",
+          "type": "slider",
+          "apiKey": "top_k",
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "default": 15,
+          "summary_label": "Top-K"
+        },
+        {
+          "key": "topP",
+          "label": "核采样 Top-P",
+          "type": "slider",
+          "apiKey": "top_p",
+          "min": 0.05,
+          "max": 1,
+          "step": 0.05,
+          "default": 1,
+          "format": "fixed2"
+        },
+        {
+          "key": "temperature",
+          "label": "温度",
+          "type": "slider",
+          "apiKey": "temperature",
+          "min": 0.05,
+          "max": 2,
+          "step": 0.05,
+          "default": 1,
+          "format": "fixed2"
+        },
+        {
+          "key": "repetitionPenalty",
+          "label": "重复惩罚",
+          "type": "slider",
+          "apiKey": "repetition_penalty",
+          "min": 0.5,
+          "max": 3,
+          "step": 0.05,
+          "default": 1.35,
+          "format": "fixed2"
+        },
+        {
+          "key": "seed",
+          "label": "随机种子",
+          "type": "seed",
+          "source": "synth",
+          "default": null
+        },
+        {
+          "key": "variant",
+          "label": "模型版本",
+          "type": "variant",
+          "default": "v5dev",
+          "optionsFrom": "variants",
+          "summary_label": "模型"
+        }
+      ],
+      "summary_fields": [
+        "lang",
+        "variant",
+        "sampleSteps",
+        "cfgRate",
+        "topK"
+      ],
+      "requirements": {
+        "source": [
+          "GPT_SoVITS/TTS_infer_pack/TTS.py",
+          "GPT_SoVITS/text/G2PWModel",
+          "nltk_data"
+        ],
+        "models": [
+          "GPT_SoVITS/pretrained_models/s1v3.ckpt",
+          "GPT_SoVITS/pretrained_models/gsv-v5-pretrained/vocoder.pth",
+          "GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large/config.json",
+          "GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large/pytorch_model.bin",
+          "GPT_SoVITS/pretrained_models/chinese-hubert-base/config.json",
+          "GPT_SoVITS/pretrained_models/chinese-hubert-base/pytorch_model.bin"
+        ],
+        "variant_models": {
+          "v5dev": [
+            "GPT_SoVITS/pretrained_models/gsv-v5-pretrained/s2Gv5dev.pth"
+          ],
+          "v5turbo": [
+            "GPT_SoVITS/pretrained_models/gsv-v5-pretrained/s2Gv5turbo.pth"
+          ]
+        },
+        "warnings": []
+      },
+      "assets": {
+        "model": {
+          "type": "archive",
+          "archive": "GPT-SoVITS_V5_Engine.7z",
+          "size_label": "约 2.8 GB",
+          "upstream": {
+            "repo": "lj1995/GPT-SoVITS",
+            "commit": "8f8857563c040d542de108a2c18b0425abd6c9c5"
+          }
+        },
+        "env": {
+          "gpu": {
+            "archive": "GPTSoVITS_V5_Env_GPU.7z",
+            "size_label": "约 2.1 GB"
+          },
+          "cpu": {
+            "archive": "GPTSoVITS_V5_Env_CPU.7z",
+            "size_label": "约 282 MB"
+          }
+        },
+        "extras": []
+      },
+      "worker_payload": {
+        "fields": {
+          "text_lang": {
+            "from": "p.lang",
+            "default": "auto"
+          },
+          "speed_factor": {
+            "from": "p.speed",
+            "default": 1,
+            "type": "float"
+          },
+          "variant": {
+            "from": "cfg.variant",
+            "default": "v5dev"
+          },
+          "top_k": {
+            "from": "p.top_k",
+            "default": 15,
+            "type": "int"
+          },
+          "top_p": {
+            "from": "p.top_p",
+            "default": 1,
+            "type": "float"
+          },
+          "temperature": {
+            "from": "p.temperature",
+            "default": 1,
+            "type": "float"
+          },
+          "repetition_penalty": {
+            "from": "p.repetition_penalty",
+            "default": 1.35,
+            "type": "float"
+          },
+          "sample_steps": {
+            "from": "p.sample_steps",
+            "default": null,
+            "nullable": true,
+            "type": "int"
+          },
+          "cfg_rate": {
+            "from": "p.cfg_rate",
+            "default": null,
+            "nullable": true,
+            "type": "float"
+          },
+          "text_split_method": {
+            "from": "p.text_split_method",
+            "default": "cut1"
+          },
+          "fragment_interval": {
+            "from": "p.fragment_interval",
+            "default": 0,
+            "type": "float"
+          },
+          "aux_ref_audio_paths": {
+            "from": "p.aux_ref_audio_paths",
+            "default": []
+          }
+        }
+      }
+    },
+    {
+      "id": "voxcpm",
+      "name": "VoxCPM2",
+      "short": "VoxCPM2",
+      "vendor": "OpenBMB",
+      "description": "OpenBMB VoxCPM2 零样本克隆与自然语言音色/风格控制，输出 48 kHz",
+      "license": "Apache-2.0",
+      "sample_rate": 48000,
+      "runtime": "worker",
+      "adapter": "worker",
+      "builtin": false,
+      "worker": "voxcpm_worker.py",
+      "vocab_dir": "voxcpm",
+      "model_layout": "embedded",
+      "python_label": "内置 Python 3.12",
+      "languages": [
+        "auto",
+        "zh",
+        "en",
+        "ja",
+        "ko",
+        "yue",
+        "es",
+        "fr",
+        "de"
+      ],
+      "language_options": [
+        {
+          "value": "auto",
+          "label": "自动识别"
+        },
+        {
+          "value": "zh",
+          "label": "中文"
+        },
+        {
+          "value": "en",
+          "label": "英语"
+        },
+        {
+          "value": "ja",
+          "label": "日语"
+        },
+        {
+          "value": "ko",
+          "label": "韩语"
+        },
+        {
+          "value": "yue",
+          "label": "粤语"
+        },
+        {
+          "value": "es",
+          "label": "西班牙语"
+        },
+        {
+          "value": "fr",
+          "label": "法语"
+        },
+        {
+          "value": "de",
+          "label": "德语"
+        }
+      ],
+      "variants": [],
+      "default_variant": "",
+      "requires_prompt_text": false,
+      "prompt_max_seconds": 15,
+      "capabilities": {
+        "clone": true,
+        "vc": false,
+        "instruct": false,
+        "tone": false,
+        "inserts": false,
+        "seed": true,
+        "emotion_vector": false,
+        "emotion_text": false,
+        "duration_factor": false,
+        "voice_design": true,
+        "style_text": true,
+        "control": true,
+        "normalize": true,
+        "retry_badcase": true,
+        "denoise": false,
+        "streaming": false,
+        "params": [
+          "mode",
+          "style",
+          "normalize",
+          "retry_badcase",
+          "seed",
+          "cfg_value",
+          "inference_timesteps"
+        ],
+        "lora_weights": true,
+        "fine_tune": false
+      },
+      "param_schema": [
+        {
+          "key": "mode",
+          "label": "合成模式",
+          "type": "select",
+          "apiKey": "mode",
+          "default": "clone",
+          "options": [
+            {
+              "value": "clone",
+              "label": "可控克隆"
+            },
+            {
+              "value": "design",
+              "label": "声音设计"
+            },
+            {
+              "value": "ultimate",
+              "label": "极致克隆"
+            },
+            {
+              "value": "basic",
+              "label": "基础 TTS"
+            }
+          ],
+          "summary_label": "模式"
+        },
+        {
+          "key": "style",
+          "label": "风格描述",
+          "type": "textarea",
+          "apiKey": "style",
+          "default": "",
+          "maxLength": 200,
+          "placeholder": "例如：温柔、低声、带笑意",
+          "disabledByField": "mode",
+          "disabledByValues": [
+            "ultimate",
+            "basic"
+          ]
+        },
+        {
+          "key": "cfgValue",
+          "label": "CFG 系数",
+          "type": "slider",
+          "apiKey": "cfg_value",
+          "min": 1,
+          "max": 3,
+          "step": 0.05,
+          "default": 2,
+          "format": "fixed2",
+          "summary_label": "CFG"
+        },
+        {
+          "key": "inferenceTimesteps",
+          "label": "推理步数",
+          "type": "slider",
+          "apiKey": "inference_timesteps",
+          "min": 4,
+          "max": 30,
+          "step": 1,
+          "default": 10,
+          "summary_label": "步数"
+        },
+        {
+          "key": "normalize",
+          "label": "文本规范化",
+          "type": "switch",
+          "apiKey": "normalize",
+          "default": false
+        },
+        {
+          "key": "retryBadcase",
+          "label": "异常片段重试",
+          "type": "switch",
+          "apiKey": "retry_badcase",
+          "default": true
+        },
+        {
+          "key": "seed",
+          "label": "随机种子",
+          "type": "seed",
+          "source": "synth",
+          "default": null
+        }
+      ],
+      "summary_fields": [
+        "mode",
+        "cfgValue",
+        "inferenceTimesteps"
+      ],
+      "requirements": {
+        "source": [
+          "voxcpm/__init__.py",
+          "voxcpm/core.py",
+          "voxcpm/model/voxcpm2.py"
+        ],
+        "models": [
+          "config.json",
+          "model.safetensors",
+          "audiovae.pth",
+          "tokenizer.json",
+          "tokenizer_config.json",
+          "special_tokens_map.json",
+          "tokenization_voxcpm2.py"
+        ],
+        "warnings": []
+      },
+      "assets": {
+        "model": {
+          "type": "archive",
+          "archive": "VoxCPM2_Engine.7z",
+          "size_label": "约 3.6 GB",
+          "upstream": {
+            "repo": "OpenBMB/VoxCPM2",
+            "commit": "d5f1818d22a8a84a71ad99eed983cb786f33985f"
+          }
+        },
+        "env": {
+          "gpu": {
+            "archive": "VoxCPM2_Env_GPU.7z",
+            "size_label": "约 2.0 GB"
+          },
+          "cpu": {
+            "archive": "VoxCPM2_Env_CPU.7z",
+            "size_label": "约 196 MB"
+          }
+        },
+        "extras": []
+      },
+      "worker_payload": {
+        "fields": {
+          "mode": {
+            "from": "p.mode",
+            "default": "clone"
+          },
+          "style": {
+            "from": "p.style",
+            "default": ""
+          },
+          "cfg_value": {
+            "from": "p.cfg_value",
+            "default": 2,
+            "type": "float"
+          },
+          "inference_timesteps": {
+            "from": "p.inference_timesteps",
+            "default": 10,
+            "type": "int"
+          },
+          "normalize": {
+            "from": "p.normalize",
+            "default": false,
+            "type": "bool"
+          },
+          "retry_badcase": {
+            "from": "p.retry_badcase",
+            "default": true,
+            "type": "bool"
+          }
+        }
+      }
+    }
+  ]
+}

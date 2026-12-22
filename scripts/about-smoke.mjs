@@ -88,7 +88,7 @@ const view = await evaluate(`(() => {
 })()`);
 
 const problems = [];
-if (!view.title.startsWith('CosyVoice Studio')) problems.push('hero title missing: ' + view.title);
+if (!view.title.startsWith('Voice Desktop')) problems.push('hero title missing: ' + view.title);
 if (!view.ver.includes(pkg.version)) problems.push(`hero shows ${view.ver}, package.json is ${pkg.version}`);
 if (view.cards.length !== 4) problems.push('expected 4 detail cards, got ' + view.cards.length);
 for (const key of ['应用版本', '开发者', '许可证', '服务地址', 'CosyVoice3']) {
