@@ -1,15 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioWaveform, Moon, Sun, Minus, Square, X, ChevronDown, Check, Loader2, Download, Cpu, Globe, Pause } from 'lucide-react';
+import { AudioWaveform, Moon, Sun, Minus, Square, X, ChevronDown, ChevronRight, Check, Loader2, Download, Cpu, Globe, Pause } from 'lucide-react';
 import { useStudio } from '../store';
-import { isProviderUsable, providerById, providerDefaultVariant, providerName, providerStateText, providerVariantShort } from '../providers';
+import { LOCAL_PROVIDERS, isProviderUsable, providerById, providerDefaultVariant, providerName, providerStateText, providerVariantShort, titleDeviceText } from '../providers';
 import { ALI_MODELS, MINIMAX_MODELS } from '../cloud/catalog';
+import { cosyModelChoiceView, variantFamilyChoiceView, type CosyChoiceId, type VariantFamilyChoiceView } from '../modelChoices';
 import type { AliModel, MinimaxModel } from '../types';
-
-function modelShortLabel(id: string): string {
-  if (id === 'llm.rl.pt') return 'RL';
-  if (id === 'llm.pt') return 'Base';
-  return id.replace(/^llm[._-]?/, '').replace(/\.(pt|pth|safetensors)$/, '');
-}
 
 /**
  * M3 top app bar. Only app-level concerns live here: identity, the model
@@ -22,8 +17,8 @@ function modelShortLabel(id: string): string {
 export function TitleBar() {
   const {
     theme, toggleTheme, lang, setLang, health, serverOnline, serverPhase,
-    models, modelSwitching, modelError, switchModel,
-    devices, activeDevice, inferEngine,
+    models, modelSwitching, modelError,
+    devices, activeDevice, inferEngine, ovModelDir,
     engine, localEngine, localEngines, setEngine, setLocalEngine,
     localEngineSaving, localEngineError, setLocalEngineConfig,
     cloud, aliParams, minimaxParams, setAliParams, setMinimaxParams,
@@ -31,28 +26,42 @@ export function TitleBar() {
   } = useStudio();
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [flyout, setFlyout] = useState<{ group: string; top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuPanelRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
-  const backendLabel = devices.find((d) => d.id.startsWith('cuda'))?.label.split(' · ')[0] || 'GPU';
-  // OV runs across a device plan (llm / flow), e.g. "NPU / GPU.1" — show the
-  // real plan instead of the generic CPU badge; the torch path keeps cuda/CPU.
-  const ovPlan = inferEngine.startsWith('ov') && activeDevice && activeDevice.toLowerCase() !== 'cpu'
-    ? activeDevice.replace(/\s*\/\s*/g, ' · ') : '';
-  const deviceText = ovPlan ? `${ovPlan} 就绪`
-    : activeDevice === 'cuda' ? `${backendLabel} 就绪` : 'CPU 就绪';
   const booting = !serverOnline && serverPhase === 'starting';
   const offline = !serverOnline && !booting;
+  const bootStateNote = booting ? '后端启动中…' : offline ? '后端离线' : '';
+  const busy = modelSwitching || localEngineSaving;
 
   useEffect(() => {
     window.studio?.win.onMaximized(setMaximized);
   }, []);
 
+  useEffect(() => () => {
+    if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) setFlyout(null);
+  }, [menuOpen]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const close = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setFlyout(null);
+        setMenuOpen(false);
+      }
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFlyout(null);
+        setMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', close);
     document.addEventListener('keydown', onKey);
     return () => {
@@ -61,28 +70,114 @@ export function TitleBar() {
     };
   }, [menuOpen]);
 
-  const current = models.find((m) => m.id === health?.model);
+  const clearFlyoutTimer = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const scheduleFlyoutClose = () => {
+    clearFlyoutTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setFlyout(null);
+    }, 160);
+  };
+
+  const openFlyout = (group: string, row: HTMLElement) => {
+    clearFlyoutTimer();
+    const rowRect = row.getBoundingClientRect();
+    const panelRect = menuPanelRef.current?.getBoundingClientRect();
+    const width = 252;
+    const gap = 8;
+    const margin = 12;
+    let left = (panelRect ? panelRect.right : rowRect.right) + gap;
+    if (left + width > window.innerWidth - margin) {
+      const fallbackLeft = (panelRect ? panelRect.left : rowRect.left) - gap - width;
+      left = fallbackLeft >= margin ? fallbackLeft : Math.max(margin, window.innerWidth - margin - width);
+    }
+    const top = Math.max(margin, Math.min(rowRect.top, window.innerHeight - margin - 238));
+    setFlyout({ group, top, left });
+  };
+
+  const closeMenu = () => {
+    clearFlyoutTimer();
+    setFlyout(null);
+    setMenuOpen(false);
+  };
+
+  const cosyName = providerById('cosyvoice')?.name || 'CosyVoice3';
+  const cosyFamilyActive = engine === 'local' && localEngine === 'cosyvoice';
+  const cosyChoices = cosyModelChoiceView({
+    models,
+    inferEngine,
+    ovModelDir,
+    healthModel: health?.model,
+    familyActive: cosyFamilyActive,
+    online: serverOnline,
+    bootStateNote,
+    busy,
+  });
+  const cosyActive = cosyChoices.options.find((o) => o.active);
+
+  const variantFamilies = new Map<string, VariantFamilyChoiceView>();
+  for (const p of LOCAL_PROVIDERS) {
+    const vf = (p.param_schema || []).find((f) => f.type === 'variant');
+    const vs = p.variants || [];
+    if (!vf || vs.length <= 1) continue;
+    const info = localEngines.find((e) => e.id === p.id);
+    const ready = !!info && isProviderUsable(p.id, info);
+    const stateNote = !info
+      ? (bootStateNote || '状态读取中')
+      : providerStateText(p.id, info)
+        || (info.state === 'loading' ? '加载中' : info.state === 'error' ? '启动失败' : '');
+    variantFamilies.set(p.id, variantFamilyChoiceView({
+      variants: vs,
+      activeVariant: info?.variant || providerDefaultVariant(p.id),
+      familyActive: engine === 'local' && localEngine === p.id,
+      ready,
+      stateNote,
+      online: serverOnline,
+      bootStateNote,
+      busy,
+    }));
+  }
+
   const cloudActive = engine !== 'local';
   const cloudLabel = engine === 'volc' ? '火山引擎' : engine === 'ali' ? '百炼' : engine === 'minimax' ? 'MiniMax' : '';
   const localProvider = providerById(localEngine);
   const localBuiltin = !!localProvider?.builtin;
   const localExt = !cloudActive && !localBuiltin;
+  const localExtInfo = localExt ? localEngines.find((e) => e.id === localEngine) : undefined;
+  const deviceText = titleDeviceText({
+    localExt,
+    extDevice: localExtInfo?.device,
+    devices,
+    activeDevice,
+    inferEngine,
+  });
   const localExtLabel = providerName(localEngine);
   const variantField = (localProvider?.param_schema || []).find((f) => f.type === 'variant');
   const localVariant = localEngines.find((e) => e.id === localEngine)?.variant || providerDefaultVariant(localEngine);
-  const cosyOv = !cloudActive && localBuiltin && inferEngine.startsWith('ov');
   const pillLabel = cloudActive
     ? `云端 · ${cloudLabel}`
-    : cosyOv
-      ? 'OpenVINO · 固定模型'
-      : localExt
-        ? `${localExtLabel} · ${variantField ? providerVariantShort(localEngine, localVariant) : '固定模型'}`
-        : (current ? current.label : (health?.loaded === false ? '模型未加载' : modelShortLabel(health?.model || '')));
-  const busy = modelSwitching || localEngineSaving;
+    : localExt
+      ? `${localExtLabel} · ${variantField ? providerVariantShort(localEngine, localVariant) : '固定模型'}`
+      : cosyActive
+        ? `${cosyName} · ${cosyActive.label}`
+        : booting
+          ? '加载中'
+          : offline
+            ? '本地模型'
+            : health?.loaded === false ? '模型未加载' : cosyName;
+  const localExtProviders = LOCAL_PROVIDERS.filter((p) => !p.builtin);
   const cloudBridge = typeof window !== 'undefined' && !!window.studio?.cloud;
+  const flyoutProvider = flyout ? providerById(flyout.group) : undefined;
+  const flyoutFamily = flyout ? variantFamilies.get(flyout.group) : undefined;
 
-  const pickLocal = async (id: string, variant?: string, model?: string) => {
-    setMenuOpen(false);
+  const pickLocal = async (id: string, variant?: string) => {
+    closeMenu();
     const st = useStudio.getState();
     if (id !== st.localEngine) {
       const ok = await st.setLocalEngine(id);
@@ -93,13 +188,15 @@ export function TitleBar() {
       const curVariant = useStudio.getState().localEngines.find((e) => e.id === id)?.variant || providerDefaultVariant(id);
       if (curVariant !== variant) await useStudio.getState().setLocalEngineConfig(id, { variant });
     }
-    if (model && !useStudio.getState().inferEngine.startsWith('ov')) {
-      if (useStudio.getState().health?.model !== model) await useStudio.getState().switchModel(model);
-    }
+  };
+
+  const pickCosy = async (choice: CosyChoiceId) => {
+    closeMenu();
+    await useStudio.getState().selectCosyChoice(choice, inferEngine.startsWith('ov') ? inferEngine : undefined);
   };
 
   const pickCloud = (provider: 'volc' | 'ali' | 'minimax', model?: AliModel | MinimaxModel) => {
-    setMenuOpen(false);
+    closeMenu();
     setEngine(provider);
     if (provider === 'ali' && model) setAliParams({ model: model as AliModel });
     if (provider === 'minimax' && model) setMinimaxParams({ model: model as MinimaxModel });
@@ -129,87 +226,93 @@ export function TitleBar() {
         <div className="cs-model-wrap" ref={menuRef}>
           <button
             className={`cs-model-pill ${busy ? 'switching' : ''}`}
-            onClick={() => { useStudio.setState({ modelError: null, localEngineError: '' }); setMenuOpen(!menuOpen); }}
+            onClick={() => {
+              useStudio.setState({ modelError: null, localEngineError: '' });
+              clearFlyoutTimer();
+              setFlyout(null);
+              setMenuOpen(!menuOpen);
+            }}
             aria-haspopup="listbox" aria-expanded={menuOpen}
             title="切换模型"
           >
             {busy ? <><Loader2 size={16} className="spin" />切换中…</> : <>{pillLabel}<ChevronDown size={16} /></>}
           </button>
           {menuOpen && (
-            <div className="cs-model-menu" role="listbox" aria-label="模型选择">
+            <div
+              className="cs-model-menu"
+              ref={menuPanelRef}
+              role="listbox"
+              aria-label="模型选择"
+              onScroll={() => { clearFlyoutTimer(); setFlyout(null); }}
+            >
               <div className="cs-model-group-title">本地模型</div>
 
-              {models.length === 0 ? (
-                <div className="cs-model-item disabled">
-                  <span className="cs-model-item-name">CosyVoice3<em>{serverOnline ? '未检测到模型权重' : '后端离线'}</em></span>
-                </div>
-              ) : models.map((m) => {
-                const on = engine === 'local' && localEngine === 'cosyvoice' && health?.model === m.id;
-                const blocked = modelSwitching || m.size_gb === 0 || cosyOv;
-                return (
-                  <button
-                    key={m.id}
-                    role="option"
-                    aria-selected={on}
-                    className={`cs-model-item ${on ? 'active' : ''} ${blocked ? 'missing' : ''}`}
-                    disabled={blocked}
-                    onClick={() => { void pickLocal('cosyvoice', undefined, m.id); }}
-                  >
-                    <span className="cs-model-item-name">
-                      CosyVoice3 · {m.label}
-                      <em className={m.size_gb > 0 ? '' : 'miss'}>
-                        {cosyOv ? 'OpenVINO 固定模型' : m.size_gb > 0 ? `${m.size_gb.toFixed(2)} GB` : '未安装'}
-                      </em>
-                    </span>
-                    {on && <Check size={18} />}
-                  </button>
-                );
-              })}
+              <button
+                className={`cs-model-item cs-model-family ${cosyFamilyActive ? 'active' : ''} ${!cosyChoices.available && !bootStateNote ? 'missing' : ''}`}
+                aria-haspopup="menu"
+                aria-expanded={flyout?.group === 'cosyvoice'}
+                onMouseEnter={(e) => openFlyout('cosyvoice', e.currentTarget)}
+                onMouseLeave={scheduleFlyoutClose}
+                onFocus={(e) => openFlyout('cosyvoice', e.currentTarget)}
+                onClick={(e) => openFlyout('cosyvoice', e.currentTarget)}
+              >
+                <span className="cs-model-item-name">
+                  {cosyName}
+                  <em className={!cosyChoices.available && !bootStateNote ? 'miss' : ''}>{cosyChoices.familySub}</em>
+                </span>
+                <span className="cs-model-item-right">
+                  {cosyFamilyActive && <Check size={18} />}
+                  <ChevronRight size={16} className="cs-model-family-chevron" />
+                </span>
+              </button>
 
-              {localEngines.filter((e) => e.id !== 'cosyvoice').map((e) => {
-                const ready = isProviderUsable(e.id, e);
-                const stateNote = providerStateText(e.id, e)
-                  || (e.state === 'loading' ? '加载中' : e.state === 'error' ? '启动失败' : '');
-                const pv = providerById(e.id);
-                const vf = (pv?.param_schema || []).find((f) => f.type === 'variant');
-                const vs = pv?.variants || [];
-                const activeVariant = e.variant || providerDefaultVariant(e.id);
-                if (vf && vs.length > 1) {
-                  return vs.map((v) => {
-                    const on = engine === 'local' && localEngine === e.id && activeVariant === v.id;
-                    return (
-                      <button
-                        key={`${e.id}:${v.id}`}
-                        role="option"
-                        aria-selected={on}
-                        className={`cs-model-item ${on ? 'active' : ''} ${ready ? '' : 'missing'}`}
-                        disabled={busy || !ready}
-                        onClick={() => { void pickLocal(e.id, v.id); }}
-                      >
-                        <span className="cs-model-item-name">
-                          {e.name} · {v.label || v.id}
-                          <em className={ready ? '' : 'miss'}>{stateNote || '已安装'}</em>
-                        </span>
+              {localExtProviders.map((p) => {
+                const family = variantFamilies.get(p.id);
+                if (family) {
+                  const on = engine === 'local' && localEngine === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      className={`cs-model-item cs-model-family ${on ? 'active' : ''} ${!family.available && !bootStateNote ? 'missing' : ''}`}
+                      aria-haspopup="menu"
+                      aria-expanded={flyout?.group === p.id}
+                      onMouseEnter={(e) => openFlyout(p.id, e.currentTarget)}
+                      onMouseLeave={scheduleFlyoutClose}
+                      onFocus={(e) => openFlyout(p.id, e.currentTarget)}
+                      onClick={(e) => openFlyout(p.id, e.currentTarget)}
+                    >
+                      <span className="cs-model-item-name">
+                        {p.name}
+                        <em className={!family.available && !bootStateNote ? 'miss' : ''}>{family.familySub}</em>
+                      </span>
+                      <span className="cs-model-item-right">
                         {on && <Check size={18} />}
-                      </button>
-                    );
-                  });
+                        <ChevronRight size={16} className="cs-model-family-chevron" />
+                      </span>
+                    </button>
+                  );
                 }
-                const on = engine === 'local' && localEngine === e.id;
+                const e = localEngines.find((x) => x.id === p.id);
+                const ready = !!e && isProviderUsable(p.id, e);
+                const stateNote = !e
+                  ? (bootStateNote || '状态读取中')
+                  : providerStateText(p.id, e)
+                    || (e.state === 'loading' ? '加载中' : e.state === 'error' ? '启动失败' : '');
+                const on = engine === 'local' && localEngine === p.id;
                 return (
                   <button
-                    key={e.id}
+                    key={p.id}
                     role="option"
                     aria-selected={on}
                     className={`cs-model-item ${on ? 'active' : ''} ${ready ? '' : 'missing'}`}
                     disabled={busy || !ready}
                     onClick={() => {
-                      if (on) setMenuOpen(false);
-                      else void pickLocal(e.id);
+                      if (on) closeMenu();
+                      else void pickLocal(p.id);
                     }}
                   >
                     <span className="cs-model-item-name">
-                      {e.name}
+                      {p.name}
                       <em className={ready ? '' : 'miss'}>{stateNote || '固定模型'}</em>
                     </span>
                     {on && <Check size={18} />}
@@ -274,6 +377,70 @@ export function TitleBar() {
               )}
             </div>
           )}
+
+          {menuOpen && flyout?.group === 'cosyvoice' && (
+            <div
+              className="cs-model-submenu"
+              role="menu"
+              aria-label={`${cosyName} 模型`}
+              style={{
+                top: flyout.top,
+                left: flyout.left,
+                maxHeight: Math.max(140, window.innerHeight - flyout.top - 12),
+              }}
+              onMouseEnter={clearFlyoutTimer}
+              onMouseLeave={scheduleFlyoutClose}
+            >
+              {cosyChoices.options.map((o) => (
+                <button
+                  key={o.id}
+                  role="menuitemradio"
+                  aria-checked={o.active}
+                  className={`cs-model-item ${o.active ? 'active' : ''} ${o.disabled ? 'missing' : ''}`}
+                  disabled={o.disabled}
+                  onClick={() => { void pickCosy(o.id); }}
+                >
+                  <span className="cs-model-item-name">
+                    {o.label}
+                    <em className={o.missing ? 'miss' : ''}>{o.sub}</em>
+                  </span>
+                  {o.active && <Check size={18} />}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {menuOpen && flyout && flyoutProvider && flyoutFamily && (
+            <div
+              className="cs-model-submenu"
+              role="menu"
+              aria-label={`${flyoutProvider.name} 模型`}
+              style={{
+                top: flyout.top,
+                left: flyout.left,
+                maxHeight: Math.max(140, window.innerHeight - flyout.top - 12),
+              }}
+              onMouseEnter={clearFlyoutTimer}
+              onMouseLeave={scheduleFlyoutClose}
+            >
+              {flyoutFamily.options.map((o) => (
+                <button
+                  key={o.id}
+                  role="menuitemradio"
+                  aria-checked={o.active}
+                  className={`cs-model-item ${o.active ? 'active' : ''} ${o.disabled ? 'missing' : ''}`}
+                  disabled={o.disabled}
+                  onClick={() => { void pickLocal(flyoutProvider.id, o.id); }}
+                >
+                  <span className="cs-model-item-name">
+                    {o.label}
+                    <em className={o.missing ? 'miss' : ''}>{o.sub}</em>
+                  </span>
+                  {o.active && <Check size={18} />}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {installJob?.minimized && (
@@ -291,8 +458,8 @@ export function TitleBar() {
 
         <button
           className={`cs-gpu ${booting ? 'booting' : offline ? 'offline' : ''}`}
-          onClick={() => useStudio.getState().setView('settings')}
-          title="查看后端状态与诊断"
+          onClick={() => useStudio.getState().openSettings('perf')}
+          title="查看推理性能"
         >
           <span className={`cs-dot ${serverOnline ? 'cs-dot-ok' : booting ? 'cs-dot-warn' : 'cs-dot-bad'}`} />
           {serverOnline ? <><Cpu size={14} />{deviceText}</> : booting ? '后端启动中…' : '后端离线'}

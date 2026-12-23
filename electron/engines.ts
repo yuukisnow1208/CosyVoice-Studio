@@ -66,6 +66,7 @@ export type EnginePatch = {
   variant?: string;
   device?: string;
   qwen_emo?: string;
+  env_kind?: string;
   gpt_weights?: string;
   sovits_weights?: string;
   lora_weights?: string;
@@ -93,6 +94,10 @@ export type EngineStatus = {
   envReady: boolean;
   envKind: EngineEnvState;
   envCompatible: boolean;
+  gpuInstalled: boolean;
+  cpuInstalled: boolean;
+  gpuCompatible?: boolean;
+  cpuCompatible?: boolean;
   missing: string[];
   paths: EnginePaths;
   canUninstall: boolean;
@@ -119,11 +124,26 @@ export function resolveEnginePaths(userDir: string, id: EngineId): EnginePaths {
   const models = provider?.model_layout === 'separate'
     ? (ov.models || path.join(base, 'models'))
     : (ov.models || src);
-  const prebuilt = path.join(base, 'env');
+  const prebuiltCandidates = {
+    gpu: envKindDirStatus(base, id, 'gpu'),
+    cpu: envKindDirStatus(base, id, 'cpu'),
+  } as const;
   let venv: string;
   if (ov.venv) venv = ov.venv;
-  else if (fileExists(path.join(prebuilt, 'python', 'python.exe'))) venv = prebuilt;
-  else venv = path.join(base, 'venv');
+  else {
+    const legacyMeta = readEnvMeta(path.join(base, 'env'));
+    const legacyKind = legacyMeta?.kind === 'gpu' || legacyMeta?.kind === 'cpu' ? legacyMeta.kind : '';
+    const pref = ov.env_kind === 'gpu' || ov.env_kind === 'cpu' ? ov.env_kind : '';
+    const order: EngineEnvKind[] = [];
+    const add = (k: EngineEnvKind) => { if (!order.includes(k)) order.push(k); };
+    if (pref) add(pref);
+    if (!pref && legacyKind) add(legacyKind);
+    add('gpu');
+    add('cpu');
+    const pick = order.find((k) => prebuiltCandidates[k].exists && prebuiltCandidates[k].compatible)
+      || order.find((k) => prebuiltCandidates[k].exists);
+    venv = pick ? prebuiltCandidates[pick].path : path.join(base, 'venv');
+  }
   const defaultPy = (dir: string): string => {
     const standalone = path.join(dir, 'python', 'python.exe');
     return fileExists(standalone) ? standalone : path.join(dir, 'Scripts', 'python.exe');
@@ -164,34 +184,62 @@ function readEnvMeta(dir: string): EngineEnvMeta | null {
   }
 }
 
+function envMetaCompatible(meta: EngineEnvMeta | null, id: EngineId, kind: EngineEnvKind): boolean {
+  return !!meta
+    && meta.engine === id
+    && meta.kind === kind
+    && Number(meta.env_version) >= ENGINE_ENV_VERSION
+    && (!meta.platform || meta.platform === 'win-x64');
+}
+
+function canonicalEnvDir(base: string, kind: EngineEnvKind): string {
+  return path.join(base, `env-${kind}`);
+}
+
+function envKindDirStatus(base: string, id: EngineId, kind: EngineEnvKind): { exists: boolean; compatible: boolean; path: string } {
+  const canonical = canonicalEnvDir(base, kind);
+  if (fileExists(path.join(canonical, 'python', 'python.exe'))) {
+    return { exists: true, compatible: envMetaCompatible(readEnvMeta(canonical), id, kind), path: canonical };
+  }
+  // older builds stored one env at <base>/env; keep reading it until the user
+  // installs or removes that runtime from the new per-kind layout.
+  const legacy = path.join(base, 'env');
+  if (fileExists(path.join(legacy, 'python', 'python.exe'))) {
+    const meta = readEnvMeta(legacy);
+    if (meta?.kind === kind) {
+      return { exists: true, compatible: envMetaCompatible(meta, id, kind), path: legacy };
+    }
+  }
+  return { exists: false, compatible: false, path: canonical };
+}
+
 function engineEnvState(userDir: string, p: EnginePaths): { kind: EngineEnvState; compatible: boolean; ready: boolean } {
   if (!fileExists(p.python)) return { kind: 'none', compatible: false, ready: false };
   const ov = readOverrides(userDir)[p.id] || {};
   if (ov.python || ov.venv) return { kind: 'legacy', compatible: true, ready: true };
-  const prebuilt = path.join(enginesRoot(userDir), p.id, 'env');
-  const prebuiltPrefix = path.resolve(prebuilt) + path.sep;
-  if (!path.resolve(p.python).startsWith(prebuiltPrefix)) {
-    return { kind: 'legacy', compatible: true, ready: true };
-  }
-  const meta = readEnvMeta(prebuilt);
+  const prebuiltDirs = [path.join(p.base, 'env'), path.join(p.base, 'env-gpu'), path.join(p.base, 'env-cpu')];
+  const matched = prebuiltDirs.find((d) => path.resolve(d) === path.resolve(p.venv));
+  if (!matched) return { kind: 'legacy', compatible: true, ready: true };
+  const meta = readEnvMeta(matched);
   const kind: EngineEnvState = meta?.kind === 'gpu' || meta?.kind === 'cpu' ? meta.kind : 'none';
-  const compatible = !!meta
-    && meta.engine === p.id
-    && (meta.kind === 'gpu' || meta.kind === 'cpu')
-    && Number(meta.env_version) >= ENGINE_ENV_VERSION
-    && (!meta.platform || meta.platform === 'win-x64');
+  const compatible = kind !== 'none' && envMetaCompatible(meta, p.id, kind);
   return { kind, compatible, ready: compatible };
 }
 
 export function engineStatus(userDir: string, id: EngineId): EngineStatus {
   const p = resolveEnginePaths(userDir, id);
+  const gpu = envKindDirStatus(p.base, id, 'gpu');
+  const cpu = envKindDirStatus(p.base, id, 'cpu');
   const req = providerById(id)?.requirements || {};
   const missing: string[] = [];
   const need = (label: string, file: string): void => {
     if (!fileExists(file)) missing.push(label);
   };
+  const needExists = (label: string, target: string): void => {
+    if (!fs.existsSync(target)) missing.push(label);
+  };
   for (const rel of (req.source || []) as string[]) {
-    need('src/' + rel, path.join(p.src, rel));
+    needExists('src/' + rel, path.join(p.src, rel));
   }
   for (const rel of (req.models || []) as string[]) {
     need('models/' + rel, path.join(p.models, rel));
@@ -211,6 +259,10 @@ export function engineStatus(userDir: string, id: EngineId): EngineStatus {
     envReady,
     envKind: envReady ? env.kind : 'none',
     envCompatible: env.compatible,
+    gpuInstalled: gpu.exists,
+    cpuInstalled: cpu.exists,
+    gpuCompatible: gpu.exists ? gpu.compatible : undefined,
+    cpuCompatible: cpu.exists ? cpu.compatible : undefined,
     missing,
     paths: p,
     canUninstall: baseAbs.startsWith(root),
@@ -221,13 +273,14 @@ export function configureEngine(userDir: string, id: EngineId, patch: EnginePatc
   const file = path.join(userDir, 'engines.json');
   const doc = readOverrides(userDir);
   const cur: EnginePatch = { ...(doc[id] || {}) };
-  const allowed: (keyof EnginePatch)[] = ['src', 'models', 'python', 'venv', 'variant', 'device', 'qwen_emo', 'gpt_weights', 'sovits_weights', 'lora_weights'];
+  const allowed: (keyof EnginePatch)[] = ['src', 'models', 'python', 'venv', 'variant', 'device', 'qwen_emo', 'env_kind', 'gpt_weights', 'sovits_weights', 'lora_weights'];
   for (const key of allowed) {
     if (!(key in patch)) continue;
     const v = patch[key];
     if (v === undefined || v === null || String(v).trim() === '') delete cur[key];
     else cur[key] = String(v).trim();
   }
+  if (cur.env_kind && cur.env_kind !== 'gpu' && cur.env_kind !== 'cpu') delete cur.env_kind;
   const provider = providerById(id);
   const variants = provider ? providerVariants(provider) : [];
   if (cur.variant && variants.length && !variants.includes(cur.variant)) delete cur.variant;
@@ -248,6 +301,34 @@ export function uninstallEngine(userDir: string, id: EngineId): { ok: boolean; m
     return { ok: false, message: `卸载失败（可能正在被推理进程占用，请先切换到其他引擎或重启应用）：${(e as Error).message}` };
   }
   return { ok: true, message: '引擎文件已卸载' };
+}
+
+export function uninstallEngineEnv(userDir: string, id: EngineId, kind: EngineEnvKind): { ok: boolean; message: string } {
+  const p = resolveEnginePaths(userDir, id);
+  const base = path.resolve(p.base);
+  const root = path.resolve(enginesRoot(userDir)) + path.sep;
+  if (!base.startsWith(root)) return { ok: false, message: '拒绝删除应用数据目录之外的路径' };
+  const targets = [canonicalEnvDir(base, kind)];
+  const legacy = path.join(base, 'env');
+  if (fs.existsSync(legacy)) {
+    const meta = readEnvMeta(legacy);
+    if (meta?.kind === kind) targets.push(legacy);
+  }
+  let removed = false;
+  try {
+    for (const dir of targets) {
+      const abs = path.resolve(dir);
+      if (!abs.startsWith(base + path.sep) || !fs.existsSync(abs)) continue;
+      fs.rmSync(abs, { recursive: true, force: true });
+      removed = true;
+    }
+  } catch (e) {
+    return { ok: false, message: `卸载失败（可能正在被推理进程占用，请先切换到其他引擎）：${(e as Error).message}` };
+  }
+  if (!removed) return { ok: false, message: '该运行环境尚未安装' };
+  const ov = readOverrides(userDir)[id];
+  if (ov?.env_kind === kind) configureEngine(userDir, id, { env_kind: '' });
+  return { ok: true, message: '运行环境已卸载' };
 }
 
 // ---- install pipeline -------------------------------------------------------
@@ -486,7 +567,7 @@ export async function installEngineEnv(
   const dlDir = path.join(base, '.downloads');
   const archive = path.join(dlDir, archiveName);
   const stage = path.join(base, '.env-extract');
-  const dest = path.join(base, 'env');
+  const dest = canonicalEnvDir(base, kind);
   const label = `${meta.name} ${kind === 'gpu' ? 'GPU' : 'CPU'} 运行环境`;
   fs.mkdirSync(base, { recursive: true });
 

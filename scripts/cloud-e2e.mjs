@@ -1722,7 +1722,7 @@ const steps = [
           .find((c) => (c.textContent || '').includes('本次结果'));
         const el = card && card.querySelector('.cloud-note');
         const t = el ? el.textContent || '' : '';
-        return t.includes('云端不支持这些标记') && t.includes('[bored]');
+        return t.includes('不支持这些标记') && t.includes('[bored]');
       })()`, 5000);
       const noteText = await cdp.json(ignoredNoteExpr());
       check('ui-ignored: result card shows the ignored-tags notice', noteAppeared,

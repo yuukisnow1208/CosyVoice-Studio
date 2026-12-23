@@ -218,7 +218,7 @@ export function HistoryPage() {
         showDialog({
           tone: 'warn',
           title: `无法切换到 ${LOCAL_ENGINE_LABELS[target]}`,
-          message: useStudio.getState().localEngineError || '请先在下载管理安装该引擎并完成运行环境配置。',
+          message: useStudio.getState().localEngineError || '请先在 设置 → 下载管理 安装该引擎并完成运行环境配置。',
         });
       }
       return ok;

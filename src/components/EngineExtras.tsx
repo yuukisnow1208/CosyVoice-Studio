@@ -340,31 +340,8 @@ function VoxExtras({ info, saving, apply }: ExtrasProps) {
   );
 }
 
-function IndexExtras() {
-  return (
-    <div className="set-choice">
-      <div className="set-sub">加速</div>
-      <div className="set-row">
-        <div className="set-row-txt">
-          <b>推理后端</b>
-          <span>PyTorch（默认）</span>
-        </div>
-        <div className="set-row-ctl"><span className="st-env-badge">当前</span></div>
-      </div>
-      <div className="set-row">
-        <div className="set-row-txt">
-          <b>vLLM</b>
-          <span>未集成，需按上游独立部署</span>
-        </div>
-        <div className="set-row-ctl"><span className="st-env-badge">外部</span></div>
-      </div>
-    </div>
-  );
-}
-
 export function EngineExtras(props: ExtrasProps) {
   if (props.engineId === 'gsv5') return <GsvExtras {...props} />;
   if (props.engineId === 'voxcpm') return <VoxExtras {...props} />;
-  if (props.engineId === 'index25') return <IndexExtras />;
   return null;
 }

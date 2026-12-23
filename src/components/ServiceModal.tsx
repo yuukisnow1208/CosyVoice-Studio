@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ExternalLink, Server, X } from 'lucide-react';
+import { Server, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { HelpTip } from './HelpTip';
 import { PillTabs } from './PillTabs';
@@ -21,11 +21,10 @@ export function ServiceModal({ tab, onTab, onClose }: {
   onTab: (id: SecId) => void;
   onClose: () => void;
 }) {
-  const { serviceConfig, setServiceConfig, theme } = useStudio();
+  const { serviceConfig, setServiceConfig } = useStudio();
   const [saving, setSaving] = useState(false);
 
   const enabled = serviceConfig?.tts_enabled ?? true;
-  const hasPanel = typeof window !== 'undefined' && !!window.studio?.panel;
   const meta = SECTION_META[tab];
   const MetaIcon = meta.icon;
 
@@ -49,16 +48,8 @@ export function ServiceModal({ tab, onTab, onClose }: {
           <b>对外服务</b>
           <HelpTip
             label="对外服务：查看说明"
-            text="本应用就是一个 TTS 服务端：本机其他程序、局域网设备或公网客户端都可以调用这里的接口。音色与合成参数在「合成」页设定；这里负责把服务安全地开放出去——对外合成接口总开关、本机/局域网地址、API 鉴权、默认音色与接入示例。"
+            text="本应用就是一个 TTS 服务端：本机其他程序、局域网设备或公网客户端都可以调用这里的接口。音色与合成参数在「合成」页设定；这里负责把服务安全地开放出去——对外合成接口总开关、本机/局域网地址、API 鉴权与接入示例。"
           />
-          {hasPanel && (
-            <button
-              className="cs-ghost sm st-detach"
-              onClick={() => void window.studio?.panel.open('stream', tab, { dark: theme === 'dark' })}
-            >
-              <ExternalLink size={16} />独立窗口
-            </button>
-          )}
           <button className="cs-iconbtn" aria-label="关闭" title="关闭" onClick={onClose}>
             <X size={18} />
           </button>

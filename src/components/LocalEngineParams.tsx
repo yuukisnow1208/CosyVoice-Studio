@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Dices, FolderOpen, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { Dropdown } from './Dropdown';
+import { ExpressionPresetRow } from './ExpressionPresetRow';
 import { Switch } from './Switch';
 import {
   fieldOptions, formatParamValue, providerById, providerParamDefaults, providerParamsDirty,
@@ -29,45 +30,55 @@ function SeedRow() {
   const { synthParams, setSynthParams } = useStudio();
   const seed = synthParams.seed;
   return (
-    <Row
-      label="随机种子"
-      value={seed === null ? '每次随机' : String(seed)}
-    >
-      <div className="synth-seed">
-        <input
-          className="synth-input"
-          type="number"
-          min={0}
-          max={99999999}
-          step={1}
-          value={seed ?? ''}
-          placeholder="留空 = 每次随机"
-          aria-label="随机种子"
-          onChange={(e) => {
-            const v = e.target.value;
-            if (v === '') { setSynthParams({ seed: null }); return; }
-            const n = Math.max(0, Math.min(99999999, Math.floor(Number(v) || 0)));
-            setSynthParams({ seed: n });
-          }}
-        />
-        <button
-          className="cs-ghost sm"
-          onClick={() => setSynthParams({ seed: Math.floor(Math.random() * 1e8) })}
-        >
-          <Dices size={16} />掷一个
-        </button>
-        {seed !== null && (
+    <>
+      <Row
+        label="随机种子"
+        value={seed === null ? '每次随机' : String(seed)}
+      >
+        <div className="synth-seed">
+          <input
+            className="synth-input"
+            type="number"
+            min={0}
+            max={99999999}
+            step={1}
+            value={seed ?? ''}
+            placeholder="留空 = 每次随机"
+            aria-label="随机种子"
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === '') { setSynthParams({ seed: null }); return; }
+              const n = Math.max(0, Math.min(99999999, Math.floor(Number(v) || 0)));
+              setSynthParams({ seed: n });
+            }}
+          />
           <button
-            className="cs-iconbtn sm"
-            onClick={() => setSynthParams({ seed: null })}
-            aria-label="清除种子"
-            title="清除种子"
+            className="cs-ghost sm"
+            onClick={() => setSynthParams({ seed: Math.floor(Math.random() * 1e8) })}
           >
-            <X size={16} />
+            <Dices size={16} />掷一个
           </button>
-        )}
+          {seed !== null && (
+            <button
+              className="cs-iconbtn sm"
+              onClick={() => setSynthParams({ seed: null })}
+              aria-label="清除种子"
+              title="清除种子"
+            >
+              <X size={16} />
+            </button>
+          )}
+        </div>
+      </Row>
+      <div className="synth-adv-switch">
+        <Switch
+          on={synthParams.fixedSentenceSeed}
+          onChange={(v) => setSynthParams({ fixedSentenceSeed: v })}
+          label="固定分句种子"
+        />
+        <span><b>固定分句种子</b></span>
       </div>
-    </Row>
+    </>
   );
 }
 
@@ -432,7 +443,7 @@ export function SchemaPanel({ engine, keys, hideFooter, showLongText }: {
   return (
     <>
       <div className="synth-params">
-        {showLongText && (
+        {showLongText && engine === 'voxcpm' && (
           <>
             <Row label="切分长度" value={`${synthParams.sentMinLen} 字`}>
               <input
@@ -441,18 +452,16 @@ export function SchemaPanel({ engine, keys, hideFooter, showLongText }: {
                 onChange={(e) => setSynthParams({ sentMinLen: Number(e.target.value) })}
               />
             </Row>
-            {engine === 'voxcpm' && (
-              <Row
-                label="句间停顿"
-                value={synthParams.sentencePause > 0 ? `${synthParams.sentencePause.toFixed(2)} s` : '自动'}
-              >
-                <input
-                  className="md-slider" type="range" min={0} max={2} step={0.05}
-                  value={synthParams.sentencePause} aria-label="句间停顿"
-                  onChange={(e) => setSynthParams({ sentencePause: Number(e.target.value) })}
-                />
-              </Row>
-            )}
+            <Row
+              label="句间停顿"
+              value={synthParams.sentencePause > 0 ? `${synthParams.sentencePause.toFixed(2)} s` : '自动'}
+            >
+              <input
+                className="md-slider" type="range" min={0} max={2} step={0.05}
+                value={synthParams.sentencePause} aria-label="句间停顿"
+                onChange={(e) => setSynthParams({ sentencePause: Number(e.target.value) })}
+              />
+            </Row>
           </>
         )}
         {fields.map(renderField)}
@@ -498,6 +507,7 @@ export function LocalEngineParamsModal({ engine, onClose }: {
           </button>
         </div>
         <div className="params-modal-body no-chain">
+          <ExpressionPresetRow />
           <SchemaPanel engine={engine} showLongText />
         </div>
       </div>

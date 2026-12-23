@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Power, X } from 'lucide-react';
 import { useStudio } from './store';
 import { themeStyle } from './theme';
-import { initPanelBridge } from './panelSync';
 import { useDomI18n } from './i18n';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
@@ -12,33 +11,20 @@ import { BottomBar } from './components/BottomBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { ClonePage } from './components/ClonePage';
 import { HistoryPage } from './components/HistoryPage';
-import { DownloadsPage } from './components/DownloadsPage';
 import { SettingsPage } from './components/SettingsPage';
 import { AppDialogHost, InstallOverlay, ClosePrompt } from './components/InstallOverlay';
 import { SetupWizard } from './components/SetupWizard';
 import { BootCard } from './components/BootCard';
-import { PanelApp } from './components/Panels';
-import type { PanelKind } from './components/Panels';
 
 /** These pages fit 1280×800 and open overflowing pieces in their own windows.
- *  Everything else (including 下载管理 when an update card adds its notes) scrolls. */
+ *  Everything else (including 设置 when downloads or details add content) scrolls. */
 const NO_SCROLL_VIEWS = new Set(['synth', 'clone']);
 
 /** visual rail order, used to decide whether the next page enters from the right or left */
-const VIEW_ORDER = ['square', 'synth', 'clone', 'history', 'downloads', 'settings'];
-
-function panelRoute(): { kind: PanelKind; section?: string } | null {
-  const raw = window.location.hash.replace(/^#/, '');
-  if (!raw.startsWith('panel=')) return null;
-  const params = new URLSearchParams(raw);
-  const kind = params.get('panel');
-  if (kind !== 'stream') return null;
-  return { kind, section: params.get('section') || undefined };
-}
+const VIEW_ORDER = ['square', 'synth', 'clone', 'history', 'settings'];
 
 export default function App() {
-  const route = panelRoute();
-  return route ? <PanelApp kind={route.kind} section={route.section} /> : <MainApp />;
+  return <MainApp />;
 }
 
 function MainApp() {
@@ -158,10 +144,6 @@ function MainApp() {
     });
   }, []);
 
-  // Relay tone / stream / metrics changes between this window and the small
-  // panel windows opened from 合成 and 对外服务.
-  useEffect(() => initPanelBridge('main'), []);
-
   // Main asks before the first window close; the answer is persisted there.
   useEffect(() => window.studio?.win?.onCloseAsk(() => setCloseAsk(true)), []);
   const answerClose = (action: 'minimize' | 'quit' | 'cancel') => {
@@ -224,9 +206,8 @@ function MainApp() {
             {view === 'synth' && <SynthPage />}
             {view === 'clone' && <ClonePage />}
             {view === 'settings' && <SettingsPage />}
-          {view === 'history' && <HistoryPage />}
-          {view === 'downloads' && <DownloadsPage />}
-        </div>
+            {view === 'history' && <HistoryPage />}
+          </div>
         </main>
         <HistoryDrawer />
       </div>

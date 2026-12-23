@@ -157,6 +157,106 @@ test('volc and ali suggestions map to their fields', () => {
   assert.equal(empty.volcInstructions, undefined);
 });
 
+test('local requests freeze localEngine and voxcpmMode', () => {
+  const base = {
+    text: 'x',
+    engine: 'local',
+    volcParams: { fidelityBoost: false },
+    opts: { preserveWords: true, density: 'medium', extra: '' },
+  };
+  const cosy = polish.buildPolishRequest(base, 'p_1');
+  assert.equal(cosy.localEngine, 'cosyvoice');
+  assert.equal(cosy.voxcpmMode, undefined);
+
+  const i25 = polish.buildPolishRequest({ ...base, localEngine: 'index25' }, 'p_2');
+  assert.equal(i25.localEngine, 'index25');
+  assert.equal(i25.voxcpmMode, undefined);
+
+  const vox = polish.buildPolishRequest(
+    { ...base, localEngine: 'voxcpm', voxcpmMode: 'design' },
+    'p_3',
+  );
+  assert.equal(vox.localEngine, 'voxcpm');
+  assert.equal(vox.voxcpmMode, 'design');
+
+  // unknown local engine falls back to cosyvoice
+  assert.equal(polish.buildPolishRequest({ ...base, localEngine: 'nope' }, 'p_4').localEngine, 'cosyvoice');
+});
+
+test('accept rejects a local model switch', () => {
+  const patch = polish.acceptPatch(ok(), {
+    text: '文本',
+    source: '文本',
+    engine: 'local',
+    localEngine: 'index25',
+    currentEngine: 'local',
+    currentLocalEngine: 'gsv5',
+    chips: [],
+  }, true);
+  assert.deepEqual(patch, { ok: false, message: '引擎已切换，请重新润色' });
+
+  const same = polish.acceptPatch(ok(), {
+    text: '文本',
+    source: '文本',
+    engine: 'local',
+    localEngine: 'index25',
+    currentEngine: 'local',
+    currentLocalEngine: 'index25',
+    chips: [],
+  }, true);
+  assert.equal(same.ok, true);
+});
+
+test('each model maps suggestions to its own field', () => {
+  const r = ok({ instruction: ' 温柔一点 ', chips: ['开心'] });
+  const base = { text: '文本', source: '文本', engine: 'local', chips: [] };
+
+  // IndexTTS / GPT-SoVITS have no instruction or chips: text only
+  for (const localEngine of ['index25', 'gsv5']) {
+    const out = polish.acceptPatch(r, { ...base, localEngine }, true);
+    assert.deepEqual(out, { ok: true, text: r.text, undo: '文本' }, localEngine);
+  }
+
+  // VoxCPM writes the style only in clone/design
+  const vox = polish.acceptPatch(r, { ...base, localEngine: 'voxcpm', voxcpmMode: 'clone' }, true);
+  assert.equal(vox.ok, true);
+  assert.equal(vox.voxcpmStyle, '温柔一点');
+  assert.equal(vox.customInstruct, undefined);
+  assert.equal(vox.chips, undefined);
+  assert.equal(vox.volcInstructions, undefined);
+  assert.equal(vox.aliInstruction, undefined);
+
+  const ultimate = polish.acceptPatch(r, { ...base, localEngine: 'voxcpm', voxcpmMode: 'ultimate' }, true);
+  assert.deepEqual(ultimate, { ok: true, text: r.text, undo: '文本' });
+
+  // switching the live mode to one without style skips the style suggestion
+  const changed = polish.acceptPatch(r, {
+    ...base, localEngine: 'voxcpm', voxcpmMode: 'design', currentVoxcpmMode: 'basic',
+  }, true);
+  assert.deepEqual(changed, { ok: true, text: r.text, undo: '文本' });
+
+  // MiniMax never writes an instruction anywhere
+  const mini = polish.acceptPatch(r, { text: '文本', source: '文本', engine: 'minimax', chips: [] }, true);
+  assert.deepEqual(mini, { ok: true, text: r.text, undo: '文本' });
+
+  // CosyVoice keeps customInstruct + chips
+  const cosy = polish.acceptPatch(r, { ...base, localEngine: 'cosyvoice' }, true);
+  assert.equal(cosy.customInstruct, '温柔一点');
+  assert.deepEqual(cosy.chips, ['开心']);
+  assert.equal(cosy.voxcpmStyle, undefined);
+});
+
+test('preview marks no tags for plain local models', () => {
+  for (const localEngine of ['index25', 'gsv5', 'voxcpm']) {
+    const text = '[breath]前<strong>重</strong>';
+    const segs = polish.segmentsForPreview(text, 'local', false, localEngine);
+    assert.equal(segs.map((s) => s.text).join(''), text, localEngine);
+    assert.ok(segs.every((s) => s.tag === undefined), localEngine);
+  }
+  const cosy = polish.segmentsForPreview('[breath]前', 'local', false, 'cosyvoice');
+  assert.equal(cosy[0].tag.tag, '[breath]');
+});
+
 test('preview segments mark known tags only', () => {
   const segs = polish.segmentsForPreview('[breath]前[1]后', 'local', false);
   assert.deepEqual(segs.map((s) => s.text), ['[breath]', '前', '[1]', '后']);

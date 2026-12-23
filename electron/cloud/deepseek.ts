@@ -12,6 +12,10 @@ import type {
 import { POLISH_EXTRA_MAX, POLISH_MAX_CHARS } from './contract';
 import { CloudError, maskSecret } from './core';
 import { MARKUP, findTags, plainForCompare, sanitizeForEngine, tagsFor } from './markup';
+import {
+  getPolishProfile, normalizeLocalPolishEngine, normalizeVoxcpmMode, voxcpmStyleAllowed,
+} from './profiles';
+import type { PolishProfile } from './profiles';
 
 export const DEEPSEEK_DEFAULT_BASE = 'https://api.deepseek.com';
 
@@ -50,52 +54,66 @@ function kindSemantics(kind: 'control' | 'sound' | 'pair'): string {
   return 'pair，包裹需要重读或笑着说出的词';
 }
 
-/**
- * Build the DeepSeek chat messages. The system prompt lists exactly the
- * vocabulary of `req.target`, the annotation rules and the JSON answer shape;
- * the user message carries the original text between <<<原文 and 原文>>>.
- */
-export function buildPolishMessages(req: PolishRequest): { role: 'system' | 'user'; content: string }[] {
+function densityText(kind: PolishProfile['density'], density: PolishRequest['density']): string {
+  if (kind === 'markup') {
+    return density === 'light'
+      ? '轻（light）：只标出最重要的 1–3 个地方。'
+      : density === 'rich'
+        ? '丰富（rich）：表达力强，但两个标记之间必须有文字，绝不连续出现两个标记。'
+        : '中（medium）：大约每 1–2 句话一个标记。';
+  }
+  if (kind === 'pause') {
+    return density === 'light'
+      ? '轻（light）：只在最重要的 1–3 处调整标点或停顿。'
+      : density === 'rich'
+        ? '丰富（rich）：善用停顿与语气变化，但不要堆叠连续标点。'
+        : '中（medium）：大约每 1–2 句话调整一处停顿或标点。';
+  }
+  return '';
+}
+
+const VOXCPM_MODE_ZH: Record<string, string> = {
+  clone: '克隆模式',
+  design: '声音设计模式',
+  ultimate: '极致克隆模式',
+  basic: '基础克隆模式',
+};
+
+function jsonOnlyTail(example: string, plain = false): string {
+  const instruction = plain ? '' : '整体语气';
+  return `只输出一个 json 对象，不要输出 markdown 代码块或任何解释。json 格式如下：
+{"text":"标注后的文本","instruction":"${instruction}","chips":["标签"],"notes":["说明"]}
+例如：${example}`;
+}
+
+function buildMarkupMessages(req: PolishRequest): { role: 'system' | 'user'; content: string }[] {
+  const profile = getPolishProfile(req.target, req.localEngine);
   const vocabulary = tagsFor(req.target, { volcClosedSet: req.volcClosedSet })
     .map((def) => `- ${def.tag}（${def.zh}；${kindSemantics(def.kind)}）`)
     .join('\n');
 
-  const density =
-    req.density === 'light'
-      ? '轻（light）：只标出最重要的 1–3 个地方。'
-      : req.density === 'rich'
-        ? '丰富（rich）：表达力强，但两个标记之间必须有文字，绝不连续出现两个标记。'
-        : '中（medium）：大约每 1–2 句话一个标记。';
-
+  const density = densityText(profile.density, req.density);
   const preserve = req.preserveWords
     ? '保留原文的每一个字词，不要增删或替换词语；只允许插入标记，以及把标点（，。……！？）调整为更自然的停顿。'
     : '允许轻微的口语化改写，让文本更顺口，但必须保持原意和原语言，不得翻译。';
 
   // The negative example must itself use a sound tag from the target set.
-  const soundExample = req.target === 'local'
+  const soundExample = profile.id === 'cosyvoice'
     ? '[laughter]哈哈哈'
-    : req.target === 'ali'
+    : profile.id === 'ali'
       ? '[laughing]哈哈哈'
-      : req.target === 'minimax'
-        ? '哈哈哈'
-        : '[laughs]哈哈哈';
+      : '[laughs]哈哈哈';
 
   let targetRules: string;
-  if (req.target === 'local') {
+  if (profile.id === 'cosyvoice') {
     const chips = MARKUP.localChips.map((c) => `${c.label}(${c.group})`).join('、');
     targetRules = [
-      '本地引擎：用 <strong>…</strong> 包裹 1–4 个需要重读的关键字，例如 <strong>重点</strong>。',
+      'CosyVoice3：用 <strong>…</strong> 包裹 1–4 个需要重读的关键字，例如 <strong>重点</strong>。',
       '在长句的停顿处使用 [breath]。不要使用 [noise]。',
       `chips 只能从这些标签里选，最多 3 个，每组最多 1 个，每个标签必须原样照抄：${chips}。`,
     ].join('\n');
-  } else if (req.target === 'minimax') {
-    targetRules = [
-      'MiniMax 不支持任何内联标记，也不要输出 [标签] 或 <标签>。',
-      '只通过标点和自然的口语措辞表达停顿与语气；情绪由合成参数控制。',
-      'chips 必须为 []，instruction 必须为空字符串。',
-    ].join('\n');
   } else {
-    const engineName = req.target === 'volc' ? '火山引擎' : '阿里百炼';
+    const engineName = profile.id === 'volc' ? '火山引擎' : '阿里百炼';
     targetRules = [
       `${engineName}没有词级重读标记。需要强调时，在短语前放一个 control 标记，并配合标点。`,
       '每个段落或每次情绪转折的开头都放一个 control 标记。',
@@ -105,20 +123,11 @@ export function buildPolishMessages(req: PolishRequest): { role: 'system' | 'use
 
   // Example tags must come from the target vocabulary so the prompt does not
   // contradict its own "use only the listed tags" rule.
-  let example: string;
-  if (req.target === 'local') {
-    example = '{"text":"[breath]今天<strong>真的</strong>太开心了！","instruction":"轻松愉快","chips":["开心"],"notes":["强调「真的」","长句开头换气"]}';
-  } else if (req.target === 'ali') {
-    example = '{"text":"[sad]原以为这次没机会了。[excited]刚收到通知，我们入选了！","instruction":"先低落，后惊喜","chips":[],"notes":["两个情绪转折各放一个 control 标记"]}';
-  } else if (req.target === 'minimax') {
-    example = '{"text":"原以为这次没机会了。刚收到通知，我们入选了！","instruction":"","chips":[],"notes":["用句号把情绪转折分开"]}';
-  } else {
-    example = '{"text":"[sad]原以为这次没机会了。[happy]刚收到通知，我们入选了！","instruction":"先低落，后惊喜","chips":[],"notes":["两个情绪转折各放一个 control 标记"]}';
-  }
-
-  const rule4 = req.target === 'minimax'
-    ? '不要在文字里写"哈哈哈""唉"之类的拟声词，语气由标点与合成参数决定。'
-    : `不要在文字里重复声音，例如 ${soundExample} 是错的（声音由标记本身发出，不要再写拟声词）。`;
+  const example = profile.id === 'cosyvoice'
+    ? '{"text":"[breath]今天<strong>真的</strong>太开心了！","instruction":"轻松愉快","chips":["开心"],"notes":["强调「真的」","长句开头换气"]}'
+    : profile.id === 'ali'
+      ? '{"text":"[sad]原以为这次没机会了。[excited]刚收到通知，我们入选了！","instruction":"先低落，后惊喜","chips":[],"notes":["两个情绪转折各放一个 control 标记"]}'
+      : '{"text":"[sad]原以为这次没机会了。[happy]刚收到通知，我们入选了！","instruction":"先低落，后惊喜","chips":[],"notes":["两个情绪转折各放一个 control 标记"]}';
 
   const system = `你是一位资深配音导演，也是 TTS 文本标注师。你的目标是：在文本中标出说话人需要强调、笑、叹气、换气、停顿或情绪转折的位置，让语音引擎读得自然、有表现力。
 
@@ -134,27 +143,128 @@ ${vocabulary}
 1. 只使用上面列出的标记，一字不差；不要自创标记，不要翻译标记。
 2. 保留原文中已有的有效标记。
 3. 不要翻译原文。
-4. ${rule4}
+4. 不要在文字里重复声音，例如 ${soundExample} 是错的（声音由标记本身发出，不要再写拟声词）。
 5. ${preserve}
 6. 标记密度：${density}
 7. ${targetRules}
 8. instruction：用不超过 40 个汉字描述整体语气；没有就输出空字符串 ""。
 9. notes：最多 5 条中文说明，每条不超过 40 个汉字，说明标了什么、为什么。
 
-只输出一个 json 对象，不要输出 markdown 代码块或任何解释。json 格式如下：
-{"text":"标注后的文本","instruction":"整体语气","chips":["标签"],"notes":["说明"]}
-例如：${example}`;
+${jsonOnlyTail(example)}`;
 
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: userContent(req) },
+  ];
+}
+
+function buildPlainMessages(req: PolishRequest): { role: 'system' | 'user'; content: string }[] {
+  const profile = getPolishProfile(req.target, req.localEngine);
+  const voxcpmMode = normalizeVoxcpmMode(req.voxcpmMode);
+  const density = densityText(profile.density, req.density);
+  const preserve = req.preserveWords
+    ? '保留原文的每一个字词，不要增删或替换词语；只允许调整标点（，。……！？、；：）和停顿，让朗读更自然。'
+    : '允许轻微的口语化改写，让文本更顺口，但必须保持原意和原语言，不得翻译。';
+
+  const isIndex25 = profile.id === 'index25';
+  const isGsv5 = profile.id === 'gsv5';
+  const isVoxcpm = profile.id === 'voxcpm';
+  const isMinimax = profile.id === 'minimax';
+
+  const engineLine = isIndex25
+    ? '当前引擎：IndexTTS-2.5。'
+    : isGsv5
+      ? '当前引擎：GPT-SoVITS V5。'
+      : isVoxcpm
+        ? `当前引擎：VoxCPM2（${VOXCPM_MODE_ZH[voxcpmMode] || voxcpmMode}）。`
+        : '当前引擎：MiniMax Speech。';
+
+  const markupWarning = isMinimax
+    ? 'MiniMax 不支持任何内联标记：任何 [xx] 或 <xx> 形式的标记都不受支持，也不要输出舞台提示、括号注释或拟声词。情绪由合成参数控制，文字只通过标点和自然的口语措辞表达停顿与语气。'
+    : isVoxcpm
+      ? 'VoxCPM2 不支持任何内联标记：<strong>、[breath]、[happy] 之类的尖括号或方括号标记会被当作普通文字直接读出来。因此 text 中绝对不能出现任何标记、舞台提示、括号注释或拟声词。'
+      : isIndex25
+        ? 'IndexTTS-2.5 不支持任何内联标记：<strong>、[breath]、[happy] 之类的尖括号或方括号标记会被当作普通文字直接读出来。因此 text 中绝对不能出现任何标记、舞台提示、括号注释或拟声词。'
+        : 'GPT-SoVITS V5 不支持任何内联标记：<strong>、[breath]、[happy] 之类的尖括号或方括号标记会被当作普通文字直接读出来。因此 text 中绝对不能出现任何标记、舞台提示、括号注释或拟声词。';
+
+  const rules: string[] = [
+    '只输出纯文本，不要输出任何 [xx]、<xx> 形式的标记。',
+  ];
+  if (isIndex25) {
+    rules.push('保留原文中已有的 [1]、[注] 等非标记方括号内容，以及 <词|拼音> 形式的发音标注（不要修改或新增）。');
+  } else if (isMinimax) {
+    rules.push('保留原文中已有的 [1]、[注] 等非标记方括号内容。');
+  } else {
+    rules.push('保留原文中已有的 [1]、[注] 等非标记方括号内容。');
+  }
+  rules.push('不要翻译原文。');
+  rules.push(
+    isMinimax
+      ? '不要在文字里写"哈哈哈""唉"之类的拟声词，语气由标点与合成参数决定。'
+      : '不要在文字里写"哈哈哈""唉"之类的拟声词，语气由标点和措辞决定。',
+  );
+  rules.push(preserve);
+  if (density) rules.push(`停顿密度：${density}`);
+  if (isVoxcpm) {
+    if (voxcpmStyleAllowed(voxcpmMode)) {
+      rules.push(voxcpmMode === 'design'
+        ? 'instruction：用一句不超过 40 个汉字的自然语言描述想要的音色与风格（例如「温柔、语速稍慢，带一点笑意」），声音设计模式必须填写；chips 必须为 []。'
+        : 'instruction：可选，用一句不超过 40 个汉字描述整体风格或情绪（例如「温柔、语速稍慢，带一点笑意」）；没有就输出空字符串 ""。chips 必须为 []。');
+    } else {
+      rules.push('当前模式不支持风格指令，instruction 必须为空字符串 ""；chips 必须为 []。');
+    }
+  } else {
+    rules.push('只调整标点、停顿和措辞，不要加舞台说明；chips 必须为 []，instruction 必须为空字符串 ""。');
+  }
+  rules.push('notes：最多 5 条中文说明，每条不超过 40 个汉字，说明改了哪些标点或措辞、为什么。');
+
+  let example: string;
+  if (isVoxcpm) {
+    const style = voxcpmStyleAllowed(voxcpmMode) ? '先低沉克制，后惊喜上扬' : '';
+    example = `{"text":"原以为这次没机会了……刚收到通知，我们入选了！","instruction":"${style}","chips":[],"notes":["用省略号和感叹号表达情绪转折"]}`;
+  } else if (isIndex25) {
+    example = '{"text":"原以为这次没机会了……刚收到通知，我们入选了！","instruction":"","chips":[],"notes":["用省略号和感叹号表达情绪转折"]}';
+  } else if (isGsv5) {
+    example = '{"text":"原以为这次没机会了，没想到……刚收到通知，我们入选了！","instruction":"","chips":[],"notes":["用逗号和省略号把语气转折顿开"]}';
+  } else {
+    example = '{"text":"原以为这次没机会了。刚收到通知，我们入选了！","instruction":"","chips":[],"notes":["用句号把情绪转折分开"]}';
+  }
+
+  const system = `你是一位资深配音导演，也是 TTS 文本润色师。你的目标是：只通过标点、停顿和自然的口语措辞让语音引擎读得自然、有表现力。
+
+${engineLine}
+${markupWarning}
+
+规则：
+${rules.map((line, i) => `${i + 1}. ${line}`).join('\n')}
+
+${jsonOnlyTail(example, true)}`;
+
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: userContent(req) },
+  ];
+}
+
+function userContent(req: PolishRequest): string {
   const userLines: string[] = [];
   if (req.extra) userLines.push(`补充要求：${req.extra}`);
   userLines.push('<<<原文');
   userLines.push(req.text);
   userLines.push('原文>>>');
+  return userLines.join('\n');
+}
 
-  return [
-    { role: 'system', content: system },
-    { role: 'user', content: userLines.join('\n') },
-  ];
+/**
+ * Build the DeepSeek chat messages. The system prompt follows the profile of
+ * `req.target` (+ `localEngine` for local models): only CosyVoice3 gets a
+ * markup vocabulary; every other local model is told explicitly that inline
+ * markup would be read aloud. The user message carries the original text
+ * between <<<原文 and 原文>>>.
+ */
+export function buildPolishMessages(req: PolishRequest): { role: 'system' | 'user'; content: string }[] {
+  const profile = getPolishProfile(req.target, req.localEngine);
+  return profile.markup ? buildMarkupMessages(req) : buildPlainMessages(req);
 }
 
 // ---------------------------------------------------------------- parsing
@@ -197,9 +307,13 @@ function dropUnmatchedPairs(text: string): string {
 }
 
 /** Tokens the target engine accepts, with pair tags split into open and close. */
-function supportedTokenSet(target: PolishRequest['target'], volcClosedSet: boolean): Set<string> {
+function supportedTokenSet(
+  target: PolishRequest['target'],
+  volcClosedSet: boolean,
+  localEngine: string,
+): Set<string> {
   const set = new Set<string>();
-  for (const def of tagsFor(target, { volcClosedSet })) {
+  for (const def of tagsFor(target, { volcClosedSet, localEngine })) {
     if (def.kind === 'pair') {
       const match = /^<([A-Za-z]+)><\/\1>$/.exec(def.tag);
       if (match) {
@@ -222,10 +336,8 @@ function supportedTokenSet(target: PolishRequest['target'], volcClosedSet: boole
 function dropInventedTags(
   text: string,
   sourceText: string,
-  target: PolishRequest['target'],
-  volcClosedSet: boolean,
+  supported: Set<string>,
 ): { text: string; removed: string[] } {
-  const supported = supportedTokenSet(target, volcClosedSet);
   const removed: string[] = [];
   const seen = new Set<string>();
   let out = '';
@@ -265,24 +377,30 @@ export function parsePolishOutput(raw: string, req: PolishRequest, model: string
   const inputText = String(req?.text ?? '');
   const target = req?.target;
   const volcClosedSet = req?.volcClosedSet === true;
+  const profile = getPolishProfile(target, req?.localEngine);
+  const localEngine = profile.target === 'local'
+    ? normalizeLocalPolishEngine(profile.localEngine)
+    : undefined;
+  const voxcpmMode = normalizeVoxcpmMode(req?.voxcpmMode);
 
   const obj = parsed as Record<string, unknown>;
   const rawText = obj.text;
   if (typeof rawText !== 'string' || rawText.length === 0) return badOutput();
   if (rawText.length > 3 * inputText.length + 2000) return badOutput();
 
-  const sanitized = sanitizeForEngine(rawText, target, { volcClosedSet });
+  const sanitized = sanitizeForEngine(rawText, target, { volcClosedSet, localEngine });
   let text = sanitized.text;
   const removedTags = [...sanitized.ignored];
-  const invented = dropInventedTags(text, inputText, target, volcClosedSet);
+  const supported = supportedTokenSet(target, volcClosedSet, localEngine ?? '');
+  const invented = dropInventedTags(text, inputText, supported);
   text = invented.text;
   for (const token of invented.removed) {
     if (!removedTags.includes(token)) removedTags.push(token);
   }
-  if (target === 'local') text = dropUnmatchedPairs(text);
+  if (profile.id === 'cosyvoice') text = dropUnmatchedPairs(text);
 
   let chips: string[] = [];
-  if (target === 'local' && Array.isArray(obj.chips)) {
+  if (profile.chips && Array.isArray(obj.chips)) {
     const groups = new Set<string>();
     for (const value of obj.chips) {
       if (typeof value !== 'string') continue;
@@ -294,7 +412,13 @@ export function parsePolishOutput(raw: string, req: PolishRequest, model: string
     }
   }
 
-  const instruction = typeof obj.instruction === 'string' ? obj.instruction.trim().slice(0, 60) : '';
+  const instructionUsable =
+    profile.instruction !== 'none' &&
+    (profile.instruction !== 'style' || voxcpmStyleAllowed(voxcpmMode));
+  const instruction =
+    instructionUsable && typeof obj.instruction === 'string'
+      ? obj.instruction.trim().slice(0, 60)
+      : '';
   const notes = Array.isArray(obj.notes)
     ? obj.notes
         .filter((n): n is string => typeof n === 'string')

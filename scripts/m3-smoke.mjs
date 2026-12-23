@@ -97,7 +97,7 @@ const seed = await evaluate(`(() => {
       { id: 'torch', label: 'PyTorch', hint: '使用 NVIDIA 独显（CUDA）加速，速度最快', available: true, reason: '' },
       { id: 'openvino', label: 'OpenVINO', hint: '使用核显或 CPU，不占用独显', available: false, reason: '需要下载 OpenVINO 模型（2.7 GB）' },
     ],
-    devices: [{ id: 'auto', label: '自动选择', available: true }, { id: 'cuda:0', label: 'GPU 0', name: 'NVIDIA RTX 4070', available: true }],
+    devices: [{ id: 'cuda:0', label: 'CUDA · 8 GB', name: 'NVIDIA RTX 4070', available: true }, { id: 'cpu', label: 'CPU', available: true }, { id: 'auto', label: '自动选择', available: true }],
     activeDevice: 'cuda', devicePref: 'auto', resident: 'cuda', keepMode: 'always',
     sysInfo: { os: 'Windows 11', cpu: { name: 'AMD Ryzen 7', cores: 16 }, ram_gb: 32, gpus: [{ index: 0, name: 'NVIDIA RTX 4070', vram_gb: 8, vram_used_gb: 6, vram_total_gb: 8, util_pct: 35 }], driver: '560.94', cuda_runtime: '12.1', rocm: '', pytorch: '2.5.1+cu121', onnxruntime: '1.19', torch_alloc_gb: 5.4 },
     serviceConfig: { tts_enabled: true, listen: 'local', port: 51701, configured_port: 51701, restart_required: false, auth_enabled: false, default_voice_id: '', urls: { local: 'http://127.0.0.1:51701', lan: '', lan_ip: '192.168.1.5' }, gen_defaults: { stream: true, speed: 1.0, top_k: 25, flow_steps: 10, max_ratio: 20, min_ratio: 2, sent_min_len: 18, text_frontend: true } },
@@ -652,12 +652,12 @@ const service = await evaluate(`(() => {
     })(),
   };
 })()`);
-const wantTiles = ['API 入口', 'API 鉴权', '服务配置', '接入示例', '运行指标'];
+const wantTiles = ['API 入口', 'API 鉴权', '接入示例', '运行指标'];
 if (!service.opened) problems.push('service dialog did not open from the synth quick entry');
 if (service.role !== 'dialog' || !service.masked) problems.push('service dialog is not a masked modal: ' + JSON.stringify({ role: service.role, masked: service.masked }));
 if (service.view !== 'synth') problems.push('service dialog should live over 合成, got view ' + service.view);
 if (JSON.stringify(service.titles) !== JSON.stringify(wantTiles))
-  problems.push('service dialog should show exactly the five pill tabs: ' + service.titles);
+  problems.push('service dialog should show exactly the four pill tabs: ' + service.titles);
 if (service.tiles) problems.push('old service tiles are still rendered');
 if (service.oldSecs) problems.push('old accordion sections are still rendered');
 if (service.dialogTitle !== '对外服务') problems.push('service dialog header title missing: ' + service.dialogTitle);
@@ -680,7 +680,7 @@ shots.push(await shot('33-m3-service.png'));
 
 // tab switch: same slide indicator moved, form content swapped in place
 const firstMark = await evaluate(`document.querySelector('.st-tabs-mark')?.style.transform || ''`);
-await evaluate(`(() => { [...document.querySelectorAll('.st-tab')].find((t) => t.textContent.includes('服务配置'))?.click(); return true; })()`, true);
+await evaluate(`(() => { [...document.querySelectorAll('.st-tab')].find((t) => t.textContent.includes('API 鉴权'))?.click(); return true; })()`, true);
 await sleep(550);
 const serviceTab = await evaluate(`(() => {
   const body = document.querySelector('.st-service-body');
@@ -691,10 +691,10 @@ const serviceTab = await evaluate(`(() => {
     bodyOver: body ? body.scrollHeight - body.clientHeight : -1,
   };
 })()`);
-if (serviceTab.head !== '服务配置') problems.push('service tab switch did not change the card header: ' + serviceTab.head);
-if (!serviceTab.bodyText.includes('默认音色')) problems.push('service config tab did not show its own form');
+if (serviceTab.head !== 'API 鉴权') problems.push('service tab switch did not change the card header: ' + serviceTab.head);
+if (!serviceTab.bodyText.includes('启用 API Key')) problems.push('auth tab did not show its own form');
 if (serviceTab.mark === firstMark) problems.push('service tab marker did not travel to the new tab');
-if (serviceTab.bodyOver > 2) problems.push('service config form overflows its card: ' + serviceTab.bodyOver);
+if (serviceTab.bodyOver > 2) problems.push('auth form overflows its card: ' + serviceTab.bodyOver);
 shots.push(await shot('33b-m3-service-config.png'));
 
 // close returns to the composer (the synth page stays mounted behind the mask)
@@ -714,6 +714,17 @@ const clone = await evaluate(`(() => ({
 if (clone.steps.length !== 3) problems.push('clone stepper is not labelled 3 steps: ' + clone.steps);
 if (clone.modes.length !== 2) problems.push('clone page lost its local/cloud mode switch: ' + clone.modes);
 shots.push(await shot('34-m3-clone.png'));
+
+// titlebar device button jumps straight to the inference performance sub-page
+await evaluate(`(() => { window.__cosy.getState().setView('square'); return true; })()`, true);
+await sleep(300);
+await evaluate(`(() => { document.querySelector('.cs-gpu')?.click(); return true; })()`, true);
+await sleep(400);
+const titleJump = await evaluate(`(() => ({
+  active: document.querySelector('.st-tabs .st-tab.on')?.textContent.trim() || '',
+  perf: !!document.querySelector('.set-modes .set-mode'),
+}))()`);
+if (titleJump.active !== '推理性能' || !titleJump.perf) problems.push('titlebar device button did not open 推理性能: ' + JSON.stringify(titleJump));
 
 // settings page
 await evaluate(`(() => { window.__cosy.getState().setView('settings'); return true; })()`, true);

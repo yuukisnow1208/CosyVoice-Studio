@@ -13,6 +13,9 @@ import type {
 } from '../../electron/cloud/contract';
 import { POLISH_EXTRA_MAX } from '../../electron/cloud/contract';
 import { findTags, tagsFor } from '../../electron/cloud/markup';
+import {
+  getPolishProfile, normalizeLocalPolishEngine, normalizeVoxcpmMode, voxcpmStyleAllowed,
+} from '../../electron/cloud/profiles';
 import { INSTRUCT_CHIPS } from '../types';
 
 /** The three knobs under the polish button, persisted as cosy-polish-opts. */
@@ -27,14 +30,19 @@ export interface PolishRequestSource {
   engine: TtsEngineId;
   volcParams: VolcParams;
   opts: PolishOpts;
+  /** target === 'local': the local model selected in the composer */
+  localEngine?: string;
+  /** target === 'local' & voxcpm: the synthesis mode selected in the composer */
+  voxcpmMode?: string;
 }
 
 /**
  * Build the IPC request. The closed set is a volc-only concept and follows the
- * current fidelity_boost switch; other engines always send false.
+ * current fidelity_boost switch; other engines always send false. Local
+ * requests freeze which local model (and VoxCPM mode) the polish runs for.
  */
 export function buildPolishRequest(s: PolishRequestSource, reqId: string): PolishRequest {
-  return {
+  const base: PolishRequest = {
     reqId,
     text: s.text,
     target: s.engine,
@@ -43,6 +51,12 @@ export function buildPolishRequest(s: PolishRequestSource, reqId: string): Polis
     extra: s.opts.extra.slice(0, POLISH_EXTRA_MAX),
     volcClosedSet: s.engine === 'volc' && s.volcParams.fidelityBoost === true,
   };
+  if (s.engine === 'local') {
+    const localEngine = normalizeLocalPolishEngine(s.localEngine);
+    base.localEngine = localEngine;
+    if (localEngine === 'voxcpm') base.voxcpmMode = normalizeVoxcpmMode(s.voxcpmMode);
+  }
+  return base;
 }
 
 export interface AcceptState {
@@ -55,6 +69,14 @@ export interface AcceptState {
   /** the engine selected in the composer now; when it no longer matches the
    *  run's frozen target, applying would write another engine's markup */
   currentEngine?: TtsEngineId;
+  /** local model frozen when the polish started */
+  localEngine?: string;
+  /** local model selected now (only compared when engine === 'local') */
+  currentLocalEngine?: string;
+  /** VoxCPM mode frozen when the polish started */
+  voxcpmMode?: string;
+  /** VoxCPM mode selected now; a style is only applied if the current mode still accepts it */
+  currentVoxcpmMode?: string;
 }
 
 export type AcceptResult =
@@ -66,6 +88,7 @@ export type AcceptResult =
     customInstruct?: string;
     volcInstructions?: string;
     aliInstruction?: string;
+    voxcpmStyle?: string;
   }
   | { ok: false; message: string };
 
@@ -111,6 +134,14 @@ export function acceptPatch(r: PolishOk, s: AcceptState, applySuggestions: boole
   if (s.currentEngine !== undefined && s.currentEngine !== s.engine) {
     return { ok: false, message: ENGINE_SWITCHED_MESSAGE };
   }
+  const frozenLocal = normalizeLocalPolishEngine(s.localEngine);
+  if (
+    s.engine === 'local' &&
+    s.currentLocalEngine !== undefined &&
+    normalizeLocalPolishEngine(s.currentLocalEngine) !== frozenLocal
+  ) {
+    return { ok: false, message: ENGINE_SWITCHED_MESSAGE };
+  }
   if (s.text !== s.source) return { ok: false, message: STALE_MESSAGE };
 
   const out: Extract<AcceptResult, { ok: true }> = {
@@ -120,14 +151,23 @@ export function acceptPatch(r: PolishOk, s: AcceptState, applySuggestions: boole
   };
   if (!applySuggestions) return out;
 
+  const profile = getPolishProfile(s.engine, s.localEngine);
   const instruction = r.instruction.trim();
-  if (s.engine === 'local') {
+  if (profile.instruction === 'custom') {
     if (instruction) out.customInstruct = instruction;
+  } else if (profile.instruction === 'volc') {
+    if (instruction) out.volcInstructions = instruction;
+  } else if (profile.instruction === 'ali') {
+    if (instruction) out.aliInstruction = instruction;
+  } else if (profile.instruction === 'style') {
+    const currentAllows = s.currentVoxcpmMode === undefined || voxcpmStyleAllowed(s.currentVoxcpmMode);
+    if (instruction && voxcpmStyleAllowed(s.voxcpmMode) && currentAllows) {
+      out.voxcpmStyle = instruction;
+    }
+  }
+  if (profile.chips) {
     const chips = resolveChips(s.chips, r.chips);
     if (chips) out.chips = chips;
-  } else if (instruction) {
-    if (s.engine === 'volc') out.volcInstructions = instruction;
-    else out.aliInstruction = instruction;
   }
   return out;
 }
@@ -156,9 +196,10 @@ export function segmentsForPreview(
   text: string,
   engine: TtsEngineId,
   volcClosedSet: boolean,
+  localEngine?: string,
 ): PreviewSegment[] {
   const known = new Map<string, TagDef>();
-  for (const def of tagsFor(engine, { volcClosedSet })) {
+  for (const def of tagsFor(engine, { volcClosedSet, localEngine })) {
     for (const token of pairTokens(def.tag)) known.set(token, def);
   }
 

@@ -10,9 +10,9 @@ import { LOCAL_ENGINE_LABELS, TAG_INSERTS, VC_DEFAULTS } from '../types';
 import { Dropdown } from './Dropdown';
 import { HelpTip } from './HelpTip';
 import {
-  LOCAL_PROVIDER_IDS, isProviderNoRef, isProviderUsable, providerById, providerLanguageLabel,
-  providerLanguageOptions, providerName, providerNoRefLabel, providerParamDefaults, providerParamsDirty,
-  providerStateText, supportsCapability,
+  LOCAL_PROVIDER_IDS, isNativeLongText, isProviderNoRef, isProviderUsable, providerById,
+  providerLanguageLabel, providerLanguageOptions, providerName, providerNoRefLabel,
+  providerParamDefaults, providerParamsDirty, providerStateText, supportsCapability,
 } from '../providers';
 import { Switch } from './Switch';
 import { CloudExpression } from './CloudExpression';
@@ -81,7 +81,7 @@ export function SynthPage() {
     engine, cloud, setEngine, volcParams, aliParams, minimaxParams, ignoredTags, runLabel,
     cloudCatalogs, loadCloudCatalog,
     waveBars, playedRatio, timeLabel, paused, hasAudio,
-    togglePlay, replay, downloadWav, lastMetrics, setView, lastRunEngine, saveGeneratedVoice,
+    togglePlay, replay, downloadWav, lastMetrics, setView, openSettings, lastRunEngine, saveGeneratedVoice,
     tonePresets, theme,
     synthMode, setSynthMode,
     vcSource, vcUploading, vcParams, setVcParams, runVc,
@@ -241,7 +241,7 @@ export function SynthPage() {
     setCompareOpen(true);
   };
 
-  const openTone = () => setToneOpen(true);
+  const openTone = () => { if (localHasTone) setToneOpen(true); else setExtParamsOpen(true); };
 
   useEffect(() => {
     if (!cloudProvider || !cloudKeySet || cloudCatalog) return;
@@ -431,21 +431,21 @@ export function SynthPage() {
                   {localEngineInfo.needs_env
                     ? `${LOCAL_ENGINE_LABELS[localEngine]} 缺少运行环境，下载运行环境后才能合成`
                     : `${LOCAL_ENGINE_LABELS[localEngine]} 尚未安装`}
-                  <button className="cs-text sm synth-key-link" onClick={() => setView('downloads')}>
+                  <button className="cs-text sm synth-key-link" onClick={() => openSettings('downloads')}>
                     去下载管理
                   </button>
                 </>
               ) : engine === 'local' && localIsWorker && localEngineInfo?.state === 'error' ? (
                 <>
                   {LOCAL_ENGINE_LABELS[localEngine]} 启动失败：{localEngineInfo.error || '请检查配置或模型文件'}
-                  <button className="cs-text sm synth-key-link" onClick={() => setView('downloads')}>
+                  <button className="cs-text sm synth-key-link" onClick={() => openSettings('downloads')}>
                     去下载管理
                   </button>
                 </>
               ) : engine === 'local' && localEngineError ? (
                 <>
                   {localEngineError}
-                  <button className="cs-text sm synth-key-link" onClick={() => setView('downloads')}>
+                  <button className="cs-text sm synth-key-link" onClick={() => openSettings('downloads')}>
                     去下载管理
                   </button>
                 </>
@@ -632,11 +632,8 @@ export function SynthPage() {
                     <Type size={16} />发音修正
                   </button>
                 )}
-                <button className="cs-ghost sm" onClick={() => setExtParamsOpen(true)}>
+                <button className="cs-tonal sm" onClick={() => setExtParamsOpen(true)}>
                   <SlidersHorizontal size={16} />调整参数
-                </button>
-                <button className="cs-tonal sm" onClick={openTone}>
-                  <Wand2 size={16} />{toneMeta.action}
                 </button>
               </div>
               <div className="synth-tone-chips">
@@ -870,7 +867,7 @@ export function SynthPage() {
 
             {!isVc && ignoredTags.length > 0 && (
               <p className="cloud-note">
-                云端不支持这些标记，已在合成前去掉：
+                当前引擎不支持这些标记，已在合成前去掉：
                 {ignoredTags.slice(0, 5).join('、')}
                 {ignoredTags.length > 5 ? ` 等 ${ignoredTags.length} 个` : ''}
               </p>
@@ -948,18 +945,31 @@ export function SynthPage() {
               <span className="synth-card-icon"><Zap size={18} /></span>
               <span className="synth-quick-txt">
                 <b>流式合成</b>
-                <span>{localStream ? '逐句生成，边合成边播放' : '整段合成完再播放'}</span>
+                <span>
+                  {engine === 'local' && isNativeLongText(localEngine)
+                    ? '模型内部连续生成，边生成边返回'
+                    : localStream ? '逐句生成，边合成边播放' : '整段合成完再播放'}
+                </span>
               </span>
-              <HelpTip
-                label="流式合成：查看说明"
-                text="开启后模型每生成一句就立刻传回并播放，第一句出声更快；关闭后会把全部文字合成完再一次性播放。这只影响应用内的本地合成，「对外服务」接口的默认行为在那边单独设置。"
-              />
-              <Switch
-                on={localStream}
-                onChange={setLocalStream}
-                disabled={generating}
-                label="流式合成"
-              />
+              {engine === 'local' && isNativeLongText(localEngine) ? (
+                <HelpTip
+                  label="流式合成：查看说明"
+                  text="当前模型会在内部连续生成整段语音，并随生成进度分段返回，第一段音频会在整段完成前开始播放；不需要应用层逐句切分。这只影响应用内的本地合成。"
+                />
+              ) : (
+                <>
+                  <HelpTip
+                    label="流式合成：查看说明"
+                    text="开启后模型每生成一句就立刻传回并播放，第一句出声更快；关闭后会把全部文字合成完再一次性播放。这只影响应用内的本地合成，「对外服务」接口的默认行为在那边单独设置。"
+                  />
+                  <Switch
+                    on={localStream}
+                    onChange={setLocalStream}
+                    disabled={generating}
+                    label="流式合成"
+                  />
+                </>
+              )}
             </div>
             <button className="synth-quick-row" data-service-entry onClick={openService}>
               <span className="synth-card-icon"><Server size={18} /></span>
@@ -1102,6 +1112,17 @@ export function SynthPage() {
                     )}
                   </div>
                 </ParamRow>
+
+                <div className="synth-adv-switch">
+                  <Switch
+                    on={p.fixedSentenceSeed}
+                    onChange={(v) => setSynthParams({ fixedSentenceSeed: v })}
+                    label="固定分句种子"
+                  />
+                  <span>
+                    <b>固定分句种子</b>
+                  </span>
+                </div>
 
                 <button
                   className={`synth-disclose ${advOpen ? 'open' : ''}`}

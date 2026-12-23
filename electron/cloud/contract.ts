@@ -179,6 +179,10 @@ export interface PolishRequest {
   text: string;
   /** whose markup vocabulary to use */
   target: TtsEngineId;
+  /** target === 'local': the local model the request is for (cosyvoice/index25/gsv5/voxcpm; missing -> cosyvoice) */
+  localEngine?: string;
+  /** local voxcpm only: synthesis mode frozen with the request (style is used in clone/design, cleared in ultimate/basic) */
+  voxcpmMode?: string;
   /** true: keep every word, only insert markup and adjust punctuation; false: light spoken-style rewrite allowed */
   preserveWords: boolean;
   density: PolishDensity;
@@ -196,9 +200,10 @@ export interface PolishOk {
   ok: true;
   /** annotated text; every tag is valid for the target engine */
   text: string;
-  /** suggested global delivery line ('' = none); local -> 自定义指令, volc -> instructions, ali -> instruction */
+  /** suggested delivery line ('' = none); local CosyVoice -> 自定义指令, local VoxCPM -> style (clone/design only),
+   *  volc -> instructions, ali -> instruction; IndexTTS-2.5 / GPT-SoVITS V5 / MiniMax -> '' */
   instruction: string;
-  /** local only: validated chip labels, at most one per group, at most 3 */
+  /** CosyVoice3 only: validated chip labels, at most one per group, at most 3 */
   chips: string[];
   /** at most 5 short Chinese notes on what was marked and why */
   notes: string[];

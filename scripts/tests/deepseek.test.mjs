@@ -399,6 +399,94 @@ test('abort mid-flight maps to cancelled quickly', async () => {
   }
 });
 
+test('plain local prompts forbid markup and match the model', () => {
+  for (const id of ['index25', 'gsv5']) {
+    const system = ds.buildPolishMessages(req({ target: 'local', localEngine: id }))[0].content;
+    assert.ok(system.includes('不支持任何内联标记'), id);
+    assert.ok(system.includes('会被当作普通文字直接读出来'), id);
+    assert.ok(system.includes('instruction 必须为空字符串'), id);
+    assert.ok(!system.includes('标记语义'), id);
+    assert.ok(!system.includes('- [breath]'), id);
+    assert.ok(system.includes(id === 'index25' ? '当前引擎：IndexTTS-2.5。' : '当前引擎：GPT-SoVITS V5。'), id);
+    const line = system.split('\n').find((l) => l.startsWith('例如：'));
+    const example = JSON.parse(line.slice('例如：'.length));
+    assert.deepEqual(markup.findTags(example.text), [], id);
+    assert.equal(example.instruction, '', id);
+    assert.deepEqual(example.chips, [], id);
+  }
+  const i25 = ds.buildPolishMessages(req({ target: 'local', localEngine: 'index25' }))[0].content;
+  assert.ok(i25.includes('<词|拼音>'), 'IndexTTS pronunciation syntax must be documented');
+});
+
+test('voxcpm prompt and parser follow the frozen mode', () => {
+  const clone = ds.buildPolishMessages(req({ target: 'local', localEngine: 'voxcpm', voxcpmMode: 'clone' }))[0].content;
+  assert.ok(clone.includes('当前引擎：VoxCPM2（克隆模式）'));
+  assert.ok(clone.includes('描述整体风格或情绪'));
+  assert.ok(!clone.includes('- [breath]'));
+  const design = ds.buildPolishMessages(req({ target: 'local', localEngine: 'voxcpm', voxcpmMode: 'design' }))[0].content;
+  assert.ok(design.includes('声音设计模式必须填写'));
+
+  for (const mode of ['ultimate', 'basic']) {
+    const system = ds.buildPolishMessages(req({ target: 'local', localEngine: 'voxcpm', voxcpmMode: mode }))[0].content;
+    assert.ok(system.includes('instruction 必须为空字符串'), mode);
+    const parsed = ds.parsePolishOutput(
+      JSON.stringify({ text: '你好', instruction: '温柔一点', chips: ['开心'], notes: [] }),
+      req({ target: 'local', localEngine: 'voxcpm', voxcpmMode: mode, text: '你好' }),
+      'm',
+    );
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.instruction, '');
+    assert.deepEqual(parsed.chips, []);
+  }
+
+  const parsed = ds.parsePolishOutput(
+    JSON.stringify({ text: '你好', instruction: ' 温柔一点 ', chips: ['开心'], notes: [] }),
+    req({ target: 'local', localEngine: 'voxcpm', voxcpmMode: 'design', text: '你好' }),
+    'm',
+  );
+  assert.equal(parsed.instruction, '温柔一点');
+  assert.deepEqual(parsed.chips, []);
+});
+
+test('plain local sanitize strips all known markup and invented tokens', () => {
+  const source = '你好[1]和[注]<词|zhong4>';
+  const content = JSON.stringify({
+    text: '[breath]你好<strong>真的</strong>[happy][1]和[注][giggle]<emphasis>重</emphasis><词|zhong4>',
+    instruction: 'x',
+    chips: ['开心'],
+    notes: [],
+  });
+  for (const id of ['index25', 'gsv5', 'voxcpm']) {
+    const result = ds.parsePolishOutput(content, req({ target: 'local', localEngine: id, voxcpmMode: 'ultimate', text: source }), 'm');
+    assert.equal(result.ok, true, id);
+    assert.equal(result.text, '你好真的[1]和[注]重<词|zhong4>', id);
+    assert.deepEqual(
+      result.removedTags,
+      ['[breath]', '<strong>', '</strong>', '[happy]', '[giggle]', '<emphasis>', '</emphasis>'],
+      id,
+    );
+    assert.equal(result.instruction, '', id);
+    assert.deepEqual(result.chips, [], id);
+  }
+});
+
+test('minimax prompt and parser drop instruction and chips', () => {
+  const system = ds.buildPolishMessages(req({ target: 'minimax' }))[0].content;
+  assert.ok(system.includes('instruction 必须为空字符串'));
+  assert.ok(!system.includes('标记语义'));
+  assert.ok(!system.includes('停顿密度'));
+  const result = ds.parsePolishOutput(
+    JSON.stringify({ text: '[breath]你好', instruction: '温柔', chips: ['开心'], notes: [] }),
+    req({ target: 'minimax', text: '你好' }),
+    'm',
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.text, '你好');
+  assert.equal(result.instruction, '');
+  assert.deepEqual(result.chips, []);
+  assert.deepEqual(result.removedTags, ['[breath]']);
+});
+
 test('polish resolves to a PolishFail when text is undefined', async () => {
   const { server, base } = await startStub((_rq, res) =>
     respond(res, 401, { error: { message: 'Authentication Fails' } }),

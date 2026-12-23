@@ -1,22 +1,18 @@
 import { useState } from 'react';
 import {
-  Play, Globe, KeyRound, Boxes, Activity, Copy, Wand2, Check, Loader2,
+  Play, Globe, KeyRound, Activity, Copy, Wand2, Check,
 } from 'lucide-react';
 import { useStudio } from '../store';
 import type { ServiceConfig } from '../api';
-import { Dropdown } from './Dropdown';
 import { Switch } from './Switch';
 
-export type SecId = 'api' | 'auth' | 'service' | 'examples' | 'metrics';
+export type SecId = 'api' | 'auth' | 'examples' | 'metrics';
 
-export const ALL_IDS: SecId[] = ['api', 'auth', 'service', 'examples', 'metrics'];
+export const ALL_IDS: SecId[] = ['api', 'auth', 'examples', 'metrics'];
 
-/** Titles and icons live here so both the console page and the panel windows
- *  stay in sync. */
 export const SECTION_META: Record<SecId, { icon: typeof Globe; title: string; note?: string }> = {
   api: { icon: Globe, title: 'API 入口' },
   auth: { icon: KeyRound, title: 'API 鉴权' },
-  service: { icon: Boxes, title: '服务配置' },
   examples: { icon: Play, title: '接入示例' },
   metrics: { icon: Activity, title: '运行指标' },
 };
@@ -34,16 +30,12 @@ async function copy(text: string): Promise<void> {
   try { await navigator.clipboard.writeText(text); } catch { /* clipboard unavailable */ }
 }
 
-/**
- * The form body of one 对外服务 card. Used inline in browser previews and in
- * the standalone panel window on desktop — same fields, same store actions.
- */
-export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: () => void }) {
+/** The form body of one 对外服务 card. */
+export function StreamSectionBody({ id }: { id: SecId }) {
   const {
     lastMetrics,
     serviceConfig, setServiceConfig, localApiKey, setLocalApiKey,
-    voices, currentVoiceId,
-    models, health, modelSwitching, switchModel, inferEngine,
+    currentVoiceId,
   } = useStudio();
 
   const [showKey, setShowKey] = useState(false);
@@ -59,13 +51,12 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
 
   const patch = async (p: {
     tts_enabled?: boolean; port?: number; api_key?: string;
-    auth_enabled?: boolean; default_voice_id?: string;
+    auth_enabled?: boolean;
     gen_defaults?: ServiceConfig['gen_defaults'];
   }) => {
     setSaving(true);
     await setServiceConfig(p);
     setSaving(false);
-    onChanged?.();
   };
 
   const patchStream = (v: boolean) => {
@@ -178,46 +169,6 @@ export function StreamSectionBody({ id, onChanged }: { id: SecId; onChanged?: ()
               {copied === 'key' ? <><Check size={18} />已复制</> : <><Copy size={18} />复制</>}
             </button>
             <button className="cs-tonal sm" onClick={genKey}><Wand2 size={18} />生成随机 Key</button>
-          </div>
-        </Field>
-      </>
-    );
-  }
-
-  if (id === 'service') {
-    return (
-      <>
-        <Field label="模型名称">
-          <div className="st-row">
-            {inferEngine.startsWith('ov') ? (
-              <span className="st-model-fixed">OV 引擎使用固定转换权重，模型不可切换（切回 PyTorch 引擎后可选）</span>
-            ) : (
-              <>
-                <Dropdown
-                  value={health?.model || ''}
-                  ariaLabel="模型名称"
-                  disabled={modelSwitching}
-                  options={models.filter((m) => m.size_gb > 0).map((m) => ({
-                    value: m.id, label: `${m.label}（${m.size_gb} GB）`,
-                  }))}
-                  onChange={(v) => { void switchModel(v).then(() => onChanged?.()); }}
-                />
-                {modelSwitching && <Loader2 size={18} className="spin" />}
-              </>
-            )}
-          </div>
-        </Field>
-        <Field label="默认音色">
-          <div className="st-row">
-            <Dropdown
-              value={cfg?.default_voice_id || ''}
-              ariaLabel="默认音色"
-              options={[
-                { value: '', label: '（跟随本应用当前音色）' },
-                ...voices.map((v) => ({ value: v.id, label: `${v.name} · ${v.tags.join('/')}` })),
-              ]}
-              onChange={(v) => void patch({ default_voice_id: v })}
-            />
           </div>
         </Field>
       </>

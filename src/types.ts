@@ -333,15 +333,6 @@ export interface WindowStudio {
     onCloseAsk(cb: () => void): () => void;
     onMaximized(cb: (max: boolean) => void): void;
   };
-  /** small independent windows: 语气 editor and 对外服务 cards */
-  panel: {
-    open(kind: 'stream', section?: string, opts?: { pin?: boolean; dark?: boolean }): Promise<{ ok: boolean }>;
-    close(): Promise<{ ok: boolean }>;
-    setPin(on: boolean): Promise<{ ok: boolean; pinned: boolean }>;
-    state(): Promise<{ pinned: boolean }>;
-    send(msg: unknown): Promise<{ ok: boolean }>;
-    onMessage(cb: (msg: unknown) => void): () => void;
-  };
   backend: {
     status(): Promise<{ installed: boolean; dir: string; envKind: 'gpu' | 'cpu' | 'none'; envDir: string; gpuInstalled: boolean; cpuInstalled: boolean; cpuBundled: boolean; cpuDownloaded: boolean; gpuCompatible: boolean; cpuCompatible: boolean; autoLoad: boolean }>;
     install(archivePath: string, kind: 'gpu' | 'cpu'): Promise<{ ok: boolean; message: string; dir?: string }>;
@@ -597,6 +588,8 @@ export interface SynthParams {
   speed: number;
   /** null -> a fresh random seed per run */
   seed: number | null;
+  /** keep every split sentence on the same run seed (default on) */
+  fixedSentenceSeed: boolean;
   topK: number;
   flowSteps: number;
   maxRatio: number;
@@ -612,6 +605,7 @@ export interface SynthParams {
 export const SYNTH_DEFAULTS: SynthParams = {
   speed: 1,
   seed: null,
+  fixedSentenceSeed: true,
   topK: 25,
   flowSteps: 10,
   maxRatio: 20,

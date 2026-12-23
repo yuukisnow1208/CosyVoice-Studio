@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  RefreshCw, CloudDownload, PackageCheck, CheckCircle2, Loader2, Cpu, HardDrive,
-  ArrowUpCircle, FileArchive, Package, Boxes, ChevronDown,
+  CloudDownload, Loader2, Cpu, HardDrive, FileArchive, Package, Boxes, ChevronDown,
 } from 'lucide-react';
 import { useStudio } from '../store';
 import type { LocalEngineInfo, UnifiedProviderStatus } from '../types';
@@ -12,19 +11,6 @@ import {
   LOCAL_PROVIDERS, providerArchiveName, providerById, providerDefaultVariant,
   providerEnvSizeLabel, providerModelSizeLabel, providerVariantLabel,
 } from '../providers';
-
-type UpdateInfo = {
-  ok: boolean; message?: string;
-  current?: string; latest?: string; file?: string; size?: number; notes?: string;
-  updateAvailable?: boolean; staged?: boolean;
-};
-
-const fmtSize = (n: number): string => {
-  if (!n) return '';
-  if (n >= 1073741824) return `${(n / 1073741824).toFixed(1)} GB`;
-  if (n >= 1048576) return `${Math.round(n / 1048576)} MB`;
-  return `${Math.round(n / 1024)} KB`;
-};
 
 function ComponentsMenu({ label, ariaLabel, children }: {
   label: string;
@@ -135,7 +121,7 @@ function CompRow({ icon, title, sub, warn, children }: {
   );
 }
 
-/** 下载管理 — 软件更新与全部本地引擎的模型、运行环境、附加资源。 */
+/** 设置 → 下载管理：全部本地引擎的模型、运行环境与附加资源。 */
 export function DownloadsPage() {
   const {
     beginInstall, clearInstall, showDialog, reconnectBackend, setRestartHint, installJob,
@@ -143,143 +129,9 @@ export function DownloadsPage() {
   } = useStudio();
   const jobActive = !!installJob && installJob.phase !== 'done' && installJob.phase !== 'error';
 
-  // ---- software update -----------------------------------------------------
-  const [upd, setUpd] = useState<UpdateInfo | null>(null);
-  const [updBusy, setUpdBusy] = useState(false);
-
-  const checkUpdate = async () => {
-    setUpdBusy(true);
-    try { setUpd(await window.studio?.updater?.check() ?? null); }
-    finally { setUpdBusy(false); }
-  };
-  useEffect(() => { void checkUpdate(); }, []);
-
-  const openInstaller = async () => {
-    const r = await window.studio?.updater?.install();
-    if (!r?.ok) {
-      showDialog({ tone: 'error', title: '无法启动安装程序', message: r?.message || '未知错误' });
-    }
-  };
-
-  const promptInstall = () => {
-    showDialog({
-      tone: 'ok',
-      title: `新版本 v${upd?.latest ?? ''} 已就绪`,
-      message: '安装包已下载完成。点击「打开安装程序」后，本应用会先退出，请在安装向导中按提示完成安装；安装完成后会自动启动新版本。设置、已下载的模型与推理环境都会保留。',
-      confirmLabel: '打开安装程序',
-      cancelLabel: '稍后',
-      onConfirm: () => void openInstaller(),
-    });
-  };
-
-  const startUpdate = async () => {
-    const b = typeof window !== 'undefined' ? window.studio : undefined;
-    if (!b?.dl || updBusy || jobActive) return;
-    const ok = await confirmDownload({
-      title: '下载软件更新',
-      message: `将从 ModelScope 下载 v${upd?.latest ?? ''} 安装包${upd?.size ? `（${fmtSize(upd.size)}）` : ''}。下载过程中可暂停或取消，取消会自动删除临时文件。确定开始吗？`,
-    });
-    if (!ok) return;
-    setUpdBusy(true);
-    beginInstall({
-      kind: 'app-update',
-      title: '正在下载新版本',
-      subtitle: upd?.file ? `${upd.file}${upd.size ? ` · ${fmtSize(upd.size)}` : ''} · 来自 ModelScope` : '正在获取安装包',
-      canPause: true,
-      canCancel: true,
-    });
-    const r = await runResumable(() => b.dl.start('app-update'));
-    clearInstall();
-    setUpdBusy(false);
-    if (!r.ok) {
-      if (r.message === '已取消') return;
-      showDialog({ tone: 'error', title: '更新下载失败', message: r.message || '未知错误' });
-      return;
-    }
-    setUpd((u) => (u ? { ...u, staged: true } : u));
-    promptInstall();
-  };
-
   return (
-    <div className="settings-wrap dl-page">
-      <div className="cs-page-head">
-        <h1 className="cs-h1">下载管理</h1>
-      </div>
-
+    <div className="dl-page">
       <div className="dl-stack">
-      {/* ---------- 1. 软件更新 ---------- */}
-      <div className="set-block dl-update">
-        <div className="set-block-head">
-          <span className="set-block-icon"><ArrowUpCircle size={20} /></span>
-          <div>
-            <b>软件更新</b>
-            <span>{upd?.current ? `当前版本 v${upd.current}` : '检查中…'}</span>
-          </div>
-          {updBusy && <Loader2 size={18} className="spin" style={{ marginLeft: 'auto' }} />}
-        </div>
-        <div className="set-card">
-          {!window.studio?.updater ? (
-            <div className="set-row">
-              <div className="set-row-txt">
-                <b>浏览器预览</b>
-                <span>更新检测需要应用运行环境。</span>
-              </div>
-            </div>
-          ) : upd?.ok && upd.updateAvailable ? (
-            <>
-              <div className="set-row">
-                <div className="set-row-txt">
-                  <b>发现新版本 v{upd.latest}</b>
-                  <span>
-                    当前 v{upd.current}
-                    {upd.size ? ` · 安装包 ${fmtSize(upd.size)}` : ''}
-                  </span>
-                </div>
-                <div className="set-row-ctl">
-                  {upd.staged ? (
-                    <button className="cs-tonal sm" disabled={updBusy} onClick={promptInstall}>
-                      <PackageCheck size={18} />打开安装程序
-                    </button>
-                  ) : (
-                    <button className="cs-tonal sm" disabled={updBusy || jobActive} onClick={() => void startUpdate()}>
-                      <CloudDownload size={18} />下载并安装
-                    </button>
-                  )}
-                </div>
-              </div>
-              {upd.notes && (
-                <div className="set-row"><span className="set-note" style={{ marginTop: 0 }}>{upd.notes}</span></div>
-              )}
-            </>
-          ) : upd?.ok ? (
-            <div className="set-row">
-              <div className="set-row-txt">
-                <b><CheckCircle2 size={16} style={{ verticalAlign: -2, marginRight: 6 }} />已是最新版本</b>
-                <span>当前 v{upd.current} · 最新 v{upd.latest}</span>
-              </div>
-              <div className="set-row-ctl">
-                <button className="cs-ghost sm" disabled={updBusy} onClick={() => void checkUpdate()}>
-                  <RefreshCw size={16} />重新检查
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="set-row">
-              <div className="set-row-txt">
-                <b>检查更新失败</b>
-                <span>{upd?.message || '无法连接 ModelScope'}</span>
-              </div>
-              <div className="set-row-ctl">
-                <button className="cs-ghost sm" disabled={updBusy} onClick={() => void checkUpdate()}>
-                  <RefreshCw size={16} />重试
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* ---------- 2. 本地引擎 ---------- */}
       <ProvidersSection
         jobActive={jobActive}
         localEngine={localEngine}
@@ -441,15 +293,6 @@ function ProvidersSection({
     if (r.ok && prov.builtin) {
       setRestartHint(`${kindLabel} 推理环境已安装，重启应用后启用新环境。`);
     }
-  };
-
-  const useEnv = async (id: string, kind: 'gpu' | 'cpu') => {
-    if (!bridge || busy || jobActive) return;
-    setBusy(`${id}:use:${kind}`);
-    const r = await bridge.useEnv(id, kind);
-    setBusy('');
-    await refresh();
-    if (!r.ok) showDialog({ tone: 'error', title: '切换运行环境失败', message: r.message || '未知错误' });
   };
 
   const uninstallEnv = (id: string, kind: 'gpu' | 'cpu') => {
@@ -659,10 +502,7 @@ function ProvidersSection({
                           const archive = providerArchiveName(prov.id, kind);
                           const size = providerEnvSizeLabel(prov.id, kind);
                           const installed = kind === 'gpu' ? !!env?.gpuInstalled : !!env?.cpuInstalled;
-                          const active = installed && env?.kind === kind;
-                          const envInstalled = !!env?.installed;
                           const incompatible = kind === 'gpu' ? env?.gpuCompatible === false : env?.cpuCompatible === false;
-                          const switching = !prov.builtin && envInstalled && !installed;
                           return (
                             <CompRow
                               key={kind}
@@ -674,16 +514,6 @@ function ProvidersSection({
                               {installed ? (
                                 <>
                                   <span className="st-env-badge ok">已安装</span>
-                                  {prov.builtin && active && <span className="st-env-badge ok">当前使用</span>}
-                                  {prov.builtin && envInstalled && !active && (
-                                    <button
-                                      className="cs-tonal sm"
-                                      disabled={anyBusy(`${prov.id}:use:${kind}`)}
-                                      onClick={() => { close(); void useEnv(prov.id, kind); }}
-                                    >
-                                      {busy === `${prov.id}:use:${kind}` ? <Loader2 size={18} className="spin" /> : '使用该环境'}
-                                    </button>
-                                  )}
                                   <button
                                     className="cs-ghost sm"
                                     disabled={anyBusy(`${prov.id}:env:${kind}`)}
@@ -692,15 +522,6 @@ function ProvidersSection({
                                     卸载
                                   </button>
                                 </>
-                              ) : switching ? (
-                                <button
-                                  className="cs-tonal sm"
-                                  disabled={anyBusy(`${prov.id}:env:${kind}`)}
-                                  onClick={() => { close(); void installEnv(prov.id, kind); }}
-                                >
-                                  {busy === `${prov.id}:env:${kind}` ? <Loader2 size={18} className="spin" /> : <CloudDownload size={18} />}
-                                  切换为 {kindLabel} 环境
-                                </button>
                               ) : (
                                 <button
                                   className="cs-tonal sm"

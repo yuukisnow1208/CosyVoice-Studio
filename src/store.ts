@@ -3,7 +3,8 @@ import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallPro
 import type { KeepMode, DevicePref, DeviceEntry, SystemInfo, GenParams, GenMetrics, ServiceConfig, HealthPayload, EngineId, EngineEntry, StreamHandlers } from './api';
 import { INSTRUCT_CHIPS, SYNTH_DEFAULTS, VC_DEFAULTS, LOCAL_ENGINE_PARAMS_DEFAULT } from './types';
 import {
-  LOCAL_PROVIDER_IDS, DEFAULT_LOCAL_PROVIDER_ID, buildProviderRequest, isProviderNoRef, isProviderUsable,
+  LOCAL_PROVIDER_IDS, DEFAULT_LOCAL_PROVIDER_ID, buildProviderRequest, isNativeLongText,
+  isProviderNoRef, isProviderUsable,
   providerById, providerName, providerNoRefLabel, providerParamDefaults,
   sanitizeProviderParams, supportsCapability,
 } from './providers';
@@ -29,11 +30,13 @@ import type { CloudCatalogState, CloudVoiceProbe } from './cloud/service';
 import { voiceStatusKey } from './cloud/service';
 import { acceptPatch, buildPolishRequest } from './cloud/polish';
 import type { PolishOpts } from './cloud/polish';
+import { normalizeLocalPolishEngine, normalizeVoxcpmMode } from '../electron/cloud/profiles';
 import { applyDocumentLang, loadLang, LANG_KEY, type Lang } from './i18n';
 import { planCuts } from './cloud/v2v';
 import { CLOUD_MAX_CHARS, POLISH_EXTRA_MAX, POLISH_MAX_CHARS } from '../electron/cloud/contract';
 
-type View = 'square' | 'synth' | 'clone' | 'history' | 'downloads' | 'settings';
+type View = 'square' | 'synth' | 'clone' | 'history' | 'settings';
+export type SettingsTab = 'studio' | 'perf' | 'cloud' | 'downloads' | 'about';
 
 const SAMPLE_RATE = 24000;
 const WAVE_BARS = 48;
@@ -244,6 +247,10 @@ export interface PolishState {
   closedSet: boolean;
   /** preserve-words setting used by the request (words-changed warning) */
   preserveWords: boolean;
+  /** local model frozen at start ('' for cloud targets) */
+  localEngine: string;
+  /** VoxCPM mode frozen at start ('' unless local model is voxcpm) */
+  voxcpmMode: string;
 }
 
 /** Everything 采用 changed, so 撤销 can put the composer back exactly. */
@@ -253,10 +260,12 @@ export interface PolishUndo {
   customInstruct: string;
   volcInstructions: string;
   aliInstruction: string;
+  voxcpmStyle: string;
 }
 
 interface StudioState {
   view: View;
+  settingsTab: SettingsTab;
   theme: 'light' | 'dark';
   lang: Lang;
   setLang(lang: Lang): void;
@@ -299,7 +308,7 @@ interface StudioState {
   setLocalEngine(id: LocalEngineId): Promise<boolean>;
   setLocalEngineConfig(
     id: string,
-    patch: { variant?: string; device?: string; gpt_weights?: string; sovits_weights?: string; lora_weights?: string },
+    patch: { variant?: string; device?: string; env_kind?: string; gpt_weights?: string; sovits_weights?: string; lora_weights?: string },
   ): Promise<boolean>;
   refreshLocalEngines(): Promise<void>;
   setLocalParams(engine: string, patch: Record<string, any>): void;
@@ -429,6 +438,7 @@ interface StudioState {
   exportFile(name: string, text: string, mime?: string): Promise<boolean>;
 
   setView(v: View): void;
+  openSettings(tab?: SettingsTab): void;
   setServiceConfig(patch: Parameters<typeof api.postService>[0]): Promise<void>;
   setLocalApiKey(key: string): void;
   /** switch the synthesis transport (local / volc / ali); renderer-only */
@@ -470,6 +480,8 @@ interface StudioState {
   /** Bring removed presets back; no ids restores all of them. */
   restorePresets(ids?: string[]): Promise<number>;
   switchModel(id: string): Promise<void>;
+  /** Unified CosyVoice3 model pick: Base / RL (torch) or OV (OpenVINO), one rebuild. */
+  selectCosyChoice(choice: 'base' | 'rl' | 'ov', ovEngine?: EngineId): Promise<void>;
   setKeepMode(mode: KeepMode): Promise<void>;
   setDevicePref(pref: DevicePref): Promise<void>;
   /** Switch inference engine; rebuilds the model, so it can take ~20 s. */
@@ -696,6 +708,7 @@ function loadSynthParams(): { params: SynthParams; dirty: boolean } {
     params: {
       speed: Math.round(num(row.speed, 0.5, 2, p.speed) * 100) / 100,
       seed: typeof seed === 'number' && Number.isFinite(seed) ? Math.max(0, Math.floor(seed)) : null,
+      fixedSentenceSeed: typeof row.fixedSentenceSeed === 'boolean' ? row.fixedSentenceSeed : p.fixedSentenceSeed,
       topK: Math.round(num(row.topK, 1, 100, p.topK)),
       flowSteps: Math.round(num(row.flowSteps, 2, 40, p.flowSteps)),
       maxRatio: Math.round(num(row.maxRatio, 2, 60, p.maxRatio)),
@@ -810,6 +823,7 @@ function loadTonePresets(): TonePreset[] {
         ? row.customInstruct : '',
       params: {
         speed: Math.round(num(p.speed, 0.5, 2, d.speed) * 100) / 100,
+        fixedSentenceSeed: typeof p.fixedSentenceSeed === 'boolean' ? p.fixedSentenceSeed : d.fixedSentenceSeed,
         topK: Math.round(num(p.topK, 1, 100, d.topK)),
         flowSteps: Math.round(num(p.flowSteps, 2, 40, d.flowSteps)),
         maxRatio: Math.round(num(p.maxRatio, 2, 60, d.maxRatio)),
@@ -953,6 +967,7 @@ const initialLocalParams = loadStoredParams(LOCAL_PARAMS_KEY, sanitizeLocalParam
 
 export const useStudio = create<StudioState>((set, get) => ({
   view: 'square',
+  settingsTab: 'studio',
   theme: (localStorage.getItem('cosy-studio-theme') as 'light' | 'dark') || 'light',
   lang: loadLang(),
   serverOnline: false,
@@ -1030,7 +1045,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   polishOpts: initialPolishOpts,
   polish: {
     status: 'idle', reqId: '', target: 'local', source: '', result: null, error: '', startedAt: 0,
-    closedSet: false, preserveWords: true,
+    closedSet: false, preserveWords: true, localEngine: '', voxcpmMode: '',
   },
   polishUndo: null,
   polishOpen: false,
@@ -1208,7 +1223,8 @@ export const useStudio = create<StudioState>((set, get) => ({
     return true;
   },
 
-  setView: (view) => set({ view }),
+  setView: (view) => set(view === 'settings' ? { view, settingsTab: 'studio' } : { view }),
+  openSettings: (tab = 'studio') => set({ view: 'settings', settingsTab: tab }),
   setServiceConfig: async (patch) => {
     try {
       const cfg = await api.postService(patch);
@@ -1234,7 +1250,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     }
     const info = st.localEngines.find((e) => e.id === id);
     if (info && !isProviderUsable(id, info)) {
-      set({ localEngineError: `${providerName(id)} 尚未安装，请前往下载管理完成安装` });
+      set({ localEngineError: `${providerName(id)} 尚未安装，请前往 设置 → 下载管理 完成安装` });
       return false;
     }
     set({ localEngineSaving: true, localEngineError: '' });
@@ -2174,7 +2190,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       }
       const info = st.localEngines.find((e) => e.id === localEngine);
       if (info && (!info.installed || info.needs_env)) {
-        set({ timeLabel: `${providerName(localEngine)} 尚未安装，请前往下载管理完成安装` });
+        set({ timeLabel: `${providerName(localEngine)} 尚未安装，请前往 设置 → 下载管理 完成安装` });
         return;
       }
       if (!st.serverOnline) {
@@ -2368,6 +2384,11 @@ export const useStudio = create<StudioState>((set, get) => ({
     if (engine === 'local' && voice) {
       const p = st.synthParams;
       const seed = p.seed ?? Math.floor(Math.random() * 1e8);
+      // Native long-text models always return model-internal chunks as they
+      // are generated; there is no app-level sentence split to toggle.
+      const nativeLongText = isNativeLongText(localEngine);
+      const localStreamOn = nativeLongText ? true : st.localStream;
+      const wantTimestamps = !nativeLongText;
       let req: GenParams;
       if (providerById(localEngine)?.builtin) {
         const instruct = buildExpressionInstruct(st.chips, st.customInstruct);
@@ -2376,8 +2397,9 @@ export const useStudio = create<StudioState>((set, get) => ({
           speed: p.speed, top_k: p.topK, flow_steps: p.flowSteps,
           max_ratio: p.maxRatio, min_ratio: p.minRatio,
           sent_min_len: p.sentMinLen, sentence_pause: p.sentencePause, text_frontend: p.textFrontend,
-          lang: p.lang, timestamps: true,
-          stream: st.localStream,
+          fixed_sentence_seed: p.fixedSentenceSeed,
+          lang: p.lang, timestamps: wantTimestamps,
+          stream: localStreamOn,
           engine: localEngine,
         };
       } else {
@@ -2386,7 +2408,7 @@ export const useStudio = create<StudioState>((set, get) => ({
           st.text,
           voice,
           localParameters,
-          { ...p, seed, stream: st.localStream, timestamps: true },
+          { ...p, seed, stream: localStreamOn, timestamps: wantTimestamps },
         ) as GenParams;
       }
       set({ lastRunSeed: seed });
@@ -2530,6 +2552,7 @@ export const useStudio = create<StudioState>((set, get) => ({
             maxRatio: gd.max_ratio, minRatio: gd.min_ratio,
             sentMinLen: gd.sent_min_len, sentencePause: gd.sentence_pause ?? 0,
             textFrontend: gd.text_frontend,
+            fixedSentenceSeed: gd.fixed_sentence_seed ?? true,
           },
         }
         : {};
@@ -2622,6 +2645,39 @@ export const useStudio = create<StudioState>((set, get) => ({
       set({ health, models });
     } catch (e) {
       set({ modelError: e instanceof Error ? e.message : '切换失败' });
+    } finally {
+      set({ modelSwitching: false });
+    }
+  },
+  selectCosyChoice: async (choice, ovEngine) => {
+    const st = get();
+    if (st.modelSwitching || st.localEngineSaving) return;
+    if (!st.serverOnline) {
+      set({ modelError: '推理服务离线，先启动后端' });
+      return;
+    }
+    set({ modelSwitching: true, modelError: null, localEngineError: '' });
+    try {
+      const r = await api.selectCosyModel(choice, ovEngine);
+      const next = normalizeLocalEngine(r.local_engine ?? 'cosyvoice');
+      try { localStorage.setItem(LOCAL_ENGINE_KEY, next); } catch { /* storage blocked */ }
+      set((s) => ({
+        inferEngine: (r.engine ?? s.inferEngine) as EngineId,
+        ovModelDir: r.ov_model_dir ?? s.ovModelDir,
+        activeDevice: r.active_device ?? s.activeDevice,
+        resident: r.resident ?? s.resident,
+        localEngine: next,
+        localEngines: r.local_engines ? Object.values(r.local_engines) : s.localEngines,
+        engines: r.engines ?? s.engines,
+        ...(next !== s.localEngine ? {
+          currentVoiceId: pickVoiceForEngine(s.voices, s.currentVoiceId, next),
+          lastSampleRate: sampleRateOf(next),
+        } : {}),
+      }));
+      get().setEngine('local');
+      await get().refreshHealth();
+    } catch (e) {
+      set({ modelError: e instanceof Error ? e.message : '切换模型失败' });
     } finally {
       set({ modelSwitching: false });
     }
@@ -2721,9 +2777,13 @@ export const useStudio = create<StudioState>((set, get) => ({
     const st = get();
     const target = st.engine;
     const source = st.text;
-    // freeze the two options the result's rendering depends on
+    // freeze the options and model identity the result's rendering depends on
     const closedSet = target === 'volc' && st.volcParams.fidelityBoost === true;
     const preserveWords = st.polishOpts.preserveWords;
+    const localEngine = target === 'local' ? normalizeLocalPolishEngine(st.localEngine) : '';
+    const voxcpmMode = localEngine === 'voxcpm'
+      ? normalizeVoxcpmMode(st.localParams.voxcpm?.mode)
+      : '';
 
     if (!source.trim()) {
       set({
@@ -2731,6 +2791,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         polish: {
           status: 'error', reqId: '', target, source, result: null,
           error: '先输入要润色的文字', startedAt: 0, closedSet, preserveWords,
+          localEngine, voxcpmMode,
         },
       });
       return;
@@ -2743,6 +2804,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         polish: {
           status: 'error', reqId: '', target, source, result: null,
           error: '需要在桌面版中使用', startedAt: 0, closedSet, preserveWords,
+          localEngine, voxcpmMode,
         },
       });
       return;
@@ -2753,7 +2815,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         polish: {
           status: 'error', reqId: '', target, source, result: null,
           error: `一次最多润色 ${POLISH_MAX_CHARS} 字，请分段处理`, startedAt: Date.now(),
-          closedSet, preserveWords,
+          closedSet, preserveWords, localEngine, voxcpmMode,
         },
       });
       return;
@@ -2768,7 +2830,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       polishOpen: true,
       polish: {
         status: 'running', reqId, target, source, result: null, error: '',
-        startedAt: Date.now(), closedSet, preserveWords,
+        startedAt: Date.now(), closedSet, preserveWords, localEngine, voxcpmMode,
       },
     });
 
@@ -2778,6 +2840,8 @@ export const useStudio = create<StudioState>((set, get) => ({
         engine: target,
         volcParams: st.volcParams,
         opts: st.polishOpts,
+        localEngine,
+        voxcpmMode,
       }, reqId));
       // a cancel or a newer run wins over anything still in flight
       if (get().polish.reqId !== reqId || get().polish.status !== 'running') return;
@@ -2809,11 +2873,18 @@ export const useStudio = create<StudioState>((set, get) => ({
     const p = st.polish;
     if (p.status !== 'done' || !p.result) return;
 
+    const currentVoxcpmMode = st.localEngine === 'voxcpm'
+      ? normalizeVoxcpmMode(st.localParams.voxcpm?.mode)
+      : undefined;
     const patch = acceptPatch(
       p.result,
       {
         text: st.text, source: p.source, engine: p.target,
         currentEngine: st.engine, chips: st.chips,
+        localEngine: p.localEngine,
+        currentLocalEngine: st.engine === 'local' ? st.localEngine : undefined,
+        voxcpmMode: p.voxcpmMode,
+        currentVoxcpmMode,
       },
       applySuggestions,
     );
@@ -2829,6 +2900,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       customInstruct: st.customInstruct,
       volcInstructions: st.volcParams.instructions,
       aliInstruction: st.aliParams.instruction,
+      voxcpmStyle: String(st.localParams.voxcpm?.style ?? ''),
     };
     const next: Partial<StudioState> = {
       // `set`, not setText: setText clears polishUndo by design
@@ -2843,6 +2915,7 @@ export const useStudio = create<StudioState>((set, get) => ({
 
     if (patch.volcInstructions !== undefined) get().setVolcParams({ instructions: patch.volcInstructions });
     if (patch.aliInstruction !== undefined) get().setAliParams({ instruction: patch.aliInstruction });
+    if (patch.voxcpmStyle !== undefined) get().setLocalParams('voxcpm', { style: patch.voxcpmStyle });
   },
   discardPolish: () => set((s) => ({
     polishOpen: false,
@@ -2859,6 +2932,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     });
     get().setVolcParams({ instructions: undo.volcInstructions });
     get().setAliParams({ instruction: undo.aliInstruction });
+    get().setLocalParams('voxcpm', { style: undo.voxcpmStyle });
   },
   setSynthMode: (mode) => {
     if (get().status === 'generating') return;
@@ -2888,7 +2962,8 @@ export const useStudio = create<StudioState>((set, get) => ({
     const gd = get().serviceConfig?.gen_defaults;
     const next: SynthParams = gd
       ? {
-        speed: gd.speed, seed: null, topK: gd.top_k, flowSteps: gd.flow_steps,
+        speed: gd.speed, seed: null, fixedSentenceSeed: gd.fixed_sentence_seed ?? true,
+        topK: gd.top_k, flowSteps: gd.flow_steps,
         maxRatio: gd.max_ratio, minRatio: gd.min_ratio, sentMinLen: gd.sent_min_len,
         sentencePause: gd.sentence_pause ?? 0,
         textFrontend: gd.text_frontend, lang: 'auto',

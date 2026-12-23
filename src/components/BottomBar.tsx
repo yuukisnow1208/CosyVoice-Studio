@@ -136,7 +136,7 @@ export function BottomBar() {
         ? (!serverOnline
           ? '后端未连接'
           : !localEngineUsable
-            ? `${providerName(localEngine)} 尚未安装或缺少运行环境，请前往下载管理`
+            ? `${providerName(localEngine)} 尚未安装或缺少运行环境，请前往 设置 → 下载管理`
             : !voice && !voxNoRef
               ? `${providerName(localEngine)} 还没有可用音色，请先创建或导入`
               : voiceBlocked && localFit

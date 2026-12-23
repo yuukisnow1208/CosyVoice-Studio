@@ -135,6 +135,7 @@ export function CompareModal({ onClose }: { onClose: () => void }) {
         sent_min_len: p.sentMinLen,
         sentence_pause: p.sentencePause,
         text_frontend: p.textFrontend,
+        fixed_sentence_seed: p.fixedSentenceSeed,
         lang: p.lang,
         timestamps: false,
         stream: false,

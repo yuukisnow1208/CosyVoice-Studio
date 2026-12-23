@@ -161,15 +161,26 @@ const KNOWN_TOKENS = new Set<string>([
 ]);
 
 /** The vocabulary a target engine accepts. Pair tags yield open + close tokens. */
-export function tagsFor(engine: TtsEngineId, opts?: { volcClosedSet?: boolean }): TagDef[] {
-  if (engine === 'local') return MARKUP.local;
+export function tagsFor(
+  engine: TtsEngineId,
+  opts?: { volcClosedSet?: boolean; localEngine?: string },
+): TagDef[] {
+  if (engine === 'local') {
+    const local = opts?.localEngine ? String(opts.localEngine).trim().toLowerCase() : 'cosyvoice';
+    // Only CosyVoice3 understands inline markup; the other local models read
+    // any token aloud.
+    return local === 'cosyvoice' ? MARKUP.local : [];
+  }
   if (engine === 'ali') return MARKUP.ali;
   // MiniMax has no inline control-tag vocabulary; known tags are stripped.
   if (engine === 'minimax') return [];
   return opts?.volcClosedSet ? MARKUP.volc.filter((d) => d.closed === true) : MARKUP.volc;
 }
 
-function supportedTokens(engine: TtsEngineId, opts?: { volcClosedSet?: boolean }): Set<string> {
+function supportedTokens(
+  engine: TtsEngineId,
+  opts?: { volcClosedSet?: boolean; localEngine?: string },
+): Set<string> {
   const set = new Set<string>();
   for (const def of tagsFor(engine, opts)) {
     for (const token of pairTokens(def.tag)) set.add(token);
@@ -187,7 +198,7 @@ function supportedTokens(engine: TtsEngineId, opts?: { volcClosedSet?: boolean }
 export function sanitizeForEngine(
   text: string,
   engine: TtsEngineId,
-  opts?: { volcClosedSet?: boolean; ssml?: boolean },
+  opts?: { volcClosedSet?: boolean; ssml?: boolean; localEngine?: string },
 ): { text: string; ignored: string[] } {
   const supported = supportedTokens(engine, opts);
   const ignored: string[] = [];

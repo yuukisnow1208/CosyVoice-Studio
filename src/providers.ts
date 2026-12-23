@@ -118,6 +118,13 @@ export function supportsCapability(id: string, cap: string): boolean {
   return !!providerCapabilities(id)[cap];
 }
 
+/** Local models that take the whole text in one worker request and split/pause
+ *  internally, so app-level sentence splitting, seam trim/fade and gap events
+ *  do not apply. Mirrors SYNTH_PROFILES in server/synth_profiles.py. */
+export function isNativeLongText(id: string): boolean {
+  return id === 'index25' || id === 'gsv5';
+}
+
 /** VoxCPM2 design/basic modes run without a reference clip or saved voice. */
 export function isProviderNoRef(id: string, values?: Record<string, any>): boolean {
   if (id !== 'voxcpm') return false;
@@ -337,7 +344,7 @@ export function buildProviderRequest(
   providerParams: Record<string, any>,
   synth: {
     speed: number; seed: number | null; sentMinLen: number; textFrontend: boolean; stream: boolean;
-    sentencePause?: number; timestamps?: boolean;
+    sentencePause?: number; fixedSentenceSeed?: boolean; timestamps?: boolean;
   },
 ): Record<string, any> {
   const p = providerById(id);
@@ -346,6 +353,7 @@ export function buildProviderRequest(
     voice_id: voice.id,
     text,
     seed,
+    fixed_sentence_seed: synth.fixedSentenceSeed ?? true,
     prompt_lang: voice.prompt_lang || '',
     sent_min_len: synth.sentMinLen,
     sentence_pause: synth.sentencePause ?? 0,
@@ -437,6 +445,36 @@ export function providerModelSizeLabel(id: string): string {
 
 export function providerEnvSizeLabel(id: string, kind: 'gpu' | 'cpu'): string {
   return providerById(id)?.assets?.env?.[kind]?.size_label || '';
+}
+
+export function extDeviceResolved(
+  device: string | undefined,
+  devices: { id: string; available?: boolean }[],
+): string {
+  const raw = device || 'auto';
+  if (raw === 'auto') {
+    const firstCuda = devices.find((d) => d.id.startsWith('cuda') && d.available);
+    return firstCuda?.id || (devices.some((d) => d.id !== 'auto') ? 'cpu' : 'auto');
+  }
+  return raw === 'cuda' ? 'cuda:0' : raw;
+}
+
+export function titleDeviceText(opts: {
+  localExt: boolean;
+  extDevice?: string;
+  devices: { id: string; label?: string; available?: boolean }[];
+  activeDevice?: string;
+  inferEngine: string;
+}): string {
+  const backendLabel = opts.devices.find((d) => d.id.startsWith('cuda'))?.label?.split(' · ')[0] || 'GPU';
+  if (opts.localExt) {
+    const resolved = extDeviceResolved(opts.extDevice, opts.devices);
+    return resolved.startsWith('cuda') ? `${backendLabel} 就绪` : 'CPU 就绪';
+  }
+  const ovPlan = opts.inferEngine.startsWith('ov') && opts.activeDevice && opts.activeDevice.toLowerCase() !== 'cpu'
+    ? opts.activeDevice.replace(/\s*\/\s*/g, ' · ') : '';
+  return ovPlan ? `${ovPlan} 就绪`
+    : opts.activeDevice === 'cuda' ? `${backendLabel} 就绪` : 'CPU 就绪';
 }
 
 export function providerArchiveName(id: string, kind?: 'gpu' | 'cpu' | 'model' | string): string {

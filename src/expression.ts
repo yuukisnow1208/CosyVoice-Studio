@@ -84,7 +84,7 @@ export function toneSig(chips: string[], custom: string, p: TonePresetParams): s
     [...chips].sort().join(','),
     custom.trim(),
     p.speed, p.topK, p.flowSteps, p.maxRatio, p.minRatio, p.sentMinLen, p.sentencePause,
-    p.textFrontend, p.lang,
+    p.textFrontend, p.fixedSentenceSeed ?? true, p.lang,
   ].join('|');
 }
 
@@ -95,18 +95,20 @@ export function buildExpressionInstruct(chips: string[], custom: string): string
 }
 
 function externalSynthSig(engine: LocalEngineId, p: Partial<TonePresetParams>): string {
-  if (engine === 'index25') return String(p.textFrontend ?? true);
-  if (engine === 'gsv5') return String(p.speed ?? 1);
-  if (engine === 'voxcpm') return String(p.sentencePause ?? 0);
-  return '';
+  const fixed = String(p.fixedSentenceSeed ?? true);
+  if (engine === 'index25') return `${p.textFrontend ?? true}|${fixed}`;
+  if (engine === 'gsv5') return `${p.speed ?? 1}|${fixed}`;
+  if (engine === 'voxcpm') return `${p.sentencePause ?? 0}|${fixed}`;
+  return fixed;
 }
 
 /** The only global synth fields an external engine preset is allowed to touch. */
 export function externalSynthPatch(engine: LocalEngineId, p: TonePresetParams): Partial<SynthParams> {
-  if (engine === 'index25') return { textFrontend: p.textFrontend };
-  if (engine === 'gsv5') return { speed: p.speed };
-  if (engine === 'voxcpm') return { sentencePause: p.sentencePause ?? 0 };
-  return {};
+  const fixed = p.fixedSentenceSeed ?? true;
+  if (engine === 'index25') return { textFrontend: p.textFrontend, fixedSentenceSeed: fixed };
+  if (engine === 'gsv5') return { speed: p.speed, fixedSentenceSeed: fixed };
+  if (engine === 'voxcpm') return { sentencePause: p.sentencePause ?? 0, fixedSentenceSeed: fixed };
+  return { fixedSentenceSeed: fixed };
 }
 
 export function capturePresetValues(engine: LocalEngineId, values: unknown): Record<string, any> | undefined {

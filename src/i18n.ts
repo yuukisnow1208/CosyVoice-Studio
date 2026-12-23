@@ -45,7 +45,10 @@ export function translateString(raw: string, lang: Lang): string {
   if (lang !== 'en' || !raw) return raw;
   const punct = PUNCT_EN[raw.trim()];
   if (punct !== undefined) return raw.replace(raw.trim(), punct);
-  if (!CJK.test(raw)) return raw;
+  if (!CJK.test(raw)) {
+    const direct = EN[compactWhitespace(raw)] ?? EN[raw.trim()];
+    return direct !== undefined ? polishEnglish(direct) : raw;
+  }
   const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw);
   if (!m) return raw;
   const core = m[2];

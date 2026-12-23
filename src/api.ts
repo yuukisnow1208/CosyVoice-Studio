@@ -50,7 +50,15 @@ export interface ModelEntry {
   size_gb: number;
 }
 
-export async function getModels(): Promise<{ current: string; models: ModelEntry[] }> {
+export interface ModelsPayload {
+  current: string;
+  models: ModelEntry[];
+  fixed?: boolean;
+  engine?: string;
+  ov_installed?: boolean;
+}
+
+export async function getModels(): Promise<ModelsPayload> {
   const r = await fetch(`${base}/api/models`, { headers: authHeaders() });
   if (!r.ok) throw new Error('models failed');
   return r.json();
@@ -256,7 +264,7 @@ export interface ServiceConfig {
   gen_defaults: {
     stream: boolean; speed: number; top_k: number; flow_steps: number;
     max_ratio: number; min_ratio: number; sent_min_len: number; text_frontend: boolean;
-    sentence_pause?: number;
+    sentence_pause?: number; fixed_sentence_seed?: boolean;
   };
 }
 
@@ -282,6 +290,32 @@ export async function postService(patch: {
   });
   if (!r.ok) throw new Error((await r.json()).detail || 'service failed');
   return r.json();
+}
+
+export interface CosyModelChoiceResult {
+  choice: 'base' | 'rl' | 'ov';
+  local_engine: LocalEngineId;
+  engine: EngineId;
+  current: string;
+  ov_model_dir: string;
+  active_device: string;
+  resident: string;
+  local_engines?: Record<string, LocalEngineInfo>;
+  engines?: EngineEntry[];
+}
+
+export async function selectCosyModel(
+  choice: 'base' | 'rl' | 'ov',
+  ovEngine?: EngineId,
+): Promise<CosyModelChoiceResult> {
+  const body: Record<string, string> = { choice };
+  if (ovEngine) body.engine = ovEngine;
+  const r = await fetch(`${base}/api/cosyvoice/model`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
+  });
+  return jsonOrThrow<CosyModelChoiceResult>(r, 'switch model failed');
 }
 
 export async function switchModel(id: string): Promise<void> {
@@ -416,6 +450,7 @@ export interface GenParams {
   instruct?: string;
   speed?: number;
   seed?: number;
+  fixed_sentence_seed?: boolean;
   stream?: boolean;
   top_k?: number;
   flow_steps?: number;

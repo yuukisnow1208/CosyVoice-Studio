@@ -8,8 +8,8 @@
 import { useEffect, useState } from 'react';
 import { Sparkles, Square, X } from 'lucide-react';
 import { useStudio } from '../store';
-import { ENGINE_OPTIONS } from '../cloud/engines';
 import { segmentsForPreview } from '../cloud/polish';
+import { getPolishProfile } from '../../electron/cloud/profiles';
 import type { PolishDensity } from '../types';
 import { POLISH_EXTRA_MAX } from '../../electron/cloud/contract';
 import { Dropdown } from './Dropdown';
@@ -86,7 +86,7 @@ export function PolishButton() {
 export function PolishPanel() {
   const {
     text, polish, polishOpen, polishUndo, polishOpts, setPolishOpts,
-    engine, cloud, setCloudSecret, setView,
+    engine, localEngine, cloud, setCloudSecret, setView,
     runPolish, cancelPolish, acceptPolish, discardPolish, undoPolish,
   } = useStudio();
 
@@ -137,8 +137,24 @@ export function PolishPanel() {
 
   if (!visible) return null;
 
-  const targetEngine = polish.status === 'idle' ? engine : polish.target;
-  const short = ENGINE_OPTIONS.find((o) => o.id === targetEngine)?.short ?? '本地';
+  // while a run is showing, its frozen model/profile wins; idle uses the live composer
+  const profile = polish.status === 'idle'
+    ? getPolishProfile(engine, localEngine)
+    : getPolishProfile(polish.target, polish.localEngine);
+  const short = profile.short;
+  const preserveLabel = profile.preserveLabel === 'markup' ? '只加标记，不改措辞' : '只改标点，不改措辞';
+  const densityLabel = profile.density === 'pause' ? '停顿密度' : '标记密度';
+  const helpText = profile.markup
+    ? `让 DeepSeek 按「${short}」的标记规则润色并插入标记；结果先预览，点「采用」才会写入文本，采用后还能撤销。需要先在「设置 → 云端服务」填写 DeepSeek API Key。`
+    : profile.instruction === 'style'
+      ? `让 DeepSeek 按「${short}」的朗读习惯调整标点与措辞，并给出风格建议；结果先预览，点「采用」才会写入文本，采用后还能撤销。需要先在「设置 → 云端服务」填写 DeepSeek API Key。`
+      : `让 DeepSeek 按「${short}」的朗读习惯调整标点与停顿；结果先预览，点「采用」才会写入文本，采用后还能撤销。需要先在「设置 → 云端服务」填写 DeepSeek API Key。`;
+  const hasSuggestions = !!result && (
+    (profile.chips && result.chips.length > 0) ||
+    (profile.instruction !== 'none' && result.instruction.trim().length > 0)
+  );
+  const suggestionTitle = profile.instruction === 'style' ? '建议风格' : '建议语气';
+  const suggestionCheck = profile.instruction === 'style' ? '同时应用建议的风格' : '同时应用建议的语气';
   const seconds = Math.max(0, Math.floor((now - polish.startedAt) / 1000));
   const warnings: string[] = [];
   if (result) {
@@ -175,7 +191,7 @@ export function PolishPanel() {
           <b>AI 润色</b>
           <HelpTip
             label="AI 润色：查看说明"
-            text="让 DeepSeek 按当前引擎的规则改写措辞并插入语气、停顿等标记；结果先预览，点「采用」才会写入文本，采用后还能撤销。需要先在「设置 → 云端服务」填写 DeepSeek API Key。"
+            text={helpText}
           />
           {running && (
             <button type="button" className="cs-ghost sm polish-stop" onClick={cancelPolish}>
@@ -201,19 +217,21 @@ export function PolishPanel() {
               <Switch
                 on={polishOpts.preserveWords}
                 onChange={(v) => setPolishOpts({ preserveWords: v })}
-                label="只加标记，不改措辞"
+                label={preserveLabel}
               />
-              <span>只加标记，不改措辞</span>
+              <span>{preserveLabel}</span>
             </div>
-            <div className="polish-opt">
-              <span>标记密度</span>
-              <Dropdown
-                value={polishOpts.density}
-                ariaLabel="标记密度"
-                options={DENSITY_OPTIONS}
-                onChange={(v) => setPolishOpts({ density: v as PolishDensity })}
-              />
-            </div>
+            {profile.density !== 'none' && (
+              <div className="polish-opt">
+                <span>{densityLabel}</span>
+                <Dropdown
+                  value={polishOpts.density}
+                  ariaLabel={densityLabel}
+                  options={DENSITY_OPTIONS}
+                  onChange={(v) => setPolishOpts({ density: v as PolishDensity })}
+                />
+              </div>
+            )}
             <input
               className="synth-input polish-extra"
               value={polishOpts.extra}
@@ -225,8 +243,12 @@ export function PolishPanel() {
             />
           </div>
 
-          <p className="polish-target">按「{short}」能识别的标记润色</p>
-          {targetEngine !== 'local' && (
+          <p className="polish-target">
+            {profile.markup
+              ? `按「${short}」能识别的标记润色`
+              : `按「${short}」的朗读特点调整标点和措辞`}
+          </p>
+          {(profile.id === 'volc' || profile.id === 'ali') && (
             <p className="polish-target">
               该引擎没有逐字重读标记，AI 会用语气标签、标点和整体指令来表现强调
             </p>
@@ -311,7 +333,7 @@ export function PolishPanel() {
           {polish.status === 'done' && result && (
             <div className="polish-done" role="status" aria-live="polite">
               <div className="polish-preview" role="document" aria-label="润色结果预览">
-                {segmentsForPreview(result.text, polish.target, polish.closedSet)
+                {segmentsForPreview(result.text, polish.target, polish.closedSet, polish.localEngine)
                   .map((seg, i) => (
                     seg.tag
                       ? <mark key={i} className={`polish-tag polish-tag-${seg.tag.kind}`} title={seg.tag.zh}>{seg.text}</mark>
@@ -325,22 +347,24 @@ export function PolishPanel() {
                 </ul>
               )}
 
-              {(result.chips.length > 0 || result.instruction.trim()) && (
+              {hasSuggestions && (
                 <div className="polish-sugs">
-                  <span className="polish-sug-head">建议语气</span>
-                  {result.chips.length > 0 && (
+                  <span className="polish-sug-head">{suggestionTitle}</span>
+                  {profile.chips && result.chips.length > 0 && (
                     <div className="polish-sug-chips">
                       {result.chips.map((chip) => <span className="chip on" key={chip}>{chip}</span>)}
                     </div>
                   )}
-                  {result.instruction.trim() && <p className="polish-instruction">{result.instruction}</p>}
+                  {profile.instruction !== 'none' && result.instruction.trim() && (
+                    <p className="polish-instruction">{result.instruction}</p>
+                  )}
                   <label className="polish-sug-check">
                     <input
                       type="checkbox"
                       checked={applySuggestions}
                       onChange={(e) => setApplySuggestions(e.target.checked)}
                     />
-                    同时应用建议的语气
+                    {suggestionCheck}
                   </label>
                 </div>
               )}

@@ -68,7 +68,7 @@ const CLOUD_HINTS: Record<CloudEngineId, string[]> = {
  */
 export function ClonePage() {
   const {
-    refreshVoices, setView, selectVoice, engine,
+    refreshVoices, setView, openSettings, selectVoice, engine,
     cloud, refreshCloud, transcribeAudio, cancelTranscribe,
     cloudVoices, cloneCloudVoice, removeCloudVoice, useCloudVoice,
     aliParams, localEngine, localEngines, serverOnline,
@@ -394,7 +394,7 @@ export function ClonePage() {
       return;
     }
     if (!localEngineUsable) {
-      setError(`${localEngineLabel} 尚未安装或缺少运行环境，请先前往下载管理`);
+      setError(`${localEngineLabel} 尚未安装或缺少运行环境，请先前往 设置 → 下载管理`);
       return;
     }
     setBusy(true);
@@ -631,7 +631,7 @@ export function ClonePage() {
               : `${localEngineLabel} 尚未安装`}
           </span>
           <div className="clone-asr-bar-ctl">
-            <button className="cs-tonal sm" onClick={() => setView('downloads')}>去下载管理</button>
+            <button className="cs-tonal sm" onClick={() => openSettings('downloads')}>去下载管理</button>
           </div>
         </div>
       )}

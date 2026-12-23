@@ -93,8 +93,9 @@ const BASE = {
     { id: 'llm.pt', label: 'CosyVoice3 · Base', file: 'llm.pt', size_gb: 1.9 },
   ],
   devices: [
+    { id: 'cuda:0', label: 'CUDA · 8 GB', name: 'NVIDIA RTX 4070', available: true },
+    { id: 'cpu', label: 'CPU', available: true },
     { id: 'auto', label: '自动选择', available: true },
-    { id: 'cuda:0', label: 'GPU 0', name: 'NVIDIA RTX 4070', available: true },
   ],
   activeDevice: 'cuda', devicePref: 'auto', resident: 'cuda', keepMode: 'always',
   sysInfo: {
@@ -167,27 +168,6 @@ async function bootMain(view, extra = '', height = 800) {
   await sleep(2200);
 }
 
-async function panelShot(name, hash, width, height) {
-  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url: `${PAGE_URL}?shot=${Date.now()}#${hash}` });
-  await sleep(2000);
-  await evaluate(`(() => {
-    localStorage.setItem('cosy-studio-theme', 'light');
-    const st = window.__cosy.getState();
-    if (st.theme === 'dark') st.toggleTheme();
-    window.__cosy.setState(${JSON.stringify({ ...BASE, view: 'synth' })});
-    window.__cosy.setState({
-      text: ${JSON.stringify(TEXT)},
-      chips: ['平静', '稍慢'],
-      customInstruct: '像深夜电台一样娓娓道来。',
-      synthParams: { speed: 0.95, seed: null, topK: 25, flowSteps: 10, maxRatio: 20, minRatio: 2, sentMinLen: 18, textFrontend: true },
-    });
-    return 'seeded';
-  })()`, true);
-  await sleep(800);
-  await shot(name);
-}
-
 await send('Page.enable');
 await send('Runtime.enable');
 
@@ -222,13 +202,8 @@ await evaluate(`(async () => {
 await sleep(700);
 await shot('s-clone.png');
 
-// 对外服务 — the panel bridge only exists in Electron; stub it so the preview
-// note does not end up in the README. The dialog opens from 合成's own row.
-await bootMain('synth', `
-  window.studio = Object.assign(window.studio || {}, {
-    panel: { open: async () => ({ ok: true }) },
-  });
-`);
+// 对外服务 — the dialog opens from 合成's own row.
+await bootMain('synth');
 await evaluate(`(() => { document.querySelector('[data-service-entry]')?.click(); return true; })()`, true);
 await sleep(600);
 await shot('s-stream.png');
@@ -290,12 +265,6 @@ await evaluate(`(() => {
 })()`);
 await sleep(500);
 await shot('s-cloud.png');
-
-// 语气调音小窗
-await panelShot('s-tone.png', 'panel=tone', 520, 720);
-
-// 对外服务小窗
-await panelShot('s-stream-panel.png', 'panel=stream&section=api', 620, 720);
 
 ws.close();
 console.log('done');

@@ -845,7 +845,7 @@
       "assets": {
         "model": {
           "type": "archive",
-          "archive": "GPT-SoVITS_V5_Engine.7z",
+          "archive": "GPTSoVITS_V5_Engine.7z",
           "size_label": "约 2.8 GB",
           "upstream": {
             "repo": "lj1995/GPT-SoVITS",

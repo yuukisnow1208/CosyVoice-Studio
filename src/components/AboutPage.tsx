@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  AudioWaveform, BookOpen, Check, Copy, Cpu, Database, ExternalLink,
-  FolderOpen, FileText, UserRound,
+  ArrowUpCircle, AudioWaveform, BookOpen, Check, CheckCircle2, CloudDownload, Copy, Cpu,
+  Database, ExternalLink, FolderOpen, FileText, Loader2, PackageCheck, RefreshCw, UserRound,
 } from 'lucide-react';
 import { useStudio } from '../store';
 import { baseUrl } from '../api';
+import { confirmDownload, runResumable } from '../downloadSession';
 import { HelpTip } from './HelpTip';
 import type { AppInfo } from '../types';
 
@@ -26,6 +27,19 @@ const modelLabel = (id: string | undefined): string => {
 };
 
 const platformLabel = (p: string): string => ({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[p] || p);
+
+type UpdateInfo = {
+  ok: boolean; message?: string;
+  current?: string; latest?: string; file?: string; size?: number; notes?: string;
+  updateAvailable?: boolean; staged?: boolean;
+};
+
+const fmtSize = (n: number): string => {
+  if (!n) return '';
+  if (n >= 1073741824) return `${(n / 1073741824).toFixed(1)} GB`;
+  if (n >= 1048576) return `${Math.round(n / 1048576)} MB`;
+  return `${Math.round(n / 1024)} KB`;
+};
 
 /** The page must render in a plain browser too (preview / smoke tests), where
  *  there is no main process to ask. Everything derived from the UA is marked
@@ -68,12 +82,73 @@ function Row({ label, value, mono, actions }: RowProps) {
 }
 
 export function AboutPage() {
-  const { health, serverOnline, serviceConfig } = useStudio();
+  const {
+    health, serverOnline, serviceConfig,
+    beginInstall, clearInstall, showDialog, installJob,
+  } = useStudio();
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [logPath, setLogPath] = useState('');
   const [note, setNote] = useState('');
   const [copied, setCopied] = useState('');
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const jobActive = !!installJob && installJob.phase !== 'done' && installJob.phase !== 'error';
+  const [upd, setUpd] = useState<UpdateInfo | null>(null);
+  const [updBusy, setUpdBusy] = useState(false);
+
+  const checkUpdate = async () => {
+    setUpdBusy(true);
+    try { setUpd(await window.studio?.updater?.check() ?? null); }
+    finally { setUpdBusy(false); }
+  };
+
+  useEffect(() => { void checkUpdate(); }, []);
+
+  const openInstaller = async () => {
+    const r = await window.studio?.updater?.install();
+    if (!r?.ok) {
+      showDialog({ tone: 'error', title: '无法启动安装程序', message: r?.message || '未知错误' });
+    }
+  };
+
+  const promptInstall = () => {
+    showDialog({
+      tone: 'ok',
+      title: `新版本 v${upd?.latest ?? ''} 已就绪`,
+      message: '安装包已下载完成。点击「打开安装程序」后，本应用会先退出，请在安装向导中按提示完成安装；安装完成后会自动启动新版本。设置、已下载的模型与推理环境都会保留。',
+      confirmLabel: '打开安装程序',
+      cancelLabel: '稍后',
+      onConfirm: () => void openInstaller(),
+    });
+  };
+
+  const startUpdate = async () => {
+    const b = typeof window !== 'undefined' ? window.studio : undefined;
+    if (!b?.dl || updBusy || jobActive) return;
+    const ok = await confirmDownload({
+      title: '下载软件更新',
+      message: `将从 ModelScope 下载 v${upd?.latest ?? ''} 安装包${upd?.size ? `（${fmtSize(upd.size)}）` : ''}。下载过程中可暂停或取消，取消会自动删除临时文件。确定开始吗？`,
+    });
+    if (!ok) return;
+    setUpdBusy(true);
+    beginInstall({
+      kind: 'app-update',
+      title: '正在下载新版本',
+      subtitle: upd?.file ? `${upd.file}${upd.size ? ` · ${fmtSize(upd.size)}` : ''} · 来自 ModelScope` : '正在获取安装包',
+      canPause: true,
+      canCancel: true,
+    });
+    const r = await runResumable(() => b.dl.start('app-update'));
+    clearInstall();
+    setUpdBusy(false);
+    if (!r.ok) {
+      if (r.message === '已取消') return;
+      showDialog({ tone: 'error', title: '更新下载失败', message: r.message || '未知错误' });
+      return;
+    }
+    setUpd((u) => (u ? { ...u, staged: true } : u));
+    promptInstall();
+  };
 
   useEffect(() => {
     const bridge = window.studio;
@@ -161,6 +236,56 @@ export function AboutPage() {
             推理模型 {modelLabel(health?.model)}{health?.model_version?.includes('2512') ? ' · 2512 版' : ''}
             {health?.device && <><span className="about-sep">·</span>{health.device}</>}
           </div>
+        </div>
+        <div className="about-update">
+          <div className="about-update-head">
+            <span className="about-update-icon"><ArrowUpCircle size={18} /></span>
+            <div className="about-update-title">
+              <b>软件更新</b>
+              <span>当前版本 v{info?.version || __APP_VERSION__}</span>
+            </div>
+            <button
+              className="about-link"
+              onClick={() => void checkUpdate()}
+              disabled={updBusy || !window.studio?.updater}
+            >
+              {updBusy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+              检查更新
+            </button>
+          </div>
+          {!window.studio?.updater ? (
+            <p className="about-update-note">浏览器预览模式无法检查更新，请在桌面版中使用。</p>
+          ) : !upd && updBusy ? (
+            <p className="about-update-note"><Loader2 size={14} className="spin" />正在检查更新…</p>
+          ) : upd?.ok && upd.updateAvailable ? (
+            <div className="about-update-body">
+              <div className="about-update-line">
+                <PackageCheck size={16} />
+                <b>发现新版本 v{upd.latest}</b>
+                {!!upd.size && <span className="about-mini">{fmtSize(upd.size)}</span>}
+              </div>
+              {!!upd.notes && <p className="about-update-notes">{upd.notes}</p>}
+              <button
+                className="about-update-btn"
+                onClick={() => (upd.staged ? promptInstall() : void startUpdate())}
+                disabled={updBusy || jobActive}
+              >
+                {upd.staged ? <CheckCircle2 size={16} /> : <CloudDownload size={16} />}
+                {upd.staged ? '打开安装程序' : updBusy || jobActive ? '正在下载…' : '下载并安装'}
+              </button>
+            </div>
+          ) : upd?.ok ? (
+            <p className="about-update-note"><CheckCircle2 size={14} />已是最新版本</p>
+          ) : (
+            <div className="about-update-body">
+              <p className="about-update-note">
+                检查更新失败{upd?.message ? `：${upd.message}` : ''}
+              </p>
+              <button className="about-link" onClick={() => void checkUpdate()} disabled={updBusy}>
+                <RefreshCw size={14} />重试
+              </button>
+            </div>
+          )}
         </div>
       </header>
 

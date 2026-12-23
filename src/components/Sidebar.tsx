@@ -1,4 +1,4 @@
-import { Compass, AudioWaveform, Mic, History, CloudDownload, Settings } from 'lucide-react';
+import { Compass, AudioWaveform, Mic, History, Settings } from 'lucide-react';
 import { useStudio } from '../store';
 import { useSlidingMark } from '../useSlidingMark';
 
@@ -7,13 +7,11 @@ const NAV = [
   { id: 'synth', label: '合成', icon: AudioWaveform },
   { id: 'clone', label: '声音克隆', icon: Mic },
   { id: 'history', label: '合成历史', icon: History },
-  { id: 'downloads', label: '下载管理', icon: CloudDownload },
 ] as const;
 
 /**
- * M3 navigation rail. Five work destinations plus 设置, each a rounded-square
- * indicator plus a 12px label. 对外服务 lives inside 合成 and 详情 lives inside
- * 设置 as sub-pages.
+ * M3 navigation rail. Four work destinations plus 设置, each a rounded-square
+ * indicator plus its label. Downloads and details live inside 设置 as sub-pages.
  */
 export function Sidebar() {
   const { view, setView } = useStudio();

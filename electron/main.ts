@@ -17,6 +17,7 @@ import {
   installEngineEnv,
   resolveEnginePaths,
   uninstallEngine,
+  uninstallEngineEnv,
 } from './engines';
 import { registerCloudIpc } from './cloud/ipc';
 import { localProviders, providerById, readManifest } from './manifest';
@@ -596,76 +597,6 @@ ipcMain.handle('win:answerCloseAsk', (_e, action: unknown) => {
   return closePrefs;
 });
 
-// ---- auxiliary panels -------------------------------------------------------
-// The 对外服务 cards can be detached into an independent window. Messages are
-// relayed between windows so the panel edits the same session state.
-type PanelKind = 'stream';
-const panelWins = new Map<string, BrowserWindow>();
-
-function loadRendererPage(target: BrowserWindow, hash: string): void {
-  if (IS_DEV) {
-    void target.loadURL(`http://localhost:5173/#${hash}`);
-  } else {
-    void target.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { hash });
-  }
-}
-
-function openPanel(kind: PanelKind, section?: string, opts?: { pin?: boolean; dark?: boolean }): { ok: boolean } {
-  if (kind !== 'stream') return { ok: false };
-  const key = `${kind}:${section || ''}`;
-  const existing = panelWins.get(key);
-  if (existing && !existing.isDestroyed()) {
-    existing.show();
-    existing.focus();
-    return { ok: true };
-  }
-  const panel = new BrowserWindow({
-    width: 620,
-    height: 700,
-    minWidth: 480,
-    minHeight: 420,
-    frame: false,
-    resizable: true,
-    maximizable: false,
-    backgroundColor: opts?.dark ? '#0E1013' : '#FFFFFF',
-    titleBarStyle: 'hidden',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  panel.setMenuBarVisibility(false);
-  panel.on('closed', () => panelWins.delete(key));
-  if (opts?.pin) panel.setAlwaysOnTop(true);
-  const hash = `panel=${kind}${section ? `&section=${encodeURIComponent(section)}` : ''}`;
-  loadRendererPage(panel, hash);
-  panelWins.set(key, panel);
-  return { ok: true };
-}
-
-ipcMain.handle('panel:open', (_e, kind: PanelKind, section?: string, opts?: { pin?: boolean; dark?: boolean }) => openPanel(kind, section, opts));
-ipcMain.handle('panel:close', (e) => {
-  BrowserWindow.fromWebContents(e.sender)?.close();
-  return { ok: true };
-});
-ipcMain.handle('panel:pin', (e, on: boolean) => {
-  const w = BrowserWindow.fromWebContents(e.sender);
-  if (!w) return { ok: false, pinned: false };
-  w.setAlwaysOnTop(!!on);
-  return { ok: true, pinned: !!on };
-});
-ipcMain.handle('panel:state', (e) => {
-  const w = BrowserWindow.fromWebContents(e.sender);
-  return { pinned: !!w?.isAlwaysOnTop() };
-});
-ipcMain.handle('panel:send', (e, msg: unknown) => {
-  for (const w of BrowserWindow.getAllWindows()) {
-    if (w.webContents === e.sender || w.isDestroyed()) continue;
-    w.webContents.send('panel:msg', msg);
-  }
-  return { ok: true };
-});
 // Cloud/AI channels (cloud:*, ai:*, tts:cloud*); the secret store is created
 // lazily on the first call, which is always after app 'ready'.
 registerCloudIpc(() => win);
@@ -1984,10 +1915,10 @@ function providerStatuses(): Record<string, any>[] {
       env: {
         installed: st.envReady,
         kind: st.envKind,
-        gpuInstalled: st.envReady && st.envKind === 'gpu',
-        cpuInstalled: st.envReady && st.envKind === 'cpu',
-        gpuCompatible: st.envKind === 'gpu' ? st.envCompatible : undefined,
-        cpuCompatible: st.envKind === 'cpu' ? st.envCompatible : undefined,
+        gpuInstalled: st.gpuInstalled,
+        cpuInstalled: st.cpuInstalled,
+        gpuCompatible: st.gpuCompatible,
+        cpuCompatible: st.cpuCompatible,
         compatible: st.envCompatible,
       },
       extras: {},
@@ -2067,14 +1998,22 @@ ipcMain.handle('providers:useEnv', async (_e, id: unknown, kind: unknown) => {
   const prov = providerById(id)!;
   if (!prov.builtin) {
     const st = engineStatus(userDir(), id);
+    const installed = kind === 'gpu' ? st.gpuInstalled : st.cpuInstalled;
+    const compatible = kind === 'gpu' ? st.gpuCompatible : st.cpuCompatible;
+    if (!installed) return { ok: false, message: '该运行环境尚未安装，请先下载' };
+    if (compatible === false) return { ok: false, message: '该运行环境不兼容，请重新下载' };
     if (st.envReady && st.envKind === kind) return { ok: true, message: '当前已使用该运行环境' };
-    return { ok: false, message: '该运行环境尚未安装，请先下载安装' };
+    configureEngine(userDir(), id, { env_kind: kind });
+    return { ok: true, message: '已切换运行环境，重启推理服务后生效' };
   }
+  const b = cosyBackendStatus();
   const installed = kind === 'gpu'
-    ? fs.existsSync(path.join(gpuEnvDir(), 'python', 'python.exe'))
-    : (fs.existsSync(path.join(cpuEnvDir(), 'python', 'python.exe'))
-      || fs.existsSync(path.join(bundledCpuEnvDir(), 'python', 'python.exe')));
-  if (!installed) return { ok: false, message: '该运行环境尚未安装，请先下载安装' };
+    ? (b.gpuInstalled && b.gpuCompatible)
+    : (b.cpuInstalled && b.cpuCompatible);
+  if (!installed) {
+    const present = kind === 'gpu' ? b.gpuInstalled : b.cpuInstalled;
+    return { ok: false, message: present ? '该运行环境不兼容，请重新下载' : '该运行环境尚未安装，请先下载安装' };
+  }
   const prefs = readProviderPrefs();
   prefs.cosyvoice = { ...(prefs.cosyvoice || {}), envKind: kind };
   writeProviderPrefs(prefs);
@@ -2105,17 +2044,7 @@ ipcMain.handle('providers:uninstallEnv', async (_e, id: unknown, kind: unknown) 
     }
     return { ok: true, message: '已卸载，重启应用生效' };
   }
-  const base = path.join(userDir(), 'engines', prov.vocab_dir || id);
-  const envDir = path.join(base, 'env');
-  try {
-    const root = path.resolve(path.join(userDir(), 'engines')) + path.sep;
-    if (!path.resolve(envDir).startsWith(root)) return { ok: false, message: '拒绝删除应用数据目录之外的路径' };
-    if (!fs.existsSync(envDir)) return { ok: false, message: '该运行环境尚未安装' };
-    fs.rmSync(envDir, { recursive: true, force: true });
-    return { ok: true, message: '运行环境已卸载' };
-  } catch (e) {
-    return { ok: false, message: `卸载失败（可能正在被推理进程占用，请先切换到其他引擎）：${(e as Error).message}` };
-  }
+  return uninstallEngineEnv(userDir(), id, kind);
 });
 
 ipcMain.handle('providers:installExtra', async (_e, id: unknown, extraId: unknown) => {

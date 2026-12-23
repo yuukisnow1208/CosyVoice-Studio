@@ -5,17 +5,20 @@ import {
 } from 'lucide-react';
 import * as api from '../api';
 import { useStudio } from '../store';
+import type { SettingsTab } from '../store';
 import { Switch } from './Switch';
 import type { KeepMode, DevicePref } from '../api';
 import { HelpTip } from './HelpTip';
 import { confirmDownload } from '../downloadSession';
 import { CloudSettings } from './CloudSettings';
 import { AboutPage } from './AboutPage';
+import { DownloadsPage } from './DownloadsPage';
 import { PillTabs } from './PillTabs';
 import type { PillTabItem } from './PillTabs';
 import { providerById, providerName, providerVariantLabel } from '../providers';
 import { cloudEngineName } from '../cloud/engines';
 import { EngineExtras } from './EngineExtras';
+import type { UnifiedProviderStatus } from '../types';
 
 const MODES: { id: KeepMode; title: string; desc: string; icon: typeof Zap }[] = [
   { id: 'always', title: '常驻显存', desc: '模型始终加载在显存中，响应最快（约 9 GB 显存）', icon: Zap },
@@ -23,12 +26,11 @@ const MODES: { id: KeepMode; title: string; desc: string; icon: typeof Zap }[] =
   { id: 'on_use', title: '随用随加载', desc: '每次合成前上载、用完立即释放显存，空闲时占用最低', icon: HardDrive },
 ];
 
-type SettingTab = 'studio' | 'perf' | 'cloud' | 'about';
-
-const SETTING_TABS: PillTabItem<SettingTab>[] = [
+const SETTING_TABS: PillTabItem<SettingsTab>[] = [
   { id: 'studio', title: 'Studio设置', icon: Settings },
   { id: 'perf', title: '推理性能', icon: Gauge },
   { id: 'cloud', title: '云端服务', icon: Cloud },
+  { id: 'downloads', title: '下载管理', icon: CloudDownload },
   { id: 'about', title: '详情', icon: Info },
 ];
 
@@ -72,13 +74,15 @@ export function SettingsPage() {
     inferEngine, engines, engineSaving, setInferEngine, torchFp16, setTorchFp16, ovModelDir,
     sysInfo, loadSystemInfo,
     engine, localEngine, localEngines, localEngineSaving, localEngineError, setLocalEngineConfig,
-    reconnectBackend,
+    reconnectBackend, settingsTab: tab, openSettings: setTab,
   } = useStudio();
-  const [tab, setTab] = useState<SettingTab>('studio');
   const [backendStatus, setBackendStatus] = useState<{ autoLoad: boolean } | null>(null);
   const [backendMsg, setBackendMsg] = useState('');
   const [diag, setDiag] = useState<BackendDiag | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [envProv, setEnvProv] = useState<UnifiedProviderStatus | null>(null);
+  const [envSaving, setEnvSaving] = useState(false);
+  const [envError, setEnvError] = useState('');
   const [tick, setTick] = useState(0);
   const [closePrefs, setClosePrefs] = useState<{ action: 'minimize' | 'quit'; asked: boolean } | null>(null);
   const closeAction = closePrefs?.action ?? 'minimize';
@@ -232,9 +236,19 @@ export function SettingsPage() {
     || localProvider?.default_variant
     || variants[0]?.id
     || '';
-  const extModelLabel = variantField ? providerVariantLabel(localEngine, extVariant) : '固定模型';
+  const extModelLabel = variantField ? providerVariantLabel(localEngine, extVariant) : '';
+  const gpuRank = (id: string) => (id.startsWith('cuda') ? 0 : 1);
+  const deviceChoices = devices
+    .filter((d) => d.id !== 'auto')
+    .sort((a, b) => gpuRank(a.id) - gpuRank(b.id) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+  const firstCuda = deviceChoices.find((d) => d.id.startsWith('cuda') && d.available);
+  const resolvedDevicePref: DevicePref = devicePref === 'auto'
+    ? (firstCuda ? (firstCuda.id as DevicePref) : 'cpu')
+    : devicePref;
   const rawExtDevice = activeExtInfo?.device || 'auto';
-  const extDevice = rawExtDevice === 'cuda' ? 'cuda:0' : rawExtDevice;
+  const extDevice = rawExtDevice === 'auto'
+    ? (firstCuda?.id || (deviceChoices.length ? 'cpu' : 'auto'))
+    : rawExtDevice === 'cuda' ? 'cuda:0' : rawExtDevice;
   const extDeviceLabel = (id: string) => {
     if (!id || id === 'auto') return '自动设备';
     if (id === 'cpu') return 'CPU';
@@ -264,8 +278,10 @@ export function SettingsPage() {
   const activeModelText = cloudActive
     ? `云端服务模型（${cloudLabel}）`
     : workerId
-      ? `${localEngineLabel} · ${extModelLabel}`
-      : `${modelLabel(health?.model)}${health?.model_version?.includes('2512') ? ' · 2512 版' : ''}${inferEngine.startsWith('ov') ? ' · OpenVINO 固定权重' : ''}`;
+      ? (variantField ? `${localEngineLabel} · ${extModelLabel}` : localEngineLabel)
+      : inferEngine.startsWith('ov')
+        ? 'CosyVoice3 · OV（OpenVINO）'
+        : `${modelLabel(health?.model)}${health?.model_version?.includes('2512') ? ' · 2512 版' : ''}`;
   const perfLead = cloudActive
     ? `当前使用云端引擎：${cloudLabel}`
     : workerId
@@ -273,6 +289,92 @@ export function SettingsPage() {
       : inferEngine !== 'torch'
         ? `当前生效：${engineOptionLabel(inferEngine)} · OpenVINO 图常驻内存`
         : `当前生效：${activeDevice === 'cuda' ? `${gpuLabel} ${activeDevice}` : 'CPU'} · ${resident === 'cuda' ? '模型常驻显存' : '模型已释放'}`;
+
+  const envProviderId = workerId || 'cosyvoice';
+  const loadEnvStatus = async () => {
+    const bridge = typeof window !== 'undefined' ? window.studio?.providers : undefined;
+    if (!bridge) { setEnvProv(null); return; }
+    try {
+      const list = await bridge.status();
+      setEnvProv(list.find((p) => p.id === envProviderId) || null);
+    } catch { /* ignore */ }
+  };
+  useEffect(() => {
+    let alive = true;
+    setEnvError('');
+    const bridge = typeof window !== 'undefined' ? window.studio?.providers : undefined;
+    if (!bridge) { setEnvProv(null); return; }
+    const load = () => {
+      void bridge.status()
+        .then((list) => { if (alive) setEnvProv(list.find((p) => p.id === envProviderId) || null); })
+        .catch(() => { /* ignore */ });
+    };
+    load();
+    const t = setInterval(load, 4000);
+    return () => { alive = false; clearInterval(t); };
+  }, [envProviderId]);
+
+  const envVenv = envProv?.paths?.venv || '';
+  const envManaged = !!envProv && (!workerId || /[\\/]env(?:-gpu|-cpu)?$/.test(envVenv));
+  const bothEnvInstalled = envManaged && !!envProv?.env.gpuInstalled && !!envProv?.env.cpuInstalled;
+  const runtimeEnvKind: 'gpu' | 'cpu' | '' =
+    envProv?.env.kind === 'gpu' || envProv?.env.kind === 'cpu' ? envProv.env.kind : '';
+  const switchEnvKind = async (kind: 'gpu' | 'cpu') => {
+    if (!envProv || envSaving || runtimeEnvKind === kind) return;
+    const compatible = kind === 'gpu' ? envProv.env.gpuCompatible !== false : envProv.env.cpuCompatible !== false;
+    if (!compatible) return;
+    setEnvSaving(true);
+    setEnvError('');
+    try {
+      if (workerId) {
+        const ok = await setLocalEngineConfig(workerId, { env_kind: kind });
+        if (!ok) throw new Error(useStudio.getState().localEngineError || '切换运行环境失败');
+      } else {
+        const r = await window.studio?.providers.useEnv('cosyvoice', kind);
+        if (!r?.ok) throw new Error(r?.message || '切换运行环境失败');
+        await refreshDiag();
+      }
+      await loadEnvStatus();
+    } catch (e) {
+      setEnvError(e instanceof Error ? e.message : '切换运行环境失败');
+    } finally {
+      setEnvSaving(false);
+    }
+  };
+  const envChoice = bothEnvInstalled ? (
+    <div className="set-choice">
+      <div className="set-sub">运行环境</div>
+      <div className="set-modes" role="radiogroup" aria-label="运行环境">
+        {(['gpu', 'cpu'] as const).map((kind) => {
+          const compatible = kind === 'gpu' ? envProv?.env.gpuCompatible !== false : envProv?.env.cpuCompatible !== false;
+          return (
+            <button
+              key={kind}
+              type="button"
+              role="radio"
+              aria-checked={runtimeEnvKind === kind}
+              className={`set-mode ${runtimeEnvKind === kind ? 'on' : ''}`}
+              disabled={envSaving || !compatible}
+              onClick={() => void switchEnvKind(kind)}
+            >
+              <span className="set-mode-icon">{kind === 'gpu' ? <Zap size={20} /> : <Cpu size={20} />}</span>
+              <span className="set-mode-txt">
+                <b>{kind === 'gpu' ? 'GPU 运行环境' : 'CPU 运行环境'}</b>
+              </span>
+              <span className={`set-radio ${runtimeEnvKind === kind ? 'on' : ''}`} aria-hidden="true" />
+            </button>
+          );
+        })}
+      </div>
+      {envError && (
+        <div className="set-note" style={{ color: 'var(--md-error)', padding: '10px 20px 14px', marginTop: 0 }}>
+          {envError}
+        </div>
+      )}
+    </div>
+  ) : envError ? (
+    <div className="set-note" style={{ color: 'var(--md-error)' }}>{envError}</div>
+  ) : null;
 
   const DEVICE_DESC: Record<string, string> = {
     auto: '有 NVIDIA 显卡（CUDA）时用 GPU，没有则用 CPU',
@@ -490,7 +592,7 @@ export function SettingsPage() {
           <>
             <div className="settings-lead">
               <span>{perfLead}</span>
-              {(deviceSaving || keepSaving || engineSaving || localEngineSaving) && <Loader2 size={18} className="spin" style={{ marginLeft: 'auto' }} />}
+              {(deviceSaving || keepSaving || engineSaving || localEngineSaving || envSaving) && <Loader2 size={18} className="spin" style={{ marginLeft: 'auto' }} />}
             </div>
             <div className="set-card">
               {workerId ? (
@@ -502,8 +604,8 @@ export function SettingsPage() {
                     {!extInstalled && (
                       <div className="set-empty">
                         {activeExtInfo?.needs_env
-                          ? '该引擎缺少运行环境，请先在下载管理下载运行环境。'
-                          : '该引擎尚未安装，请先在下载管理下载模型压缩包。'}
+                          ? '该引擎缺少运行环境，请先在 设置 → 下载管理 下载运行环境。'
+                          : '该引擎尚未安装，请先在 设置 → 下载管理 下载模型压缩包。'}
                       </div>
                     )}
                     <div className="set-row">
@@ -511,18 +613,18 @@ export function SettingsPage() {
                         <b>{localEngineLabel}</b>
                         <span>
                           状态：{extStateText}
-                          {variantField ? ` · 当前版本 ${extModelLabel}` : ' · 固定模型，不支持模型切换'}
+                          {variantField ? ` · 当前版本 ${extModelLabel}` : ''}
                         </span>
                       </div>
                       <div className="set-row-ctl">
                         {localEngineSaving && <Loader2 size={18} className="spin" />}
                         <span className={`st-env-badge ${extInstalled ? 'ok' : ''}`}>{extInstalled ? '已安装' : '未就绪'}</span>
-                        <button className="cs-ghost sm" onClick={() => useStudio.getState().setView('downloads')}>下载管理</button>
+                        <button className="cs-ghost sm" onClick={() => setTab('downloads')}>下载管理</button>
                       </div>
                     </div>
                   </div>
 
-                  {variantField ? (
+                  {variantField && (
                     <div className="set-choice">
                       <div className="set-sub">{variantField.label}</div>
                       <div className="set-modes" role="radiogroup" aria-label={variantField.label}>
@@ -547,51 +649,45 @@ export function SettingsPage() {
                         ))}
                       </div>
                     </div>
-                  ) : (
-                    <div className="set-choice">
-                      <div className="set-sub">推理模型</div>
-                      <div className="set-row">
-                        <div className="set-row-txt">
-                          <b>{localEngineLabel} · 固定模型</b>
-                        </div>
-                        <div className="set-row-ctl"><span className="st-env-badge">不可切换</span></div>
-                      </div>
-                    </div>
                   )}
 
-                  <div className="set-choice">
-                    <div className="set-sub">
-                      {`推理设备 · ${localEngineLabel}`}
-                    </div>
-                    {devices.length === 0 ? (
-                      <div className="set-empty">后端连接后读取可用的推理设备</div>
-                    ) : (
-                      <div className="set-modes" role="radiogroup" aria-label="扩展引擎推理设备">
-                        {devices.map((d) => {
-                          const isCuda = d.id.startsWith('cuda');
-                          return (
-                            <button
-                              key={d.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={extDevice === d.id}
-                              className={`set-mode ${extDevice === d.id ? 'on' : ''}`}
-                              disabled={localEngineSaving || !extInstalled || (isCuda && !d.available)}
-                              onClick={() => {
-                                if (extDevice !== d.id) applyExtConfig({ device: d.id });
-                              }}
-                            >
-                              <span className="set-mode-icon"><Cpu size={20} /></span>
-                              <span className="set-mode-txt">
-                                <b>{deviceTitle(d)}</b>
-                              </span>
-                              <span className={`set-radio ${extDevice === d.id ? 'on' : ''}`} aria-hidden="true" />
-                            </button>
-                          );
-                        })}
+                  {envChoice}
+
+                  {deviceChoices.length !== 1 && (
+                    <div className="set-choice">
+                      <div className="set-sub">
+                        {`推理设备 · ${localEngineLabel}`}
                       </div>
-                    )}
-                  </div>
+                      {deviceChoices.length === 0 ? (
+                        <div className="set-empty">后端连接后读取可用的推理设备</div>
+                      ) : (
+                        <div className="set-modes" role="radiogroup" aria-label="扩展引擎推理设备">
+                          {deviceChoices.map((d) => {
+                            const isCuda = d.id.startsWith('cuda');
+                            return (
+                              <button
+                                key={d.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={extDevice === d.id}
+                                className={`set-mode ${extDevice === d.id ? 'on' : ''}`}
+                                disabled={localEngineSaving || !extInstalled || (isCuda && !d.available)}
+                                onClick={() => {
+                                  if (extDevice !== d.id) applyExtConfig({ device: d.id });
+                                }}
+                              >
+                                <span className="set-mode-icon"><Cpu size={20} /></span>
+                                <span className="set-mode-txt">
+                                  <b>{deviceTitle(d)}</b>
+                                </span>
+                                <span className={`set-radio ${extDevice === d.id ? 'on' : ''}`} aria-hidden="true" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {localEngineError && (
                     <div className="set-note" style={{ color: 'var(--md-error)', padding: '10px 20px 14px', marginTop: 0 }}>
                       {localEngineError}
@@ -609,6 +705,7 @@ export function SettingsPage() {
                 </>
               ) : (
                 <>
+                  {engines.length !== 1 && (
                   <div className="set-choice">
                     <div className="set-sub">
                       推理引擎 · 按你的硬件选择推理后端
@@ -687,6 +784,7 @@ export function SettingsPage() {
                       </div>
                     )}
                   </div>
+                  )}
 
                   {inferEngine === 'torch' && (
                     <div className="set-choice">
@@ -714,7 +812,9 @@ export function SettingsPage() {
                     </div>
                   )}
 
-                  {inferEngine === 'torch' ? (
+                  {inferEngine === 'torch' && envChoice}
+
+                  {inferEngine === 'torch' && deviceChoices.length !== 1 && (
                     <div className="set-choice">
                       <div className="set-sub">
                         推理设备 · 有 NVIDIA 显卡（CUDA）时选 GPU，速度快得多
@@ -723,22 +823,22 @@ export function SettingsPage() {
                           text="GPU 加速目前只支持 NVIDIA 显卡（CUDA）。AMD 与 Intel 显卡暂不支持 GPU 加速，将以 CPU 推理运行。"
                         />
                       </div>
-                      {devices.length === 0 ? (
+                      {deviceChoices.length === 0 ? (
                         <div className="set-empty">后端连接后读取可用的推理设备</div>
                       ) : (
                         <div className="set-modes" role="radiogroup" aria-label="推理设备">
-                          {devices.map((d) => {
+                          {deviceChoices.map((d) => {
                             const isCuda = d.id.startsWith('cuda');
                             return (
                               <button
                                 key={d.id}
                                 type="button"
                                 role="radio"
-                                aria-checked={devicePref === d.id}
-                                className={`set-mode ${devicePref === d.id ? 'on' : ''}`}
+                                aria-checked={resolvedDevicePref === d.id}
+                                className={`set-mode ${resolvedDevicePref === d.id ? 'on' : ''}`}
                                 disabled={deviceSaving || (isCuda && !d.available)}
                                 onClick={() => {
-                                  if (devicePref !== d.id) void setDevicePref(d.id as DevicePref);
+                                  if (resolvedDevicePref !== d.id) void setDevicePref(d.id as DevicePref);
                                 }}
                               >
                                 <span className="set-mode-icon"><Cpu size={20} /></span>
@@ -746,26 +846,13 @@ export function SettingsPage() {
                                   <b>{deviceTitle(d)}</b>
                                   <span>{deviceDesc(d)}</span>
                                 </span>
-                                <span className={`set-radio ${devicePref === d.id ? 'on' : ''}`} aria-hidden="true" />
+                                <span className={`set-radio ${resolvedDevicePref === d.id ? 'on' : ''}`} aria-hidden="true" />
                               </button>
                             );
                           })}
                         </div>
                       )}
                     </div>
-                  ) : (
-                    <>
-                      <div className="set-choice">
-                        <div className="set-sub">推理设备 · OpenVINO 自动分配</div>
-                        <div className="set-row">
-                          <div className="set-row-txt">
-                            <b>{engineOptionLabel(inferEngine)}</b>
-                            <span>当前设备：{activeDevice || '—'}</span>
-                          </div>
-                          <div className="set-row-ctl"><span className="st-env-badge">固定权重</span></div>
-                        </div>
-                      </div>
-                    </>
                   )}
 
                   {inferEngine === 'torch' && (
@@ -816,6 +903,9 @@ export function SettingsPage() {
             <CloudSettings />
           </>
         )}
+
+        {/* ---------- 下载管理 ---------- */}
+        {tab === 'downloads' && <DownloadsPage />}
 
         {/* ---------- 详情 ---------- */}
         {tab === 'about' && <AboutPage />}
