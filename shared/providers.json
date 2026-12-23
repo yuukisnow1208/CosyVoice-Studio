@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "asset_repo": "yuukisnow/cosyvoice-studio-env",
+  "asset_repo": "yuukisnow/voice-desktop-env",
   "cloud": [
     {
       "id": "volc",

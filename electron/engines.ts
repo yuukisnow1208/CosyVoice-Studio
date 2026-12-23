@@ -16,7 +16,7 @@ export type EngineId = string;
 export type EngineEnvKind = 'gpu' | 'cpu';
 export type EngineEnvState = EngineEnvKind | 'legacy' | 'none';
 
-const ENGINE_REPO = process.env.COSYVOICE_ENV_REPO ?? readManifest().asset_repo ?? 'yuukisnow/cosyvoice-studio-env';
+const ENGINE_REPO = process.env.COSYVOICE_ENV_REPO ?? readManifest().asset_repo ?? 'yuukisnow/voice-desktop-env';
 const ENGINE_ENV_VERSION = 1;
 
 export const ENGINE_IDS: EngineId[] = externalProviders().map((p) => p.id);

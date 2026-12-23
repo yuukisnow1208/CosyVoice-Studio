@@ -13,7 +13,7 @@ REM Build first with scripts\build-engine-env.cjs (output lands in release\).
 REM Remote file names are fixed because the app fetches them by exact name.
 REM ---------------------------------------------------------------------------
 setlocal
-set REPO=yuukisnow/cosyvoice-studio-env
+set REPO=yuukisnow/voice-desktop-env
 set ENGINE=%1
 set KIND=%2
 if "%ENGINE%"=="" (

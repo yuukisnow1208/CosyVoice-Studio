@@ -101,7 +101,7 @@ Windows 桌面应用 · Material 3 设计 · 中英双语 · 无需命令行
 
 ## 📥 安装
 
-前往 [**Releases**](https://github.com/yuukisnow1208/Voice-Desktop/releases) 下载最新版 `Voice_Desktop_0.9.0_Beta_Setup.exe`，双击安装即可（也可从 [ModelScope](https://modelscope.cn/models/yuukisnow/cosyvoice-studio-env/files) 下载）。
+前往 [**Releases**](https://github.com/yuukisnow1208/Voice-Desktop/releases) 下载最新版 `Voice_Desktop_0.9.0_Beta_Setup.exe`，双击安装即可（也可从 [ModelScope](https://modelscope.cn/models/yuukisnow/voice-desktop-env/files) 下载）。
 
 **系统要求**
 
@@ -221,7 +221,7 @@ npm run test:cloud       # 前端 / 云端单元测试
 
 - 桌面端：Electron + React + TypeScript + Vite + Zustand
 - 推理后端：[yuukisnow1208/CosyVoice](https://github.com/yuukisnow1208/CosyVoice)（基于 [QwenAudio/CosyVoice](https://github.com/QwenAudio/CosyVoice) 的服务化 fork）
-- 模型与环境托管：[ModelScope · yuukisnow/cosyvoice-studio-env](https://modelscope.cn/models/yuukisnow/cosyvoice-studio-env)
+- 模型与环境托管：[ModelScope · yuukisnow/voice-desktop-env](https://modelscope.cn/models/yuukisnow/voice-desktop-env)
 
 ## 🙏 致谢
 

@@ -5,7 +5,7 @@ REM from inside the first-run wizard (2.3 GB, too big for a GitHub release file)
 REM
 REM One-time setup:
 REM   1. Create the repo on modelscope.cn:  "创建模型" -> owner 填你的用户名,
-REM      名称填 cosyvoice-studio-env, 可见性选 公开. 里面不需要任何权重文件.
+REM      名称填 voice-desktop-env, 可见性选 公开. 里面不需要任何权重文件.
 REM   2. 拿到 access token: https://modelscope.cn/my/myaccesstoken
 REM   3. modelscope login --token ^<你的 token^>   (或设环境变量 MODELSCOPE_API_TOKEN)
 REM
@@ -19,7 +19,7 @@ REM COSYVOICE_ENV_ARCHIVE_CPU), so the names in the repo must stay
 REM CosyVoice_Env_GPU.7z / CosyVoice_Env_CPU.7z.
 REM ---------------------------------------------------------------------------
 setlocal
-set REPO=yuukisnow/cosyvoice-studio-env
+set REPO=yuukisnow/voice-desktop-env
 REM The app fetches the archive by this exact name, so the remote name is fixed
 REM no matter which local build we upload.
 set KIND=%1

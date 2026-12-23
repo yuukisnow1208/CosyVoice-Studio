@@ -1548,7 +1548,7 @@ const MODEL_DIR_NAME = process.env.COSYVOICE_MODEL_NAME || 'Fun-CosyVoice3-0.5B-
 // repo rather than a dataset: the model repo file API is the one that is
 // verified to work without auth and it accepts arbitrary binaries (git LFS),
 // so one downloader covers both jobs. Override with COSYVOICE_ENV_REPO.
-const ENV_REPO = process.env.COSYVOICE_ENV_REPO ?? 'yuukisnow/cosyvoice-studio-env';
+const ENV_REPO = process.env.COSYVOICE_ENV_REPO ?? 'yuukisnow/voice-desktop-env';
 const ENV_ARCHIVE = process.env.COSYVOICE_ENV_ARCHIVE || 'CosyVoice_Env_GPU.7z';
 // The CPU env used to ship inside the installer (resources/backend-cpu); it now
 // lives in the same ModelScope repo under a fixed name, like the GPU drop.

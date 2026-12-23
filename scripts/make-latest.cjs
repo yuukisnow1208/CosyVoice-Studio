@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generate release/latest.json — the app-update manifest the download manager
-// reads from the ModelScope repo (yuukisnow/cosyvoice-studio-env). Upload the
+// reads from the ModelScope repo (yuukisnow/voice-desktop-env). Upload the
 // Setup exe alongside it after every release:
 //   node scripts/make-latest.cjs
 //   → release/latest.json  { version, file, size, notes }
