@@ -1,0 +1,247 @@
+import { useEffect, useState } from 'react';
+import { AlertTriangle, AudioWaveform, BrainCircuit, Check, Layers, Loader2, Mic, RotateCcw, X } from 'lucide-react';
+import { useStudio } from '../store';
+import { providerById, providerVariantLabel } from '../providers';
+import { PillTabs } from './PillTabs';
+import type { TrainingAsset, ActiveAssetInfo } from '../api';
+
+const MODAL_TABS = [
+  { id: 'cosyvoice' as const, title: 'CosyVoice3', icon: AudioWaveform },
+  { id: 'gsv5' as const, title: 'GPT-SoVITS V5', icon: Mic },
+  { id: 'voxcpm' as const, title: 'VoxCPM2', icon: BrainCircuit },
+];
+
+type ModalEngine = typeof MODAL_TABS[number]['id'];
+
+const TARGET_LABEL: Record<string, string> = {
+  llm: 'LLM',
+  flow: 'Flow',
+  hifigan: 'HiFi-GAN',
+  gpt: 'GPT',
+  sovits: 'SoVITS',
+  lora: 'LoRA',
+};
+
+const BASE_NOTE: Record<ModalEngine, string> = {
+  cosyvoice: '恢复基座、Flow 与 HiFi-GAN',
+  gsv5: '清除训练权重，保留当前底模',
+  voxcpm: '清除 LoRA 权重',
+};
+
+function fmtDate(ts?: number): string {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function assetTargets(asset: TrainingAsset): string[] {
+  const raw = Array.isArray(asset.targets) && asset.targets.length
+    ? asset.targets
+    : Object.keys(asset.files || {});
+  return raw.filter((t) => t in TARGET_LABEL);
+}
+
+function targetText(targets?: string[]): string {
+  return (targets || []).map((t) => TARGET_LABEL[t] || t).filter(Boolean).join(' / ');
+}
+
+function activeText(active?: ActiveAssetInfo): string {
+  if (!active) return '';
+  if (active.kind === 'base') return active.name || '原始权重';
+  if (active.kind === 'custom') return active.name || '自定义权重';
+  const name = active.name || active.asset_id || '';
+  if (active.kind === 'partial') return `${name}（部分）`;
+  return name;
+}
+
+function assetSubtitle(asset: TrainingAsset, engine: ModalEngine): string {
+  const bits: string[] = [];
+  if (asset.variant) bits.push(providerVariantLabel(engine, asset.variant));
+  const targets = targetText(assetTargets(asset));
+  if (targets) bits.push(targets);
+  const when = fmtDate(asset.finished_at || asset.created_at);
+  if (when) bits.push(when);
+  return bits.join(' · ');
+}
+
+export function TrainedAssetModal() {
+  const {
+    weightModalEngine, closeWeightModal, trainingAssets, trainingAssetActive,
+    weightSwitching, weightError, localEngineSaving, serverOnline, inferEngine,
+    localEngines, activateTrainingAsset, refreshTrainingAssets,
+  } = useStudio();
+  const initial = (weightModalEngine === 'gsv5' || weightModalEngine === 'voxcpm'
+    ? weightModalEngine
+    : 'cosyvoice') as ModalEngine;
+  const [engine, setEngine] = useState<ModalEngine>(initial);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeWeightModal(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [closeWeightModal]);
+
+  useEffect(() => {
+    if (weightModalEngine) {
+      const next = (weightModalEngine === 'gsv5' || weightModalEngine === 'voxcpm'
+        ? weightModalEngine
+        : 'cosyvoice') as ModalEngine;
+      setEngine(next);
+      void refreshTrainingAssets(next);
+    }
+  }, [weightModalEngine, refreshTrainingAssets]);
+
+  const assets = trainingAssets[engine] || [];
+  const active = trainingAssetActive[engine];
+  const busy = !!weightSwitching || localEngineSaving;
+  const switchingThis = weightSwitching === engine;
+  const ovLocked = engine === 'cosyvoice' && inferEngine.startsWith('ov');
+  const engineInfo = localEngines.find((e) => e.id === engine);
+  const disabled = !serverOnline || busy || ovLocked;
+  const errorText = weightError || '';
+  const label = providerById(engine)?.name || MODAL_TABS.find((t) => t.id === engine)?.title || engine;
+
+  const switchTab = (id: ModalEngine) => {
+    setEngine(id);
+    useStudio.setState({ weightError: '' });
+    void refreshTrainingAssets(id);
+  };
+
+  const pick = async (assetId: string | null) => {
+    if (disabled) return;
+    const ok = await activateTrainingAsset(engine, assetId);
+    if (!ok) return;
+    const st = useStudio.getState();
+    if (st.localEngine !== engine) {
+      const info = st.localEngines.find((e) => e.id === engine);
+      const usable = !info || (!!info.installed && !info.needs_env);
+      if (usable) {
+        const switched = await st.setLocalEngine(engine);
+        if (switched) st.setEngine('local');
+      }
+    } else if (st.engine !== 'local') {
+      st.setEngine('local');
+    }
+  };
+
+  const isActiveAsset = (asset: TrainingAsset) =>
+    (active?.kind === 'trained' || active?.kind === 'partial') && active.asset_id === asset.id;
+
+  return (
+    <div className="ovl-mask dialog-ovl no-chain" onClick={closeWeightModal}>
+      <div
+        className="params-modal weight-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="训练权重"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="synth-card-head">
+          <span className="synth-card-icon"><Layers size={18} /></span>
+          <b>训练权重</b>
+          <button className="cs-iconbtn" aria-label="关闭" onClick={closeWeightModal}>
+            <X size={18} />
+          </button>
+        </div>
+        <div className="weight-modal-top">
+          <PillTabs
+            tabs={MODAL_TABS}
+            active={engine}
+            onChange={(id) => switchTab(id)}
+            ariaLabel="权重所属引擎"
+          />
+          <div className="weight-current">
+            <span>{label}</span>
+            <b>{activeText(active) || (engineInfo ? '原始权重' : '状态读取中')}</b>
+          </div>
+        </div>
+        <div className="params-modal-body no-chain weight-modal-body">
+          <button
+            className={`weight-row ${active?.kind === 'base' ? 'active' : ''} ${disabled || !serverOnline ? 'locked' : ''}`}
+            disabled={disabled}
+            onClick={() => void pick(null)}
+          >
+            <span className="weight-row-main">
+              <span className="weight-row-title">
+                <b>原始权重</b>
+                {active?.kind === 'base' && <span className="weight-row-tag">使用中</span>}
+              </span>
+              <span className="weight-row-sub">{BASE_NOTE[engine]}</span>
+            </span>
+            {switchingThis
+              ? <Loader2 size={18} className="spin" />
+              : active?.kind === 'base' ? <Check size={18} /> : <RotateCcw size={16} className="weight-row-restore" />}
+          </button>
+
+          {active?.kind === 'custom' && (
+            <div className="weight-row active static">
+              <span className="weight-row-main">
+                <span className="weight-row-title">
+                  <b>{active.name || '自定义权重'}</b>
+                  <span className="weight-row-tag">使用中</span>
+                </span>
+                {active.detail && <span className="weight-row-sub">{active.detail}</span>}
+              </span>
+              <Check size={18} />
+            </div>
+          )}
+
+          {assets.map((asset) => {
+            const on = isActiveAsset(asset);
+            const sub = assetSubtitle(asset, engine);
+            const missing = (asset.missing || []).map((m) => TARGET_LABEL[m] || m).filter(Boolean);
+            const locked = disabled || !asset.ready;
+            return (
+              <button
+                key={asset.id}
+                className={`weight-row ${on ? 'active' : ''} ${!asset.ready ? 'locked' : ''}`}
+                disabled={locked}
+                title={!asset.ready && missing.length ? `缺少 ${missing.join(' / ')}` : undefined}
+                onClick={() => void pick(asset.id)}
+              >
+                <span className="weight-row-main">
+                  <span className="weight-row-title">
+                    <b>{asset.name || asset.id}</b>
+                    {asset.partial && <span className="weight-row-tag warn">不完整</span>}
+                    {on && <span className="weight-row-tag">使用中</span>}
+                  </span>
+                  <span className="weight-row-sub">
+                    {sub}
+                    {!asset.ready && missing.length > 0 && (
+                      <>
+                        {sub ? ' · ' : ''}
+                        <span>缺少 {missing.join(' / ')}</span>
+                      </>
+                    )}
+                  </span>
+                </span>
+                {switchingThis && !on
+                  ? <Loader2 size={18} className="spin weight-row-spin" />
+                  : on ? <Check size={18} /> : null}
+              </button>
+            );
+          })}
+
+          {assets.length === 0 && (
+            <div className="weight-empty">暂无训练完成的权重</div>
+          )}
+
+          {ovLocked && (
+            <div className="weight-note">OpenVINO 模式使用固定权重，无法切换训练权重</div>
+          )}
+          {!serverOnline && (
+            <div className="weight-note">后端离线，无法切换训练权重</div>
+          )}
+          {errorText && (
+            <div className="weight-error" role="alert">
+              <AlertTriangle size={14} />
+              <span>{errorText}</span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

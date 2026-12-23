@@ -10,25 +10,27 @@ import { SynthPage } from './components/SynthPage';
 import { BottomBar } from './components/BottomBar';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { ClonePage } from './components/ClonePage';
+import { TrainPage } from './components/TrainPage';
 import { HistoryPage } from './components/HistoryPage';
 import { SettingsPage } from './components/SettingsPage';
 import { AppDialogHost, InstallOverlay, ClosePrompt } from './components/InstallOverlay';
 import { SetupWizard } from './components/SetupWizard';
 import { BootCard } from './components/BootCard';
+import { TrainedAssetModal } from './components/TrainedAssetModal';
 
-/** These pages fit 1280×800 and open overflowing pieces in their own windows.
+/** These pages fit 1280×800 and scroll only inside their own panes.
  *  Everything else (including 设置 when downloads or details add content) scrolls. */
-const NO_SCROLL_VIEWS = new Set(['synth', 'clone']);
+const NO_SCROLL_VIEWS = new Set(['synth', 'clone', 'train']);
 
 /** visual rail order, used to decide whether the next page enters from the right or left */
-const VIEW_ORDER = ['square', 'synth', 'clone', 'history', 'settings'];
+const VIEW_ORDER = ['square', 'synth', 'clone', 'train', 'history', 'settings'];
 
 export default function App() {
   return <MainApp />;
 }
 
 function MainApp() {
-  const { view, theme, lang, bootstrap, serverOnline, serverPhase, serverAttempt, restartHint, clearRestartHint } = useStudio();
+  const { view, theme, lang, bootstrap, serverOnline, serverPhase, serverAttempt, restartHint, clearRestartHint, weightModalEngine } = useStudio();
   useDomI18n(lang);
   const [closeAsk, setCloseAsk] = useState(false);
   const prevView = useRef(view);
@@ -205,6 +207,7 @@ function MainApp() {
             {view === 'square' && <VoiceSquare />}
             {view === 'synth' && <SynthPage />}
             {view === 'clone' && <ClonePage />}
+            {view === 'train' && <TrainPage />}
             {view === 'settings' && <SettingsPage />}
             {view === 'history' && <HistoryPage />}
           </div>
@@ -216,6 +219,7 @@ function MainApp() {
       <SetupWizard />
       <InstallOverlay />
       <AppDialogHost />
+      {weightModalEngine && <TrainedAssetModal />}
       {closeAsk && <ClosePrompt onChoose={answerClose} />}
     </div>
   );

@@ -151,17 +151,23 @@ export async function reloadLocalEngine(id: LocalEngineId): Promise<{ ok: boolea
 export interface TrainStep {
   id: string;
   label: string;
-  state: 'pending' | 'running' | 'done' | 'error' | 'cancelled';
+  state: 'pending' | 'running' | 'done' | 'error' | 'cancelled' | 'dry_run';
 }
 
 export interface TrainArtifact {
   gpt?: string;
   sovits?: string;
+  lora?: string;
+  llm?: string;
+  flow?: string;
+  hifigan?: string;
 }
 
 export interface TrainJob {
   id: string;
+  engine?: string;
   state: string;
+  stage?: string;
   exp_name?: string;
   variant?: string;
   dry_run?: boolean;
@@ -230,6 +236,159 @@ export async function validateVoxManifest(path: string): Promise<VoxManifestResu
     body: JSON.stringify({ path }),
   });
   return jsonOrThrow<VoxManifestResult>(r, '校验清单失败');
+}
+
+export type TrainingEngineId = 'cosyvoice' | 'gsv5' | 'voxcpm' | 'index25';
+
+export interface TrainingEngineMeta {
+  id: TrainingEngineId;
+  name: string;
+  training: boolean;
+  method: string;
+  reason: string;
+}
+
+export interface TrainingEnginesStatus {
+  engines: TrainingEngineMeta[];
+  active: TrainJob[];
+}
+
+export async function trainingEngines(): Promise<TrainingEnginesStatus> {
+  const r = await fetch(`${base}/api/training/engines`, { headers: authHeaders() });
+  return jsonOrThrow<TrainingEnginesStatus>(r, '读取训练引擎失败');
+}
+
+export async function trainingStart(engine: string, body: Record<string, any>): Promise<TrainJob> {
+  const r = await fetch(`${base}/api/training/${encodeURIComponent(engine)}/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
+  });
+  return jsonOrThrow<TrainJob>(r, '启动训练失败');
+}
+
+export async function trainingLatest(engine: string): Promise<TrainJob | null> {
+  const r = await fetch(`${base}/api/training/${encodeURIComponent(engine)}/latest`, { headers: authHeaders() });
+  const j = await jsonOrThrow<{ job: TrainJob | null }>(r, '读取训练状态失败');
+  return j.job;
+}
+
+export async function trainingGet(id: string): Promise<TrainJob> {
+  const r = await fetch(`${base}/api/training/jobs/${encodeURIComponent(id)}`, { headers: authHeaders() });
+  return jsonOrThrow<TrainJob>(r, '读取训练状态失败');
+}
+
+export async function trainingCancel(id: string): Promise<TrainJob> {
+  const r = await fetch(`${base}/api/training/jobs/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: '{}',
+  });
+  return jsonOrThrow<TrainJob>(r, '取消训练失败');
+}
+
+export interface CosyWeightsStatus {
+  model_dir: string;
+  backups: { flow: boolean; hifigan: boolean };
+  trained_llm: string[];
+  current_llm: string;
+  engine_kind: string;
+  fixed: boolean;
+}
+
+export interface CosyApplyResult {
+  ok: boolean;
+  applied: string[];
+  reload_required: boolean;
+  model_dir: string;
+}
+
+export interface CosyRestoreResult {
+  ok: boolean;
+  restored: string[];
+  reload_required: boolean;
+  model_dir: string;
+}
+
+export async function cosyWeightsStatus(): Promise<CosyWeightsStatus> {
+  const r = await fetch(`${base}/api/training/cosyvoice/weights`, { headers: authHeaders() });
+  return jsonOrThrow<CosyWeightsStatus>(r, '读取权重状态失败');
+}
+
+export async function cosyApply(body: { job_id?: string; targets: string[] }): Promise<CosyApplyResult> {
+  const r = await fetch(`${base}/api/training/cosyvoice/apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
+  });
+  return jsonOrThrow<CosyApplyResult>(r, '应用训练权重失败');
+}
+
+export async function cosyRestore(): Promise<CosyRestoreResult> {
+  const r = await fetch(`${base}/api/training/cosyvoice/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: '{}',
+  });
+  return jsonOrThrow<CosyRestoreResult>(r, '恢复原始权重失败');
+}
+
+export interface TrainingAsset {
+  id: string;
+  engine: string;
+  name: string;
+  method?: string;
+  created_at?: number;
+  finished_at?: number;
+  files?: Record<string, string>;
+  targets?: string[];
+  variant?: string;
+  missing?: string[];
+  available_targets?: string[];
+  ready: boolean;
+  partial?: boolean;
+  legacy?: boolean;
+  dataset?: Record<string, any>;
+  params?: Record<string, any>;
+}
+
+export interface ActiveAssetInfo {
+  engine: string;
+  kind: 'base' | 'trained' | 'partial' | 'custom';
+  asset_id?: string;
+  name?: string;
+  detail?: string;
+  targets?: string[];
+  variant?: string;
+}
+
+export interface TrainingAssetsResult {
+  assets: TrainingAsset[];
+  active: ActiveAssetInfo;
+}
+
+export interface ActivateAssetResult {
+  ok: boolean;
+  engine: string;
+  active: ActiveAssetInfo;
+  reload_required?: boolean;
+  applied?: string[];
+  restored?: string[];
+  engines?: Record<string, LocalEngineInfo>;
+}
+
+export async function trainingAssets(engine: string): Promise<TrainingAssetsResult> {
+  const r = await fetch(`${base}/api/training/assets?engine_id=${encodeURIComponent(engine)}`, { headers: authHeaders() });
+  return jsonOrThrow<TrainingAssetsResult>(r, '读取训练权重失败');
+}
+
+export async function activateTrainingAsset(engine: string, assetId: string | null): Promise<ActivateAssetResult> {
+  const r = await fetch(`${base}/api/training/${encodeURIComponent(engine)}/activate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ asset_id: assetId }),
+  });
+  return jsonOrThrow<ActivateAssetResult>(r, '切换训练权重失败');
 }
 
 export async function postSettings(patch: {

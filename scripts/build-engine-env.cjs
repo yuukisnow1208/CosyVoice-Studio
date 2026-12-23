@@ -112,7 +112,9 @@ transformers>=4.51.3,<5
 tokenizers>=0.21.4,<1
 safetensors>=0.4,<1
 huggingface-hub>=0.36.2,<1
-pydantic>=2,<3`;
+pydantic>=2,<3
+inflect>=7,<8
+wetext>=0.0.9`;
 
 const ENGINES = {
   index25: {
@@ -137,7 +139,7 @@ const ENGINES = {
     folderPrefix: 'cpython-3.12.',
     requirements: VOXCPM_REQUIREMENTS,
     archive: { gpu: 'VoxCPM2_Env_GPU.7z', cpu: 'VoxCPM2_Env_CPU.7z' },
-    modules: ['torch', 'torchaudio', 'numpy', 'transformers', 'tokenizers', 'librosa', 'numba', 'soundfile', 'einops', 'pydantic', 'safetensors', 'scipy', 'huggingface_hub'],
+    modules: ['torch', 'torchaudio', 'numpy', 'transformers', 'tokenizers', 'librosa', 'numba', 'soundfile', 'einops', 'pydantic', 'safetensors', 'scipy', 'huggingface_hub', 'inflect', 'wetext'],
   },
 };
 

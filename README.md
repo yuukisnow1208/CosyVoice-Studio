@@ -30,14 +30,12 @@ Windows 桌面应用 · Material 3 设计 · 中英双语 · 无需命令行
 
 ---
 
-## 📢 0.9.0 更新说明
+## 📢 0.9.1 更新说明
 
-- **右上角模型选择重构**：CosyVoice3 合并 Base / RL / OV 三种模型为一个入口，GPT-SoVITS V5 合并 V5 Dev / V5 Turbo 为一个入口；悬停或键盘聚焦后在右侧弹出子菜单选择。
-- **OV 成为正式模型选项**：不再独立显示为引擎，使用 OpenVINO 引擎推理；可在 Base / RL / OV 间切换，自动记住上次使用的 OpenVINO 后端，并保留 Base / RL 偏好。
-- **原子切换模型**：新增统一的后端模型选择接口，引擎与权重一起切换，只重建一次模型。
-- **多引擎体验完善**：每个本地引擎支持原生长文本合成与流式 PCM/WAV；AI 润色按模型使用各自标记规则；固定分句种子默认开启，跨句结果更稳定。
-- **设置与下载整理**：下载管理移入「设置 → 下载管理」，软件更新移入「设置 → 详情」；推理环境按 GPU / CPU 分开管理，可在设置中切换；右上角推理设备按钮直达「设置 → 推理性能」。
-- **项目仓库更名为 Voice-Desktop**：旧仓库地址自动跳转，应用数据与已有安装不受影响。
+- **统一训练页**：新增「训练」页面，集中管理 CosyVoice3、GPT-SoVITS V5 与 VoxCPM2 的本地训练任务、计划、日志与产物；IndexTTS-2.5 明确标注仅支持推理。
+- **训练权重切换**：合成页新增权重弹窗，可在原始权重与训练完成的权重之间切换，支持 CosyVoice3 权重恢复、GPT-SoVITS V5 自定义权重 / LoRA 与 VoxCPM2 LoRA；不完整产物会被识别并锁定。
+- **VoxCPM2 文本规范化修复**：GPU / CPU 运行环境包补全 `inflect` 与 `wetext`，修复开启文本规范化时的缺少模块错误，并重新构建上传环境包。
+- **0.9.0 特性延续**：模型选择重构、OpenVINO 模型选项、原生长文本 / 流式合成与 GPU / CPU 运行环境切换保持可用。
 
 完整更新内容见 [NOTICE.md](NOTICE.md)。
 
@@ -52,11 +50,12 @@ Windows 桌面应用 · Material 3 设计 · 中英双语 · 无需命令行
 | **CosyVoice3** | 24 kHz | Base 基础版 / RL（推荐） / OV（OpenVINO） | 内置引擎；零样本克隆、语气指令、19 个预置音色 |
 | **IndexTTS-2.5** | 22.05 kHz | 固定模型 | 8 维情感向量 / 情感文本，参考文本可选 |
 | **GPT-SoVITS V5** | 48 kHz | V5 Dev / V5 Turbo | 完整采样参数，克隆需参考文本；支持自定义权重与 LoRA 微调 |
-| **VoxCPM2** | 48 kHz | 固定模型 | 支持设计 / 基础模式与 LoRA 权重目录、训练清单校验 |
+| **VoxCPM2** | 48 kHz | 固定模型 | 支持设计 / 基础模式、LoRA 微调与权重目录、训练清单校验 |
 
 - **按需下载**：除内置 CosyVoice3 外，其余引擎提供预打包的 GPU / CPU 运行环境与模型压缩包，从「设置 → 下载管理」或首次启动向导安装，支持断点续传、暂停、取消与后台下载。
 - **Base / RL / OV**：Base 与 RL 使用 PyTorch 引擎；OV 使用 OpenVINO 引擎（核显 / NPU / CPU），适合不占用独立显卡的场景。OV 模型单独下载，切换时不会覆盖 Base / RL 选择。
 - **统一表达控制**：每个引擎有独立的语气 / 情感 / 风格预设与参数面板；切换引擎时共享音色会自动适配可用性。
+- **本地训练与权重切换**：在「训练」页管理 CosyVoice3、GPT-SoVITS V5 与 VoxCPM2 的训练任务；完成后可在合成页权重弹窗中切换原始权重或训练权重（IndexTTS-2.5 仅支持推理）。
 
 ### 🗣️ 语音合成
 
@@ -101,7 +100,7 @@ Windows 桌面应用 · Material 3 设计 · 中英双语 · 无需命令行
 
 ## 📥 安装
 
-前往 [**Releases**](https://github.com/yuukisnow1208/Voice-Desktop/releases) 下载最新版 `Voice_Desktop_0.9.0_Beta_Setup.exe`，双击安装即可（也可从 [ModelScope](https://modelscope.cn/models/yuukisnow/voice-desktop-env/files) 下载）。
+前往 [**Releases**](https://github.com/yuukisnow1208/Voice-Desktop/releases) 下载最新版 `Voice_Desktop_0.9.1_Beta_Setup.exe`，双击安装即可（也可从 [ModelScope](https://modelscope.cn/models/yuukisnow/voice-desktop-env/files) 下载）。
 
 **系统要求**
 

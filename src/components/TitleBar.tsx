@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioWaveform, Moon, Sun, Minus, Square, X, ChevronDown, ChevronRight, Check, Loader2, Download, Cpu, Globe, Pause } from 'lucide-react';
+import { AudioWaveform, Moon, Sun, Minus, Square, X, ChevronDown, ChevronRight, Check, Loader2, Download, Cpu, Globe, Pause, Layers } from 'lucide-react';
 import { useStudio } from '../store';
 import { LOCAL_PROVIDERS, isProviderUsable, providerById, providerDefaultVariant, providerName, providerStateText, providerVariantShort, titleDeviceText } from '../providers';
 import { ALI_MODELS, MINIMAX_MODELS } from '../cloud/catalog';
@@ -21,6 +21,7 @@ export function TitleBar() {
     devices, activeDevice, inferEngine, ovModelDir,
     engine, localEngine, localEngines, setEngine, setLocalEngine,
     localEngineSaving, localEngineError, setLocalEngineConfig,
+    trainingAssetActive, weightSwitching, openWeightModal,
     cloud, aliParams, minimaxParams, setAliParams, setMinimaxParams,
     installJob, patchInstall,
   } = useStudio();
@@ -34,7 +35,7 @@ export function TitleBar() {
   const booting = !serverOnline && serverPhase === 'starting';
   const offline = !serverOnline && !booting;
   const bootStateNote = booting ? '后端启动中…' : offline ? '后端离线' : '';
-  const busy = modelSwitching || localEngineSaving;
+  const busy = modelSwitching || localEngineSaving || !!weightSwitching;
 
   useEffect(() => {
     window.studio?.win.onMaximized(setMaximized);
@@ -160,17 +161,37 @@ export function TitleBar() {
   const localExtLabel = providerName(localEngine);
   const variantField = (localProvider?.param_schema || []).find((f) => f.type === 'variant');
   const localVariant = localEngines.find((e) => e.id === localEngine)?.variant || providerDefaultVariant(localEngine);
+  const TRAINABLE_ENGINES = ['cosyvoice', 'gsv5', 'voxcpm'];
+  const weightEngine = TRAINABLE_ENGINES.includes(localEngine) ? localEngine : 'cosyvoice';
+  const weightActive = trainingAssetActive[weightEngine];
+  const weightShort = (eid: string) => {
+    const a = trainingAssetActive[eid];
+    if (!a) return '';
+    if (a.kind === 'trained' || a.kind === 'partial') return a.name || '已训练';
+    if (a.kind === 'custom') return '自定义权重';
+    return '原始权重';
+  };
+  const cosyWeight = trainingAssetActive.cosyvoice;
+  const cosyTrainedLabel = cosyWeight && (cosyWeight.kind === 'trained' || cosyWeight.kind === 'partial' || cosyWeight.kind === 'custom')
+    ? (cosyWeight.name || (cosyWeight.kind === 'custom' ? '自定义权重' : '已训练'))
+    : '';
+  const extWeight = localExt ? trainingAssetActive[localEngine] : undefined;
+  const extWeightLabel = extWeight && extWeight.kind !== 'base'
+    ? ` · ${extWeight.kind === 'custom' ? '自定义' : (extWeight.name || '已训练')}`
+    : '';
   const pillLabel = cloudActive
     ? `云端 · ${cloudLabel}`
     : localExt
-      ? `${localExtLabel} · ${variantField ? providerVariantShort(localEngine, localVariant) : '固定模型'}`
-      : cosyActive
-        ? `${cosyName} · ${cosyActive.label}`
-        : booting
-          ? '加载中'
-          : offline
-            ? '本地模型'
-            : health?.loaded === false ? '模型未加载' : cosyName;
+      ? `${localExtLabel} · ${variantField ? providerVariantShort(localEngine, localVariant) : '固定模型'}${extWeightLabel}`
+      : cosyTrainedLabel
+        ? `${cosyName} · ${cosyTrainedLabel}`
+        : cosyActive
+          ? `${cosyName} · ${cosyActive.label}`
+          : booting
+            ? '加载中'
+            : offline
+              ? '本地模型'
+              : health?.loaded === false ? '模型未加载' : cosyName;
   const localExtProviders = LOCAL_PROVIDERS.filter((p) => !p.builtin);
   const cloudBridge = typeof window !== 'undefined' && !!window.studio?.cloud;
   const flyoutProvider = flyout ? providerById(flyout.group) : undefined;
@@ -235,7 +256,7 @@ export function TitleBar() {
             aria-haspopup="listbox" aria-expanded={menuOpen}
             title="切换模型"
           >
-            {busy ? <><Loader2 size={16} className="spin" />切换中…</> : <>{pillLabel}<ChevronDown size={16} /></>}
+            {busy ? <><Loader2 size={16} className="spin" />切换中…</> : <><span className="cs-model-pill-txt">{pillLabel}</span><ChevronDown size={16} /></>}
           </button>
           {menuOpen && (
             <div
@@ -319,6 +340,22 @@ export function TitleBar() {
                   </button>
                 );
               })}
+
+              <div className="cs-model-group-title">训练权重</div>
+              <button
+                className="cs-model-item cs-model-weight"
+                disabled={busy || !serverOnline}
+                onClick={() => {
+                  closeMenu();
+                  openWeightModal(weightEngine);
+                }}
+              >
+                <span className="cs-model-item-name">
+                  训练权重
+                  <em>{weightActive ? weightShort(weightEngine) : '选择训练完成的权重'}</em>
+                </span>
+                <Layers size={16} className="cs-model-weight-icon" />
+              </button>
 
               <div className="cs-model-group-title">云端服务</div>
               {(['volc', 'ali', 'minimax'] as const).map((p) => {
@@ -407,6 +444,21 @@ export function TitleBar() {
                   {o.active && <Check size={18} />}
                 </button>
               ))}
+              <div className="cs-model-submenu-sep" />
+              <button
+                className="cs-model-item"
+                disabled={busy || !serverOnline}
+                onClick={() => {
+                  closeMenu();
+                  openWeightModal('cosyvoice');
+                }}
+              >
+                <span className="cs-model-item-name">
+                  训练权重
+                  <em>{weightShort('cosyvoice') || '选择训练完成的权重'}</em>
+                </span>
+                <Layers size={16} className="cs-model-weight-icon" />
+              </button>
             </div>
           )}
 
@@ -439,6 +491,26 @@ export function TitleBar() {
                   {o.active && <Check size={18} />}
                 </button>
               ))}
+              {TRAINABLE_ENGINES.includes(flyoutProvider.id) && (
+                <>
+                  <div className="cs-model-submenu-sep" />
+                  <button
+                    className="cs-model-item"
+                    disabled={busy || !serverOnline}
+                    onClick={() => {
+                      const id = flyoutProvider.id;
+                      closeMenu();
+                      openWeightModal(id);
+                    }}
+                  >
+                    <span className="cs-model-item-name">
+                      训练权重
+                      <em>{weightShort(flyoutProvider.id) || '选择训练完成的权重'}</em>
+                    </span>
+                    <Layers size={16} className="cs-model-weight-icon" />
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

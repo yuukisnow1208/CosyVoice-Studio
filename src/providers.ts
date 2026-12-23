@@ -274,6 +274,8 @@ export function sanitizeProviderParams(id: string, raw: unknown): Record<string,
       const step = f.step ?? 0.05;
       const n = typeof val === 'number' && Number.isFinite(val) ? val : Number(f.default ?? lo);
       out[f.key] = roundTo(Math.min(hi, Math.max(lo, n)), step);
+    } else if (f.type === 'switch') {
+      out[f.key] = typeof val === 'boolean' ? val : !!f.default;
     }
   }
   return out;

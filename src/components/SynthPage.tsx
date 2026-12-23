@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform, Play, Pause, Square, Download, Type, UserRound, Server,
   SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap, Mic, Cloud, BookmarkPlus,
-  Clock, Copy, Check, ArrowLeftRight,
+  Clock, Copy, Check, ArrowLeftRight, Layers, Loader2,
 } from 'lucide-react';
 import { useStudio, voicesForEngine } from '../store';
 import { CoverArt, coverTint } from '../art';
@@ -87,7 +87,8 @@ export function SynthPage() {
     vcSource, vcUploading, vcParams, setVcParams, runVc,
     lastRunKind, lastTimeline,
     localEngine, localEngines, localEngineSaving, localEngineError,
-    localParams, setLocalEngine,
+    localParams, setLocalEngine, inferEngine,
+    trainingAssetActive, weightSwitching, openWeightModal, refreshTrainingAssets,
   } = useStudio();
 
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -126,6 +127,23 @@ export function SynthPage() {
   const localVcCapable = supportsCapability(localEngine, 'vc');
   const localEngineInfo = localEngines.find((e) => e.id === localEngine);
   const localEngineUsable = engine !== 'local' || isProviderUsable(localEngine, localEngineInfo);
+  const weightTrainable = ['cosyvoice', 'gsv5', 'voxcpm'].includes(localEngine);
+  const weightActive = trainingAssetActive[localEngine];
+  const weightIsTrained = weightActive?.kind === 'trained' || weightActive?.kind === 'partial';
+  const weightIsCustom = weightActive?.kind === 'custom';
+  const weightShort = weightIsTrained
+    ? (weightActive?.name || '已训练')
+    : weightIsCustom ? '自定义' : '原始';
+  const weightOvLocked = localEngine === 'cosyvoice' && inferEngine.startsWith('ov');
+  const weightBusy = !!weightSwitching || localEngineSaving;
+  const weightDisabled = generating || weightBusy || !serverOnline || weightOvLocked;
+  const weightTitle = weightOvLocked
+    ? 'OpenVINO 模式使用固定权重'
+    : weightIsTrained
+      ? `训练权重：${weightActive?.name || '已训练'}`
+      : weightIsCustom
+        ? `自定义权重：${weightActive?.detail || ''}`
+        : '切换训练权重';
   const activeVoices = engine === 'local' ? voicesForEngine(voices, localEngine) : voices;
   const voice = activeVoices.find((v) => v.id === currentVoiceId) || activeVoices[0];
   const localParameters = localParams[localEngine] || providerParamDefaults(localEngine);
@@ -242,6 +260,11 @@ export function SynthPage() {
   };
 
   const openTone = () => { if (localHasTone) setToneOpen(true); else setExtParamsOpen(true); };
+
+  useEffect(() => {
+    if (!serverOnline || !weightTrainable) return;
+    void refreshTrainingAssets(localEngine);
+  }, [serverOnline, localEngine, weightTrainable, refreshTrainingAssets]);
 
   useEffect(() => {
     if (!cloudProvider || !cloudKeySet || cloudCatalog) return;
@@ -423,6 +446,10 @@ export function SynthPage() {
                 >
                   <AudioWaveform size={15} />语音转语音
                 </button>
+                <HelpTip
+                  label="语音转换支持范围：查看说明"
+                  text="仅 CosyVoice3 支持语音转换（VC），其他本地模型不支持。"
+                />
               </div>
             </div>
             <span className="synth-kbd">
@@ -490,6 +517,18 @@ export function SynthPage() {
             </span>
           </div>
           <div className="synth-head-actions">
+            {engine === 'local' && weightTrainable && (
+              <button
+                className={`cs-ghost synth-weight-btn ${weightActive && weightActive.kind !== 'base' ? 'has-weight' : ''}`}
+                disabled={weightDisabled}
+                title={weightTitle}
+                onClick={() => openWeightModal(localEngine)}
+              >
+                {weightBusy && !generating ? <Loader2 size={16} className="spin" /> : <Layers size={16} />}
+                <span>权重</span>
+                <em>{weightShort}</em>
+              </button>
+            )}
             {!isVc && (
               <button
                 className="cs-ghost synth-ab-btn"

@@ -35,7 +35,7 @@ import { applyDocumentLang, loadLang, LANG_KEY, type Lang } from './i18n';
 import { planCuts } from './cloud/v2v';
 import { CLOUD_MAX_CHARS, POLISH_EXTRA_MAX, POLISH_MAX_CHARS } from '../electron/cloud/contract';
 
-type View = 'square' | 'synth' | 'clone' | 'history' | 'settings';
+type View = 'square' | 'synth' | 'clone' | 'train' | 'history' | 'settings';
 export type SettingsTab = 'studio' | 'perf' | 'cloud' | 'downloads' | 'about';
 
 const SAMPLE_RATE = 24000;
@@ -305,6 +305,15 @@ interface StudioState {
   localEngineSaving: boolean;
   localEngineError: string;
   localParams: LocalEngineParams;
+  trainingAssets: Record<string, api.TrainingAsset[]>;
+  trainingAssetActive: Record<string, api.ActiveAssetInfo>;
+  weightSwitching: string;
+  weightError: string;
+  weightModalEngine: string;
+  openWeightModal(engine?: string): void;
+  closeWeightModal(): void;
+  refreshTrainingAssets(engine?: string): Promise<void>;
+  activateTrainingAsset(engine: string, assetId: string | null): Promise<boolean>;
   setLocalEngine(id: LocalEngineId): Promise<boolean>;
   setLocalEngineConfig(
     id: string,
@@ -1024,6 +1033,11 @@ export const useStudio = create<StudioState>((set, get) => ({
   localEngineSaving: false,
   localEngineError: '',
   localParams: initialLocalParams,
+  trainingAssets: {},
+  trainingAssetActive: {},
+  weightSwitching: '',
+  weightError: '',
+  weightModalEngine: '',
   voices: [],
   hiddenVoices: [],
   currentVoiceId: initialSession.voiceId,
@@ -1280,6 +1294,62 @@ export const useStudio = create<StudioState>((set, get) => ({
       set({ localEngineSaving: false });
     }
   },
+  openWeightModal: (engine) => {
+    const st = get();
+    const eid = engine || (st.engine === 'local' ? st.localEngine : 'cosyvoice');
+    set({ weightModalEngine: eid, weightError: '' });
+  },
+  closeWeightModal: () => set({ weightModalEngine: '', weightError: '' }),
+  refreshTrainingAssets: async (engine) => {
+    const ids = engine ? [engine] : ['cosyvoice', 'gsv5', 'voxcpm'];
+    const assets = { ...get().trainingAssets };
+    const active = { ...get().trainingAssetActive };
+    await Promise.all(ids.map(async (eid) => {
+      if (eid === 'index25') return;
+      try {
+        const r = await api.trainingAssets(eid);
+        assets[eid] = Array.isArray(r.assets) ? r.assets : [];
+        if (r.active) active[eid] = r.active;
+      } catch { /* backend offline or older server */ }
+    }));
+    set({ trainingAssets: assets, trainingAssetActive: active });
+  },
+  activateTrainingAsset: async (engine, assetId) => {
+    const st = get();
+    if (st.weightSwitching || st.localEngineSaving || st.modelSwitching) return false;
+    set({ weightSwitching: engine, weightError: '' });
+    try {
+      const r = await api.activateTrainingAsset(engine, assetId);
+      let localEngines = get().localEngines;
+      if (r.engines) {
+        localEngines = Object.values(r.engines);
+      } else {
+        try {
+          const g = await api.getEngines();
+          if (Array.isArray(g.engines)) localEngines = g.engines;
+        } catch { /* older server */ }
+      }
+      let health = get().health;
+      try { health = await api.getHealth(); } catch { /* noop */ }
+      const active = { ...get().trainingAssetActive };
+      if (r.active) active[engine] = r.active;
+      set((s) => ({
+        trainingAssetActive: active,
+        localEngines,
+        ...(health ? { health } : {}),
+      }));
+      if (engine === 'cosyvoice') {
+        try { const m = await api.getModels(); set({ models: m.models }); } catch { /* noop */ }
+      }
+      await get().refreshTrainingAssets(engine);
+      return true;
+    } catch (e) {
+      set({ weightError: e instanceof Error ? e.message : '切换训练权重失败' });
+      return false;
+    } finally {
+      set({ weightSwitching: '' });
+    }
+  },
   setLocalEngineConfig: async (id, patch) => {
     const bridge = typeof window !== 'undefined' ? window.studio?.providers : undefined;
     const legacy = typeof window !== 'undefined' ? window.studio?.engines : undefined;
@@ -1289,8 +1359,14 @@ export const useStudio = create<StudioState>((set, get) => ({
     }
     if (get().localEngineSaving) return false;
     set({ localEngineSaving: true, localEngineError: '' });
+    const curVariant = get().localEngines.find((e) => e.id === id)?.variant;
+    const variantChanged = patch.variant !== undefined && (!curVariant || curVariant !== patch.variant);
+    const sendPatch = id === 'gsv5' && variantChanged
+      && patch.gpt_weights === undefined && patch.sovits_weights === undefined
+      ? { ...patch, gpt_weights: '', sovits_weights: '' }
+      : patch;
     try {
-      const r = bridge ? await bridge.configure(id, patch) : await legacy!.configure(id, patch);
+      const r = bridge ? await bridge.configure(id, sendPatch) : await legacy!.configure(id, sendPatch);
       if (!r.ok) throw new Error(r.message || '保存引擎配置失败');
       if (patch.variant) {
         const field = providerById(id)?.param_schema.find((f) => f.type === 'variant');
@@ -1304,6 +1380,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         }
       }
       await get().refreshLocalEngines();
+      if (id === 'cosyvoice' || id === 'gsv5' || id === 'voxcpm') void get().refreshTrainingAssets(id);
       return true;
     } catch (e) {
       set({ localEngineError: e instanceof Error ? e.message : '保存引擎配置失败' });
@@ -2579,6 +2656,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         currentVoiceId: pickVoiceForEngine(voices, get().currentVoiceId, localEngine),
       });
       if (Object.keys(mirror).length) set(mirror);
+      void get().refreshTrainingAssets();
     } catch {
       set({ serverOnline: false });
     }
@@ -2676,6 +2754,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       }));
       get().setEngine('local');
       await get().refreshHealth();
+      await get().refreshTrainingAssets('cosyvoice');
     } catch (e) {
       set({ modelError: e instanceof Error ? e.message : '切换模型失败' });
     } finally {
