@@ -40,7 +40,7 @@ export const EN: Record<string, string> = {
   "CPU 约 2–3× 实时（OpenVINO）": "About 2–3× real time on CPU (OpenVINO)",
   "CPU 约 3–4× 实时（较慢）": "About 3–4× real time on CPU (slower)",
   "CSV · 表格（Excel 可直接打开）": "CSV · Spreadsheet (opens directly in Excel)",
-  "CosyVoice3 的模型与推理代码版权归 FunAudioLLM 及上游作者所有；本应用是独立客户端，与上游无隶属关系。": "CosyVoice3 models and inference code are copyrighted by FunAudioLLM and the upstream authors; this app is an independent client and is not affiliated with upstream.",
+  "CosyVoice3、IndexTTS-2.5、GPT-SoVITS V5、VoxCPM2 的模型与推理代码版权归各自上游作者所有；本应用是独立客户端，与各上游无隶属关系。": "CosyVoice3, IndexTTS-2.5, GPT-SoVITS V5, and VoxCPM2 models and inference code are copyrighted by their respective upstream authors; this app is an independent client and is not affiliated with any upstream.",
   "CosyVoice_Env_CPU.7z · 约 210 MB · 无显卡也能跑，速度约为实时的 1/3": "CosyVoice_Env_CPU.7z · approx. 210 MB · runs without a GPU at about 1/3 real-time speed",
   "CosyVoice_Env_CPU.7z · 约 210 MB · 来自 ModelScope": "CosyVoice_Env_CPU.7z · approx. 210 MB · from ModelScope",
   "CosyVoice_Env_CPU_<版本>.7z": "CosyVoice_Env_CPU_<version>.7z",
@@ -110,7 +110,7 @@ export const EN: Record<string, string> = {
   "WebSocket · 流式": "WebSocket · Streaming",
   "laughter 标签": "laughter tag",
   "pretrained_models/Fun-CosyVoice3-0.5B（放入 llm*.pt 即可）": "pretrained_models/Fun-CosyVoice3-0.5B (just drop in llm*.pt)",
-  "© 2026 Yuukisnow & CNZkeven · 以 Apache License 2.0 发布 · 本软件按「原样」提供，不附带任何明示或暗示的担保。": "© 2026 Yuukisnow & CNZkeven · Released under Apache License 2.0 · Provided \"as is\", without warranty of any kind, express or implied.",
+  "© 2026 Yuukisnow · 以 Apache License 2.0 发布 · 本软件按「原样」提供，不附带任何明示或暗示的担保。": "© 2026 Yuukisnow · Released under Apache License 2.0 · Provided \"as is\", without warranty of any kind, express or implied.",
   "· 2512 版": "· 2512 edition",
   "· 业务空间": "· Workspace",
   "· 仅 CPU 运行": "· CPU only",
@@ -593,7 +593,7 @@ export const EN: Record<string, string> = {
   "幽默": "Humorous",
   "广东话": "Cantonese",
   "应用会从网上获取的东西都在这里：软件新版本、CPU / GPU 推理环境、模型权重与 OpenVINO 模型。全部来自 ModelScope，国内直连、支持断点续传。": "Everything the app downloads is here: new software versions, CPU / GPU inference environments, model weights, and the OpenVINO model. All come from ModelScope with direct access and resumable downloads.",
-  "应用按 Apache-2.0 发布；上游 CosyVoice3 的代码与模型权重另有其许可，见「开源致谢」。提交反馈时请带上「设置 → Studio设置」里的版本信息。": "The app is released under Apache-2.0; upstream CosyVoice3 code and model weights have their own licenses—see \"Open-source credits\". When reporting an issue, include the version info from Settings → Studio Settings.",
+  "应用按 Apache-2.0 发布；各本地模型的上游代码与模型权重另有其许可，见「开源致谢」。提交反馈时请带上「设置 → Studio设置」里的版本信息。": "The app is released under Apache-2.0; upstream code and model weights for each local model have their own licenses—see \"Open-source credits\". When reporting an issue, include the version info from Settings → Studio Settings.",
   "应用版本": "App version",
   "建议语气": "Suggested tone",
   "建议风格": "Suggested style",
@@ -1504,7 +1504,7 @@ export const EN: Record<string, string> = {
   "将从 ModelScope 下载 CosyVoice_Env_CPU.7z（约 210 MB）并自动解压安装。下载过程中可暂停或取消，取消会自动删除临时文件。确定开始吗？": "CosyVoice_Env_CPU.7z (about 210 MB) will be downloaded from ModelScope and extracted automatically. You can pause or cancel during download; canceling deletes temporary files. Start now?",
   "将从 ModelScope 下载 Fun-CosyVoice3-0.5B-2512-ov（约 2.7 GB）并自动解压安装。下载过程中可暂停或取消，取消会自动删除临时文件。确定开始吗？": "Fun-CosyVoice3-0.5B-2512-ov (about 2.7 GB) will be downloaded from ModelScope and extracted automatically. You can pause or cancel during download; canceling deletes temporary files. Start now?",
   "将从 ModelScope 下载 OpenVINO 模型（约 2.7 GB）。下载过程中可暂停或取消，取消会自动删除临时文件。确定开始吗？": "The OpenVINO model (about 2.7 GB) will be downloaded from ModelScope. You can pause or cancel during download; canceling deletes temporary files. Start now?",
-  "打开软件时自动加载 CosyVoice3 模型": "Auto-load the CosyVoice3 model when the app starts",
+  "打开软件时自动加载上次使用的本地模型": "Auto-load the last used local model when the app starts",
   "启动后自动加载上次使用的 CosyVoice3 权重": "Load the last used CosyVoice3 weights automatically after startup",
   "启动更快，需要合成或在右上角选择 CosyVoice3 模型时再加载": "Starts faster; load CosyVoice3 on first synthesis or when selected in the top-right corner",
   "启动后自动加载上次使用的 CosyVoice3 权重（仅影响 CosyVoice3，当前引擎不受影响）": "Load the last used CosyVoice3 weights automatically after startup (affects CosyVoice3 only; the current engine is not affected)",
@@ -1865,6 +1865,14 @@ export const EN: Record<string, string> = {
   "训练权重（部分）": "Trained weights (partial)",
   "训练权重（自定义）": "Trained weights (custom)",
   "请选择要应用的权重": "Choose weights to apply",
+  "恢复 Base 原始权重、Flow 与 HiFi-GAN": "Restore base weights, Flow and HiFi-GAN",
+  "保持 RL 原始权重，恢复 Flow 与 HiFi-GAN": "Keep RL base weights, restore Flow and HiFi-GAN",
+  "当前模型暂无训练完成的权重": "No trained weights for the current model yet",
+  "RL 仅提供原始权重；Base 的训练权重请切换到 Base 基础版后使用": "RL uses base weights only; switch to Base to use trained weights",
+  "训练固定使用 Base 基础版（llm.pt）作为底模": "Training always uses the Base model (llm.pt) as its starting point",
+  "将使用该实验的全部训练权重，未包含的模块恢复当前模型的原始权重。": "Applies all trained weights from this run; modules not included revert to the current model's base weights.",
+  "该训练基于 Base 基础版，切换到 Base 基础版后可使用": "This run started from Base; switch to Base to use it",
+  "当前模型不能使用该训练权重": "The current model cannot use these trained weights",
 };
 
 const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -2191,4 +2199,9 @@ export const PATTERN_RULES: PatternRule[] = [
   [/^训练资产的底模版本无效：(.+)$/, 'Invalid base variant for training asset: $1'],
   [/^权重加载失败，已恢复原配置：(.+)$/, 'Failed to load weights; previous config restored: $1'],
   [/^训练产物缺失：(.+)$/, 'Missing training output: $1'],
+  [/^当前正在使用 (.+)，切换到 (.+?) 后才能(使用此权重|恢复权重)$/, (s) => {
+    const m = /^当前正在使用 (.+)，切换到 (.+?) 后才能(使用此权重|恢复权重)$/.exec(s)!;
+    return `Currently using ${m[1]}; switch to ${m[2]} to ${m[3] === '恢复权重' ? 'restore weights' : 'use these weights'}`;
+  }],
+  [/^该训练权重属于 (.+)，当前为 (.+)，请切换底模后再使用$/, 'These trained weights belong to $1, but the current variant is $2. Switch the base model first.'],
 ];

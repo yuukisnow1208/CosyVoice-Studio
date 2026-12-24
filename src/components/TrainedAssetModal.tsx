@@ -1,17 +1,16 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, AudioWaveform, BrainCircuit, Check, Layers, Loader2, Mic, RotateCcw, X } from 'lucide-react';
+import { useEffect } from 'react';
+import { AlertTriangle, Check, Layers, Loader2, RotateCcw, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { providerById, providerVariantLabel } from '../providers';
-import { PillTabs } from './PillTabs';
 import type { TrainingAsset, ActiveAssetInfo } from '../api';
 
-const MODAL_TABS = [
-  { id: 'cosyvoice' as const, title: 'CosyVoice3', icon: AudioWaveform },
-  { id: 'gsv5' as const, title: 'GPT-SoVITS V5', icon: Mic },
-  { id: 'voxcpm' as const, title: 'VoxCPM2', icon: BrainCircuit },
-];
+type ModalEngine = 'cosyvoice' | 'gsv5' | 'voxcpm';
 
-type ModalEngine = typeof MODAL_TABS[number]['id'];
+const MODAL_TITLES: Record<ModalEngine, string> = {
+  cosyvoice: 'CosyVoice3',
+  gsv5: 'GPT-SoVITS V5',
+  voxcpm: 'VoxCPM2',
+};
 
 const TARGET_LABEL: Record<string, string> = {
   llm: 'LLM',
@@ -23,7 +22,7 @@ const TARGET_LABEL: Record<string, string> = {
 };
 
 const BASE_NOTE: Record<ModalEngine, string> = {
-  cosyvoice: '恢复基座、Flow 与 HiFi-GAN',
+  cosyvoice: '恢复 Base 原始权重、Flow 与 HiFi-GAN',
   gsv5: '清除训练权重，保留当前底模',
   voxcpm: '清除 LoRA 权重',
 };
@@ -58,7 +57,7 @@ function activeText(active?: ActiveAssetInfo): string {
 
 function assetSubtitle(asset: TrainingAsset, engine: ModalEngine): string {
   const bits: string[] = [];
-  if (asset.variant) bits.push(providerVariantLabel(engine, asset.variant));
+  if (engine === 'gsv5' && asset.variant) bits.push(providerVariantLabel(engine, asset.variant));
   const targets = targetText(assetTargets(asset));
   if (targets) bits.push(targets);
   const when = fmtDate(asset.finished_at || asset.created_at);
@@ -66,16 +65,31 @@ function assetSubtitle(asset: TrainingAsset, engine: ModalEngine): string {
   return bits.join(' · ');
 }
 
+function assetModelKey(asset: TrainingAsset, engine: ModalEngine): string {
+  if (asset.model_key) return asset.model_key;
+  if (engine === 'cosyvoice') return asset.base_llm || 'llm.pt';
+  if (engine === 'gsv5') return asset.variant || '';
+  return 'voxcpm2';
+}
+
+function modelTitle(engine: ModalEngine, key: string): string {
+  if (engine === 'cosyvoice') {
+    if (key === 'llm.rl.pt') return 'RL（推荐）';
+    if (key === 'llm.pt') return 'Base 基础版';
+  }
+  if (engine === 'gsv5' && key) return providerVariantLabel(engine, key);
+  if (engine === 'voxcpm') return '固定模型';
+  return key;
+}
+
 export function TrainedAssetModal() {
   const {
     weightModalEngine, closeWeightModal, trainingAssets, trainingAssetActive,
-    weightSwitching, weightError, localEngineSaving, serverOnline, inferEngine,
-    localEngines, activateTrainingAsset, refreshTrainingAssets,
+    trainingAssetModelKey, weightSwitching, weightError, localEngineSaving,
+    localEngine, serverOnline, inferEngine, activateTrainingAsset, refreshTrainingAssets,
   } = useStudio();
-  const initial = (weightModalEngine === 'gsv5' || weightModalEngine === 'voxcpm'
-    ? weightModalEngine
-    : 'cosyvoice') as ModalEngine;
-  const [engine, setEngine] = useState<ModalEngine>(initial);
+  const engine = weightModalEngine as ModalEngine;
+  const validEngine = engine === 'cosyvoice' || engine === 'gsv5' || engine === 'voxcpm';
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeWeightModal(); };
@@ -84,46 +98,32 @@ export function TrainedAssetModal() {
   }, [closeWeightModal]);
 
   useEffect(() => {
-    if (weightModalEngine) {
-      const next = (weightModalEngine === 'gsv5' || weightModalEngine === 'voxcpm'
-        ? weightModalEngine
-        : 'cosyvoice') as ModalEngine;
-      setEngine(next);
-      void refreshTrainingAssets(next);
-    }
-  }, [weightModalEngine, refreshTrainingAssets]);
+    if (weightModalEngine && validEngine) void refreshTrainingAssets(engine);
+  }, [weightModalEngine, engine, validEngine, refreshTrainingAssets]);
 
-  const assets = trainingAssets[engine] || [];
+  if (!validEngine) return null;
+
+  const currentKey = trainingAssetModelKey[engine] || '';
+  const assets = (trainingAssets[engine] || []).filter((asset) => {
+    if (asset.compatible === false) return false;
+    const key = assetModelKey(asset, engine);
+    return !currentKey || !key || key === currentKey;
+  });
   const active = trainingAssetActive[engine];
   const busy = !!weightSwitching || localEngineSaving;
   const switchingThis = weightSwitching === engine;
   const ovLocked = engine === 'cosyvoice' && inferEngine.startsWith('ov');
-  const engineInfo = localEngines.find((e) => e.id === engine);
-  const disabled = !serverOnline || busy || ovLocked;
+  const disabled = !serverOnline || busy || ovLocked || localEngine !== engine;
   const errorText = weightError || '';
-  const label = providerById(engine)?.name || MODAL_TABS.find((t) => t.id === engine)?.title || engine;
-
-  const switchTab = (id: ModalEngine) => {
-    setEngine(id);
-    useStudio.setState({ weightError: '' });
-    void refreshTrainingAssets(id);
-  };
+  const label = providerById(engine)?.name || MODAL_TITLES[engine];
+  const modelName = modelTitle(engine, currentKey);
+  const baseNote = engine === 'cosyvoice' && currentKey === 'llm.rl.pt'
+    ? '保持 RL 原始权重，恢复 Flow 与 HiFi-GAN'
+    : BASE_NOTE[engine];
 
   const pick = async (assetId: string | null) => {
     if (disabled) return;
-    const ok = await activateTrainingAsset(engine, assetId);
-    if (!ok) return;
-    const st = useStudio.getState();
-    if (st.localEngine !== engine) {
-      const info = st.localEngines.find((e) => e.id === engine);
-      const usable = !info || (!!info.installed && !info.needs_env);
-      if (usable) {
-        const switched = await st.setLocalEngine(engine);
-        if (switched) st.setEngine('local');
-      }
-    } else if (st.engine !== 'local') {
-      st.setEngine('local');
-    }
+    await activateTrainingAsset(engine, assetId);
   };
 
   const isActiveAsset = (asset: TrainingAsset) =>
@@ -146,20 +146,14 @@ export function TrainedAssetModal() {
           </button>
         </div>
         <div className="weight-modal-top">
-          <PillTabs
-            tabs={MODAL_TABS}
-            active={engine}
-            onChange={(id) => switchTab(id)}
-            ariaLabel="权重所属引擎"
-          />
           <div className="weight-current">
-            <span>{label}</span>
-            <b>{activeText(active) || (engineInfo ? '原始权重' : '状态读取中')}</b>
+            <span>{modelName ? `${label} · ${modelName}` : label}</span>
+            <b>{activeText(active) || '原始权重'}</b>
           </div>
         </div>
         <div className="params-modal-body no-chain weight-modal-body">
           <button
-            className={`weight-row ${active?.kind === 'base' ? 'active' : ''} ${disabled || !serverOnline ? 'locked' : ''}`}
+            className={`weight-row ${active?.kind === 'base' ? 'active' : ''} ${disabled ? 'locked' : ''}`}
             disabled={disabled}
             onClick={() => void pick(null)}
           >
@@ -168,7 +162,7 @@ export function TrainedAssetModal() {
                 <b>原始权重</b>
                 {active?.kind === 'base' && <span className="weight-row-tag">使用中</span>}
               </span>
-              <span className="weight-row-sub">{BASE_NOTE[engine]}</span>
+              <span className="weight-row-sub">{baseNote}</span>
             </span>
             {switchingThis
               ? <Loader2 size={18} className="spin" />
@@ -225,9 +219,12 @@ export function TrainedAssetModal() {
           })}
 
           {assets.length === 0 && (
-            <div className="weight-empty">暂无训练完成的权重</div>
+            <div className="weight-empty">当前模型暂无训练完成的权重</div>
           )}
 
+          {engine === 'cosyvoice' && currentKey === 'llm.rl.pt' && (
+            <div className="weight-note">RL 仅提供原始权重；Base 的训练权重请切换到 Base 基础版后使用</div>
+          )}
           {ovLocked && (
             <div className="weight-note">OpenVINO 模式使用固定权重，无法切换训练权重</div>
           )}

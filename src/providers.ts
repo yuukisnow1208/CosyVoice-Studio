@@ -61,7 +61,9 @@ export interface LocalProvider {
   variants: LocalVariant[];
   default_variant?: string;
   requires_prompt_text: boolean;
+  prompt_min_seconds?: number;
   prompt_max_seconds: number;
+  prompt_auto_trim?: boolean;
   capabilities: Record<string, any>;
   param_schema: ParamField[];
   summary_fields?: string[];
@@ -152,6 +154,14 @@ export function providerLanguageLabel(id: string, value: string): string {
 
 export function providerPromptMaxSeconds(id: string): number {
   return Number(providerById(id)?.prompt_max_seconds) || 30;
+}
+
+export function providerPromptMinSeconds(id: string): number {
+  return Number(providerById(id)?.prompt_min_seconds) || 0;
+}
+
+export function providerPromptAutoTrim(id: string): boolean {
+  return providerById(id)?.prompt_auto_trim === true;
 }
 
 export function providerRequiresPromptText(id: string): boolean {

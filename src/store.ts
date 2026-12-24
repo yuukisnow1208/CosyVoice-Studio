@@ -266,6 +266,7 @@ export interface PolishUndo {
 interface StudioState {
   view: View;
   settingsTab: SettingsTab;
+  downloadsFocus: { engine: string; nonce: number } | null;
   theme: 'light' | 'dark';
   lang: Lang;
   setLang(lang: Lang): void;
@@ -307,6 +308,7 @@ interface StudioState {
   localParams: LocalEngineParams;
   trainingAssets: Record<string, api.TrainingAsset[]>;
   trainingAssetActive: Record<string, api.ActiveAssetInfo>;
+  trainingAssetModelKey: Record<string, string>;
   weightSwitching: string;
   weightError: string;
   weightModalEngine: string;
@@ -448,6 +450,7 @@ interface StudioState {
 
   setView(v: View): void;
   openSettings(tab?: SettingsTab): void;
+  openDownloads(engine: string): void;
   setServiceConfig(patch: Parameters<typeof api.postService>[0]): Promise<void>;
   setLocalApiKey(key: string): void;
   /** switch the synthesis transport (local / volc / ali); renderer-only */
@@ -977,6 +980,7 @@ const initialLocalParams = loadStoredParams(LOCAL_PARAMS_KEY, sanitizeLocalParam
 export const useStudio = create<StudioState>((set, get) => ({
   view: 'square',
   settingsTab: 'studio',
+  downloadsFocus: null,
   theme: (localStorage.getItem('cosy-studio-theme') as 'light' | 'dark') || 'light',
   lang: loadLang(),
   serverOnline: false,
@@ -1035,6 +1039,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   localParams: initialLocalParams,
   trainingAssets: {},
   trainingAssetActive: {},
+  trainingAssetModelKey: {},
   weightSwitching: '',
   weightError: '',
   weightModalEngine: '',
@@ -1239,6 +1244,7 @@ export const useStudio = create<StudioState>((set, get) => ({
 
   setView: (view) => set(view === 'settings' ? { view, settingsTab: 'studio' } : { view }),
   openSettings: (tab = 'studio') => set({ view: 'settings', settingsTab: tab }),
+  openDownloads: (engine) => set((s) => ({ view: 'settings', settingsTab: 'downloads', downloadsFocus: { engine, nonce: (s.downloadsFocus?.nonce || 0) + 1 } })),
   setServiceConfig: async (patch) => {
     try {
       const cfg = await api.postService(patch);
@@ -1253,6 +1259,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   setEngine: (engine) => {
     try { localStorage.setItem(ENGINE_KEY, engine); } catch { /* storage blocked */ }
     set({ engine });
+    void api.postSettings({ last_transport: engine }).catch(() => {});
   },
   setLocalEngine: async (id) => {
     const st = get();
@@ -1296,7 +1303,10 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   openWeightModal: (engine) => {
     const st = get();
-    const eid = engine || (st.engine === 'local' ? st.localEngine : 'cosyvoice');
+    const eid = engine || (st.engine === 'local' ? st.localEngine : '');
+    if (st.engine !== 'local' || eid !== st.localEngine) return;
+    if (!['cosyvoice', 'gsv5', 'voxcpm'].includes(eid)) return;
+    if (eid === 'cosyvoice' && st.inferEngine.startsWith('ov')) return;
     set({ weightModalEngine: eid, weightError: '' });
   },
   closeWeightModal: () => set({ weightModalEngine: '', weightError: '' }),
@@ -1304,15 +1314,17 @@ export const useStudio = create<StudioState>((set, get) => ({
     const ids = engine ? [engine] : ['cosyvoice', 'gsv5', 'voxcpm'];
     const assets = { ...get().trainingAssets };
     const active = { ...get().trainingAssetActive };
+    const modelKeys = { ...get().trainingAssetModelKey };
     await Promise.all(ids.map(async (eid) => {
       if (eid === 'index25') return;
       try {
         const r = await api.trainingAssets(eid);
         assets[eid] = Array.isArray(r.assets) ? r.assets : [];
         if (r.active) active[eid] = r.active;
+        if (r.current_model_key !== undefined) modelKeys[eid] = r.current_model_key;
       } catch { /* backend offline or older server */ }
     }));
-    set({ trainingAssets: assets, trainingAssetActive: active });
+    set({ trainingAssets: assets, trainingAssetActive: active, trainingAssetModelKey: modelKeys });
   },
   activateTrainingAsset: async (engine, assetId) => {
     const st = get();
@@ -2656,6 +2668,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         currentVoiceId: pickVoiceForEngine(voices, get().currentVoiceId, localEngine),
       });
       if (Object.keys(mirror).length) set(mirror);
+      void api.postSettings({ last_transport: get().engine }).catch(() => {});
       void get().refreshTrainingAssets();
     } catch {
       set({ serverOnline: false });

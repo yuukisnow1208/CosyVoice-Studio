@@ -273,6 +273,7 @@ export function configureEngine(userDir: string, id: EngineId, patch: EnginePatc
   const file = path.join(userDir, 'engines.json');
   const doc = readOverrides(userDir);
   const cur: EnginePatch = { ...(doc[id] || {}) };
+  const prevVariant = cur.variant;
   const allowed: (keyof EnginePatch)[] = ['src', 'models', 'python', 'venv', 'variant', 'device', 'qwen_emo', 'env_kind', 'gpt_weights', 'sovits_weights', 'lora_weights'];
   for (const key of allowed) {
     if (!(key in patch)) continue;
@@ -281,6 +282,10 @@ export function configureEngine(userDir: string, id: EngineId, patch: EnginePatc
     else cur[key] = String(v).trim();
   }
   if (cur.env_kind && cur.env_kind !== 'gpu' && cur.env_kind !== 'cpu') delete cur.env_kind;
+  if (id === 'gsv5' && 'variant' in patch && patch.variant && patch.variant !== prevVariant) {
+    if (!('gpt_weights' in patch)) delete cur.gpt_weights;
+    if (!('sovits_weights' in patch)) delete cur.sovits_weights;
+  }
   const provider = providerById(id);
   const variants = provider ? providerVariants(provider) : [];
   if (cur.variant && variants.length && !variants.includes(cur.variant)) delete cur.variant;

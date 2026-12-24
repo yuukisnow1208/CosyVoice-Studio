@@ -66,7 +66,7 @@ exports.default = async function afterPack(context) {
     '--set-version-string', 'ProductName', name,
     '--set-version-string', 'FileDescription', name,
     '--set-version-string', 'CompanyName', name,
-    '--set-version-string', 'LegalCopyright', `Copyright (c) 2026 ${name}`,
+    '--set-version-string', 'LegalCopyright', 'Copyright (c) 2026 Yuukisnow',
     '--set-version-string', 'OriginalFilename', path.basename(exe),
   ];
   try {

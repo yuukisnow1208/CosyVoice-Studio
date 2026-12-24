@@ -13,6 +13,9 @@ import type { AppInfo } from '../types';
 const GITHUB = 'https://github.com/yuukisnow1208';
 const LICENSE = 'https://www.apache.org/licenses/LICENSE-2.0';
 const COSYVOICE = 'https://github.com/FunAudioLLM/CosyVoice';
+const INDEXTTS = 'https://github.com/index-tts/index-tts';
+const GSV = 'https://github.com/RVC-Boss/GPT-SoVITS';
+const VOXCPM = 'https://github.com/OpenBMB/VoxCPM';
 const ELECTRON = 'https://www.electronjs.org';
 const REACT = 'https://react.dev';
 const MCU = 'https://github.com/material-foundation/material-color-utilities';
@@ -418,11 +421,11 @@ export function AboutPage() {
             <b>开发者与反馈</b>
             <HelpTip
               label="开发者与反馈：查看说明"
-              text="应用按 Apache-2.0 发布；上游 CosyVoice3 的代码与模型权重另有其许可，见「开源致谢」。提交反馈时请带上「设置 → Studio设置」里的版本信息。"
+              text="应用按 Apache-2.0 发布；各本地模型的上游代码与模型权重另有其许可，见「开源致谢」。提交反馈时请带上「设置 → Studio设置」里的版本信息。"
             />
           </div>
           <div className="about-rows">
-            <Row label="开发者" value="Yuukisnow & CNZkeven" />
+            <Row label="开发者" value="Yuukisnow" />
             <Row
               label="GitHub"
               value="github.com/yuukisnow1208"
@@ -434,7 +437,7 @@ export function AboutPage() {
               )}
             />
             <Row label="问题反馈" value="在 GitHub 上 @yuukisnow1208 提交 Issue" />
-            <Row label="版权" value="© 2026 Yuukisnow & CNZkeven" />
+            <Row label="版权" value="© 2026 Yuukisnow" />
             <Row
               label="许可证"
               value="Apache License 2.0"
@@ -453,12 +456,21 @@ export function AboutPage() {
             <b>开源致谢</b>
             <HelpTip
               label="开源致谢：查看说明"
-              text="CosyVoice3 的模型与推理代码版权归 FunAudioLLM 及上游作者所有；本应用是独立客户端，与上游无隶属关系。"
+              text="CosyVoice3、IndexTTS-2.5、GPT-SoVITS V5、VoxCPM2 的模型与推理代码版权归各自上游作者所有；本应用是独立客户端，与各上游无隶属关系。"
             />
           </div>
           <div className="about-rows">
             <Row label="CosyVoice3" value="FunAudioLLM · Apache-2.0" actions={(
               <button className="about-link" onClick={() => void openLink(COSYVOICE)}><ExternalLink size={14} />仓库</button>
+            )} />
+            <Row label="IndexTTS-2.5" value="IndexTeam · Code Apache-2.0" actions={(
+              <button className="about-link" onClick={() => void openLink(INDEXTTS)}><ExternalLink size={14} />仓库</button>
+            )} />
+            <Row label="GPT-SoVITS V5" value="RVC-Boss · Code MIT" actions={(
+              <button className="about-link" onClick={() => void openLink(GSV)}><ExternalLink size={14} />仓库</button>
+            )} />
+            <Row label="VoxCPM2" value="OpenBMB · Apache-2.0" actions={(
+              <button className="about-link" onClick={() => void openLink(VOXCPM)}><ExternalLink size={14} />仓库</button>
             )} />
             <Row label="Electron" value="MIT" actions={(
               <button className="about-link" onClick={() => void openLink(ELECTRON)}><ExternalLink size={14} />主页</button>
@@ -483,7 +495,7 @@ export function AboutPage() {
       {note && <div className="about-toast" role="status">{note}</div>}
 
       <footer className="about-foot">
-        © 2026 Yuukisnow & CNZkeven · 以 Apache License 2.0 发布 · 本软件按「原样」提供，不附带任何明示或暗示的担保。
+        © 2026 Yuukisnow · 以 Apache License 2.0 发布 · 本软件按「原样」提供，不附带任何明示或暗示的担保。
       </footer>
     </div>
   );

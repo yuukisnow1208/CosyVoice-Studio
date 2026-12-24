@@ -1,7 +1,7 @@
 import type { LocalEngineId, Voice } from './types';
 import {
-  isProviderNoRef, providerById, providerLanguageOptions, providerPromptMaxSeconds,
-  providerRequiresPromptText,
+  isProviderNoRef, providerById, providerLanguageOptions, providerPromptAutoTrim,
+  providerPromptMaxSeconds, providerPromptMinSeconds, providerRequiresPromptText,
 } from './providers';
 
 export interface VoiceFitOptions {
@@ -29,6 +29,8 @@ export interface VoiceFit {
 export function voiceFit(voice: Voice, engine: LocalEngineId, opts: VoiceFitOptions = {}): VoiceFit {
   const provider = providerById(engine);
   const maxSeconds = providerPromptMaxSeconds(engine);
+  const minSeconds = providerPromptMinSeconds(engine);
+  const autoTrim = providerPromptAutoTrim(engine);
   const modeDefault = String(provider?.param_schema?.find((f) => f.key === 'mode')?.default || 'clone');
   const voxMode = opts.voxMode || modeDefault;
   const noRef = engine === 'voxcpm' && isProviderNoRef(engine, { mode: voxMode });
@@ -61,6 +63,7 @@ export function voiceFit(voice: Voice, engine: LocalEngineId, opts: VoiceFitOpti
   const requiresText = providerRequiresPromptText(engine)
     || (engine === 'voxcpm' && voxMode === 'ultimate');
   const overLimit = duration > 0 && duration > maxSeconds + 0.05;
+  const underLimit = minSeconds > 0 && duration > 0 && duration < minSeconds - 0.05;
   const langOptions = providerLanguageOptions(engine).map((o) => o.value.toLowerCase());
   const languageUnsupported = engine === 'gsv5' && promptLang !== 'auto' && !langOptions.includes(promptLang);
 
@@ -74,8 +77,12 @@ export function voiceFit(voice: Voice, engine: LocalEngineId, opts: VoiceFitOpti
     hints.push(`参考语种 ${promptLang.toUpperCase()} 不受支持，将自动识别`);
     warn = true;
   }
-  if (duration > 0 && duration < 5) {
+  if (!underLimit && duration > 0 && duration < Math.max(5, minSeconds)) {
     hints.push('参考音频较短');
+    warn = true;
+  }
+  if (overLimit && autoTrim) {
+    hints.push(`超过 ${maxSeconds} 秒，将截取前 ${(maxSeconds - 0.1).toFixed(1)} 秒`);
     warn = true;
   }
   if (resampled && sourceRate && storedRate) {
@@ -88,7 +95,10 @@ export function voiceFit(voice: Voice, engine: LocalEngineId, opts: VoiceFitOpti
   if (requiresText && !hasPromptText) {
     status = 'blocked';
     reason = engine === 'voxcpm' && voxMode === 'ultimate' ? '极致克隆需要参考文本' : '缺少参考文本';
-  } else if (overLimit) {
+  } else if (underLimit) {
+    status = 'blocked';
+    reason = `参考音频 ${duration.toFixed(1)} 秒，低于 ${provider?.name || engine} 下限 ${minSeconds} 秒`;
+  } else if (overLimit && !autoTrim) {
     status = 'blocked';
     reason = `参考音频 ${duration.toFixed(1)} 秒，超过 ${provider?.name || engine} 上限 ${maxSeconds} 秒`;
   }

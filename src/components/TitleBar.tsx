@@ -21,7 +21,7 @@ export function TitleBar() {
     devices, activeDevice, inferEngine, ovModelDir,
     engine, localEngine, localEngines, setEngine, setLocalEngine,
     localEngineSaving, localEngineError, setLocalEngineConfig,
-    trainingAssetActive, weightSwitching, openWeightModal,
+    trainingAssetActive, weightSwitching, openWeightModal, openDownloads,
     cloud, aliParams, minimaxParams, setAliParams, setMinimaxParams,
     installJob, patchInstall,
   } = useStudio();
@@ -162,8 +162,17 @@ export function TitleBar() {
   const variantField = (localProvider?.param_schema || []).find((f) => f.type === 'variant');
   const localVariant = localEngines.find((e) => e.id === localEngine)?.variant || providerDefaultVariant(localEngine);
   const TRAINABLE_ENGINES = ['cosyvoice', 'gsv5', 'voxcpm'];
-  const weightEngine = TRAINABLE_ENGINES.includes(localEngine) ? localEngine : 'cosyvoice';
+  const weightEngine = localEngine;
+  const weightTrainable = engine === 'local' && TRAINABLE_ENGINES.includes(localEngine);
+  const weightOvLocked = localEngine === 'cosyvoice' && inferEngine.startsWith('ov');
+  const showWeightEntry = weightTrainable && !weightOvLocked;
+  const showWeightFor = (eid: string) => engine === 'local' && localEngine === eid && showWeightEntry;
   const weightActive = trainingAssetActive[weightEngine];
+  const canJumpMissing = serverOnline && !busy && !bootStateNote;
+  const goDownloads = (eid: string) => {
+    closeMenu();
+    openDownloads(eid);
+  };
   const weightShort = (eid: string) => {
     const a = trainingAssetActive[eid];
     if (!a) return '';
@@ -275,7 +284,10 @@ export function TitleBar() {
                 onMouseEnter={(e) => openFlyout('cosyvoice', e.currentTarget)}
                 onMouseLeave={scheduleFlyoutClose}
                 onFocus={(e) => openFlyout('cosyvoice', e.currentTarget)}
-                onClick={(e) => openFlyout('cosyvoice', e.currentTarget)}
+                onClick={(e) => {
+                  if (!cosyChoices.available && canJumpMissing) goDownloads('cosyvoice');
+                  else openFlyout('cosyvoice', e.currentTarget);
+                }}
               >
                 <span className="cs-model-item-name">
                   {cosyName}
@@ -300,7 +312,10 @@ export function TitleBar() {
                       onMouseEnter={(e) => openFlyout(p.id, e.currentTarget)}
                       onMouseLeave={scheduleFlyoutClose}
                       onFocus={(e) => openFlyout(p.id, e.currentTarget)}
-                      onClick={(e) => openFlyout(p.id, e.currentTarget)}
+                      onClick={(e) => {
+                        if (!family.available && canJumpMissing) goDownloads(p.id);
+                        else openFlyout(p.id, e.currentTarget);
+                      }}
                     >
                       <span className="cs-model-item-name">
                         {p.name}
@@ -320,15 +335,17 @@ export function TitleBar() {
                   : providerStateText(p.id, e)
                     || (e.state === 'loading' ? '加载中' : e.state === 'error' ? '启动失败' : '');
                 const on = engine === 'local' && localEngine === p.id;
+                const jump = !ready && canJumpMissing;
                 return (
                   <button
                     key={p.id}
                     role="option"
                     aria-selected={on}
                     className={`cs-model-item ${on ? 'active' : ''} ${ready ? '' : 'missing'}`}
-                    disabled={busy || !ready}
+                    disabled={busy || (!ready && !jump)}
                     onClick={() => {
-                      if (on) closeMenu();
+                      if (jump) goDownloads(p.id);
+                      else if (on) closeMenu();
                       else void pickLocal(p.id);
                     }}
                   >
@@ -341,21 +358,25 @@ export function TitleBar() {
                 );
               })}
 
-              <div className="cs-model-group-title">训练权重</div>
-              <button
-                className="cs-model-item cs-model-weight"
-                disabled={busy || !serverOnline}
-                onClick={() => {
-                  closeMenu();
-                  openWeightModal(weightEngine);
-                }}
-              >
-                <span className="cs-model-item-name">
-                  训练权重
-                  <em>{weightActive ? weightShort(weightEngine) : '选择训练完成的权重'}</em>
-                </span>
-                <Layers size={16} className="cs-model-weight-icon" />
-              </button>
+              {showWeightEntry && (
+                <>
+                  <div className="cs-model-group-title">训练权重</div>
+                  <button
+                    className="cs-model-item cs-model-weight"
+                    disabled={busy || !serverOnline}
+                    onClick={() => {
+                      closeMenu();
+                      openWeightModal(weightEngine);
+                    }}
+                  >
+                    <span className="cs-model-item-name">
+                      训练权重
+                      <em>{weightActive ? weightShort(weightEngine) : '选择训练完成的权重'}</em>
+                    </span>
+                    <Layers size={16} className="cs-model-weight-icon" />
+                  </button>
+                </>
+              )}
 
               <div className="cs-model-group-title">云端服务</div>
               {(['volc', 'ali', 'minimax'] as const).map((p) => {
@@ -434,8 +455,11 @@ export function TitleBar() {
                   role="menuitemradio"
                   aria-checked={o.active}
                   className={`cs-model-item ${o.active ? 'active' : ''} ${o.disabled ? 'missing' : ''}`}
-                  disabled={o.disabled}
-                  onClick={() => { void pickCosy(o.id); }}
+                  disabled={o.disabled && !(o.missing && canJumpMissing)}
+                  onClick={() => {
+                    if (o.missing && canJumpMissing) goDownloads('cosyvoice');
+                    else void pickCosy(o.id);
+                  }}
                 >
                   <span className="cs-model-item-name">
                     {o.label}
@@ -444,21 +468,25 @@ export function TitleBar() {
                   {o.active && <Check size={18} />}
                 </button>
               ))}
-              <div className="cs-model-submenu-sep" />
-              <button
-                className="cs-model-item"
-                disabled={busy || !serverOnline}
-                onClick={() => {
-                  closeMenu();
-                  openWeightModal('cosyvoice');
-                }}
-              >
-                <span className="cs-model-item-name">
-                  训练权重
-                  <em>{weightShort('cosyvoice') || '选择训练完成的权重'}</em>
-                </span>
-                <Layers size={16} className="cs-model-weight-icon" />
-              </button>
+              {showWeightFor('cosyvoice') && (
+                <>
+                  <div className="cs-model-submenu-sep" />
+                  <button
+                    className="cs-model-item"
+                    disabled={busy || !serverOnline}
+                    onClick={() => {
+                      closeMenu();
+                      openWeightModal('cosyvoice');
+                    }}
+                  >
+                    <span className="cs-model-item-name">
+                      训练权重
+                      <em>{weightShort('cosyvoice') || '选择训练完成的权重'}</em>
+                    </span>
+                    <Layers size={16} className="cs-model-weight-icon" />
+                  </button>
+                </>
+              )}
             </div>
           )}
 
@@ -481,8 +509,11 @@ export function TitleBar() {
                   role="menuitemradio"
                   aria-checked={o.active}
                   className={`cs-model-item ${o.active ? 'active' : ''} ${o.disabled ? 'missing' : ''}`}
-                  disabled={o.disabled}
-                  onClick={() => { void pickLocal(flyoutProvider.id, o.id); }}
+                  disabled={o.disabled && !(o.missing && canJumpMissing)}
+                  onClick={() => {
+                    if (o.missing && canJumpMissing) goDownloads(flyoutProvider.id);
+                    else void pickLocal(flyoutProvider.id, o.id);
+                  }}
                 >
                   <span className="cs-model-item-name">
                     {o.label}
@@ -491,7 +522,7 @@ export function TitleBar() {
                   {o.active && <Check size={18} />}
                 </button>
               ))}
-              {TRAINABLE_ENGINES.includes(flyoutProvider.id) && (
+              {showWeightFor(flyoutProvider.id) && (
                 <>
                   <div className="cs-model-submenu-sep" />
                   <button

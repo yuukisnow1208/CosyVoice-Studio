@@ -7,6 +7,7 @@ import {
 import * as api from '../api';
 import type { LocalEngineInfo } from '../types';
 import { useStudio } from '../store';
+import { providerName, providerVariantLabel } from '../providers';
 import { PillTabs } from './PillTabs';
 import { Switch } from './Switch';
 
@@ -327,6 +328,18 @@ function CosyForm({ info }: { info?: LocalEngineInfo }) {
 
   const ready = info ? info.installed && info.state !== 'missing' && info.state !== 'needs_env' : true;
   const selected = (['llm', 'flow', 'hifigan'] as const).filter((t) => targets[t]);
+  const localEngine = useStudio((s) => s.localEngine);
+  const modelKey = useStudio((s) => s.trainingAssetModelKey.cosyvoice);
+  const cosyKey = modelKey || (weights?.current_llm === 'llm.rl.pt' ? 'llm.rl.pt' : 'llm.pt');
+  const onCosy = localEngine === 'cosyvoice';
+  const cosyMatch = onCosy && cosyKey === 'llm.pt' && !weights?.fixed;
+  const cosyBlockedReason = !onCosy
+    ? `当前正在使用 ${providerName(localEngine)}，切换到 CosyVoice3 后才能使用此权重`
+    : weights?.fixed
+      ? 'OpenVINO 引擎使用转换后的固定权重，不能应用训练权重'
+      : cosyKey === 'llm.rl.pt'
+        ? '该训练基于 Base 基础版，切换到 Base 基础版后可使用'
+        : '';
 
   const loadWeights = useCallback(() => {
     void api.cosyWeightsStatus().then(setWeights).catch(() => { /* backend offline */ });
@@ -379,6 +392,11 @@ function CosyForm({ info }: { info?: LocalEngineInfo }) {
 
   const doApply = async () => {
     if (!job) return;
+    if (!cosyMatch) {
+      setApplyPending(null);
+      setApplyError(cosyBlockedReason || '当前模型不能使用该训练权重');
+      return;
+    }
     setApplying('apply'); setApplyError(''); setApplyNotice(''); setApplyPending(null);
     const ok = await activateTrainingAsset('cosyvoice', job.id);
     if (ok) {
@@ -390,6 +408,11 @@ function CosyForm({ info }: { info?: LocalEngineInfo }) {
     setApplying('');
   };
   const doRestore = async () => {
+    if (!onCosy) {
+      setRestorePending(false);
+      setRestoreError(`当前正在使用 ${providerName(localEngine)}，切换到 CosyVoice3 后才能恢复权重`);
+      return;
+    }
     setRestorePending(false); setApplying('restore'); setRestoreError(''); setRestoreNotice('');
     const ok = await activateTrainingAsset('cosyvoice', null);
     if (ok) {
@@ -515,6 +538,7 @@ function CosyForm({ info }: { info?: LocalEngineInfo }) {
               <span>当前 LLM</span>
               <code title={weights?.current_llm || ''}>{weights?.current_llm || '—'}</code>
             </div>
+            <div className="train-note">训练固定使用 Base 基础版（llm.pt）作为底模</div>
             <div className="train-kv">
               <span>Flow / HiFi-GAN 备份</span>
               <b>{backupLabel}</b>
@@ -526,7 +550,7 @@ function CosyForm({ info }: { info?: LocalEngineInfo }) {
               <div className="train-actions">
                 <button
                   className="cs-ghost sm"
-                  disabled={!!applying || !!weights?.fixed}
+                  disabled={!!applying || !!weights?.fixed || !onCosy}
                   onClick={() => setRestorePending(true)}
                 >
                   {applying === 'restore' ? <Loader2 size={15} className="spin" /> : <RotateCcw size={15} />}
@@ -605,7 +629,7 @@ function CosyForm({ info }: { info?: LocalEngineInfo }) {
               <div className="train-art-actions">
                 <button
                   className="cs-ghost sm"
-                  disabled={!!applying || !!weights?.fixed}
+                  disabled={!!applying || !cosyMatch}
                   onClick={() => setApplyPending('profile')}
                 >
                   {applying === 'apply' ? <Loader2 size={15} className="spin" /> : null}
@@ -613,8 +637,9 @@ function CosyForm({ info }: { info?: LocalEngineInfo }) {
                 </button>
               </div>
             )}
+            {!cosyMatch && cosyBlockedReason && <div className="train-note warn">{cosyBlockedReason}</div>}
             {applyPending === 'profile' && (
-              <div className="train-note">将使用该实验的全部训练权重，未包含的模块恢复原始权重。</div>
+              <div className="train-note">将使用该实验的全部训练权重，未包含的模块恢复当前模型的原始权重。</div>
             )}
             {applyNotice && <div className="train-note ok">{applyNotice}</div>}
             {applyError && <div className="train-note err">{applyError}</div>}
@@ -645,6 +670,16 @@ function GsvForm({ info }: { info?: LocalEngineInfo }) {
   const [applyError, setApplyError] = useState('');
 
   const ready = !!info && info.installed && !info.needs_env && info.state !== 'missing';
+  const localEngine = useStudio((s) => s.localEngine);
+  const currentVariant = info?.variant || 'v5dev';
+  const jobVariant = job?.variant || job?.params?.variant || currentVariant;
+  const onGsv = localEngine === 'gsv5';
+  const gsvMatch = onGsv && jobVariant === currentVariant;
+  const gsvBlockedReason = !onGsv
+    ? `当前正在使用 ${providerName(localEngine)}，切换到 GPT-SoVITS V5 后才能使用此权重`
+    : jobVariant !== currentVariant
+      ? `该训练权重属于 ${providerVariantLabel('gsv5', jobVariant)}，当前为 ${providerVariantLabel('gsv5', currentVariant)}，请切换底模后再使用`
+      : '';
 
   const body = (dryRun: boolean) => ({
     dry_run: dryRun,
@@ -680,6 +715,11 @@ function GsvForm({ info }: { info?: LocalEngineInfo }) {
   };
   const applyWeight = async () => {
     if (!job) return;
+    if (!gsvMatch) {
+      setApplyNotice('');
+      setApplyError(gsvBlockedReason || '当前模型不能使用该训练权重');
+      return;
+    }
     setApplyNotice(''); setApplyError('');
     const ok = await activateTrainingAsset('gsv5', job.id);
     if (ok) setApplyNotice('已应用训练权重');
@@ -785,12 +825,13 @@ function GsvForm({ info }: { info?: LocalEngineInfo }) {
               </div>
             ) : (
               <div className="train-art-actions">
-                <button className="cs-ghost sm" disabled={saving} onClick={() => void applyWeight()}>
+                <button className="cs-ghost sm" disabled={saving || !gsvMatch} onClick={() => void applyWeight()}>
                   {saving ? <Loader2 size={15} className="spin" /> : null}
                   使用此权重
                 </button>
               </div>
             )}
+            {!gsvMatch && gsvBlockedReason && <div className="train-note warn">{gsvBlockedReason}</div>}
             {applyNotice && <div className="train-note ok">{applyNotice}</div>}
             {applyError && <div className="train-note err">{applyError}</div>}
           </div>
@@ -826,6 +867,9 @@ function VoxForm({ info }: { info?: LocalEngineInfo }) {
   const [applyError, setApplyError] = useState('');
 
   const ready = !!info && info.installed && !info.needs_env && info.state !== 'missing';
+  const localEngine = useStudio((s) => s.localEngine);
+  const onVox = localEngine === 'voxcpm';
+  const voxBlockedReason = onVox ? '' : `当前正在使用 ${providerName(localEngine)}，切换到 VoxCPM2 后才能使用此权重`;
 
   const body = (dryRun: boolean) => ({
     dry_run: dryRun,
@@ -871,6 +915,11 @@ function VoxForm({ info }: { info?: LocalEngineInfo }) {
   };
   const applyLora = async () => {
     if (!job) return;
+    if (!onVox) {
+      setApplyNotice('');
+      setApplyError(voxBlockedReason || '当前模型不能使用该训练权重');
+      return;
+    }
     setApplyNotice(''); setApplyError('');
     const ok = await activateTrainingAsset('voxcpm', job.id);
     if (ok) setApplyNotice('已应用训练权重');
@@ -1004,12 +1053,13 @@ function VoxForm({ info }: { info?: LocalEngineInfo }) {
               </div>
             ) : (
               <div className="train-art-actions">
-                <button className="cs-ghost sm" disabled={saving} onClick={() => void applyLora()}>
+                <button className="cs-ghost sm" disabled={saving || !onVox} onClick={() => void applyLora()}>
                   {saving ? <Loader2 size={15} className="spin" /> : null}
                   使用此权重
                 </button>
               </div>
             )}
+            {!onVox && voxBlockedReason && <div className="train-note warn">{voxBlockedReason}</div>}
             {applyNotice && <div className="train-note ok">{applyNotice}</div>}
             {applyError && <div className="train-note err">{applyError}</div>}
           </div>

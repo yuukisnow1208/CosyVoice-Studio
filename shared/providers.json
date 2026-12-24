@@ -585,7 +585,9 @@
       ],
       "default_variant": "v5dev",
       "requires_prompt_text": true,
-      "prompt_max_seconds": 15,
+      "prompt_min_seconds": 3,
+      "prompt_max_seconds": 10,
+      "prompt_auto_trim": true,
       "capabilities": {
         "clone": true,
         "vc": false,

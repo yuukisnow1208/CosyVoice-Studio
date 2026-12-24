@@ -980,6 +980,13 @@ export function SynthPage() {
                 </span>
               </span>
             </button>
+            <button className="synth-quick-row" data-service-entry onClick={openService}>
+              <span className="synth-card-icon"><Server size={18} /></span>
+              <span className="synth-quick-txt">
+                <b>对外服务</b>
+                <span>对外接口、鉴权与接入示例</span>
+              </span>
+            </button>
             <div className="synth-quick-row">
               <span className="synth-card-icon"><Zap size={18} /></span>
               <span className="synth-quick-txt">
@@ -1010,13 +1017,6 @@ export function SynthPage() {
                 </>
               )}
             </div>
-            <button className="synth-quick-row" data-service-entry onClick={openService}>
-              <span className="synth-card-icon"><Server size={18} /></span>
-              <span className="synth-quick-txt">
-                <b>对外服务</b>
-                <span>对外接口、鉴权与接入示例</span>
-              </span>
-            </button>
           </section>
           ) : cloudReady ? (
           <section className="synth-quick">

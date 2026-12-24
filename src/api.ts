@@ -110,7 +110,7 @@ export async function getSystem(): Promise<SystemInfo> {
 export async function getSettings(): Promise<{
   keep_mode: KeepMode; idle_minutes: number; resident: string;
   device: DevicePref; active_device: string; devices: DeviceEntry[];
-  auto_load: boolean; model_loaded: boolean;
+  auto_load: boolean; last_transport?: TransportEngineId; model_loaded: boolean;
   engine: EngineId; engines: EngineEntry[];
   ov_devices: { id: string; name: string }[];
   ov_model_dir: string;
@@ -239,6 +239,7 @@ export async function validateVoxManifest(path: string): Promise<VoxManifestResu
 }
 
 export type TrainingEngineId = 'cosyvoice' | 'gsv5' | 'voxcpm' | 'index25';
+export type TransportEngineId = LocalEngineId | 'volc' | 'ali' | 'minimax';
 
 export interface TrainingEngineMeta {
   id: TrainingEngineId;
@@ -343,6 +344,9 @@ export interface TrainingAsset {
   files?: Record<string, string>;
   targets?: string[];
   variant?: string;
+  base_llm?: string;
+  model_key?: string;
+  compatible?: boolean;
   missing?: string[];
   available_targets?: string[];
   ready: boolean;
@@ -365,6 +369,7 @@ export interface ActiveAssetInfo {
 export interface TrainingAssetsResult {
   assets: TrainingAsset[];
   active: ActiveAssetInfo;
+  current_model_key?: string;
 }
 
 export interface ActivateAssetResult {
@@ -393,10 +398,12 @@ export async function activateTrainingAsset(engine: string, assetId: string | nu
 
 export async function postSettings(patch: {
   keep_mode?: KeepMode; device?: DevicePref; auto_load?: boolean;
+  last_transport?: TransportEngineId;
   engine?: EngineId; torch_fp16?: boolean; local_engine?: LocalEngineId;
 }): Promise<{
   keep_mode: KeepMode; resident: string; device: DevicePref; active_device: string;
   engine?: EngineId; local_engine?: LocalEngineId; local_engines?: Record<string, LocalEngineInfo>;
+  auto_load?: boolean; last_transport?: TransportEngineId;
   engine_label?: string; engine_device?: string;
   engine_is_ov?: boolean; supports_weights_switch?: boolean;
   supports_offload?: boolean; supports_seed?: boolean;

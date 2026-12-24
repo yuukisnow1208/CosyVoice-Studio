@@ -84,4 +84,38 @@ function write(rel, text) {
   }
 }
 
+/* ---------- 3. 升级旧安装目录（CosyVoice Studio）时不要追加新目录名 ---------- */
+{
+  const rel = 'assistedInstaller.nsh'
+  const src = read(rel)
+  if (src.includes(MARK)) {
+    console.log(`[patch-nsis] ${rel} 已打过补丁，跳过`)
+  } else {
+    const before = [
+      '    Function instFilesPre',
+      '      ${StrContains} $0 "${APP_FILENAME}" $INSTDIR',
+      '      ${If} $0 == ""',
+      '        StrCpy $INSTDIR "$INSTDIR\\${APP_FILENAME}"',
+      '      ${endIf}',
+      '    FunctionEnd',
+    ].join('\n')
+    const after = [
+      '    Function instFilesPre',
+      '      ${StrContains} $0 "${APP_FILENAME}" $INSTDIR',
+      '      ${If} $0 == ""',
+      `        ; ${MARK}: 已有安装目录保持原路径（旧版本默认目录名为 CosyVoice Studio）`,
+      '        ${IfNot} ${FileExists} "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
+      '          StrCpy $INSTDIR "$INSTDIR\\${APP_FILENAME}"',
+      '        ${endIf}',
+      '      ${endIf}',
+      '    FunctionEnd',
+    ].join('\n')
+    if (!src.includes(before)) {
+      throw new Error(`${rel}: 没找到预期的 instFilesPre 片段，模板可能变了`)
+    }
+    write(rel, src.replace(before, after))
+    console.log(`[patch-nsis] ${rel}: 保留已有安装目录（兼容旧目录名）`)
+  }
+}
+
 if (changed === 0) console.log('[patch-nsis] 无需改动')

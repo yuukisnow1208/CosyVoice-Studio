@@ -13,7 +13,7 @@ import type { CloudVoiceRecord } from '../cloud/cloudVoices';
 import type { AliModel, CloudEngineId } from '../types';
 import {
   isProviderUsable, providerLanguageOptions, providerName, providerPromptMaxSeconds,
-  providerRequiresPromptText, supportsCapability,
+  providerPromptMinSeconds, providerRequiresPromptText, supportsCapability,
 } from '../providers';
 import { HelpTip } from './HelpTip';
 import { Dropdown } from './Dropdown';
@@ -135,6 +135,7 @@ export function ClonePage() {
   const localCanClone = supportsCapability(localEngine, 'clone');
   const localEngineLabel = providerName(localEngine);
   const maxLocalSeconds = providerPromptMaxSeconds(localEngine);
+  const minLocalSeconds = Math.max(2, providerPromptMinSeconds(localEngine) || 0);
   const asrSeconds = mode === 'local' ? maxLocalSeconds : ASR_SECONDS;
   const promptRequired = providerRequiresPromptText(localEngine);
   const promptLangOptions = providerLanguageOptions(localEngine);
@@ -143,7 +144,7 @@ export function ClonePage() {
   const previewSource = effectiveFile;
   const quality = procQuality || baseQuality;
   const qualityMaxSeconds = mode === 'local' ? maxLocalSeconds : CLOUD_MAX_SECONDS;
-  const qualityMinSeconds = mode === 'local' ? 2 : CLOUD_MIN_SECONDS;
+  const qualityMinSeconds = mode === 'local' ? minLocalSeconds : CLOUD_MIN_SECONDS;
   const qualityIssueList = quality ? qualityIssues(quality, qualityMinSeconds, qualityMaxSeconds) : [];
 
   useEffect(() => {
@@ -385,8 +386,8 @@ export function ClonePage() {
     if (!file) { setError('请先选择或录制一段声音样本'); return; }
     if (prepBusy || prepError) return;
     if (promptRequired && !promptText.trim()) { setError('请填写与音频一致的文本'); return; }
-    if (duration > 0 && duration < 2) {
-      setError(`样本太短（不足 2 秒），请提供 3~${maxLocalSeconds} 秒的清晰人声`);
+    if (duration > 0 && duration < minLocalSeconds) {
+      setError(`样本太短（不足 ${minLocalSeconds} 秒），请提供 ${Math.max(3, minLocalSeconds)}~${maxLocalSeconds} 秒的清晰人声`);
       return;
     }
     if (!localCanClone) {
@@ -658,7 +659,7 @@ export function ClonePage() {
               第一步 · 提供声音样本
               <HelpTip
                 label="提供声音样本：查看说明"
-                text={`上传 3~${maxLocalSeconds} 秒清晰人声，或直接录音。内容尽量自然、无背景噪音；超过 ${maxLocalSeconds} 秒会被截断。WMA 等特殊格式会自动经后端转码（电脑需装有 ffmpeg）。`}
+                text={`上传 ${Math.max(3, minLocalSeconds)}~${maxLocalSeconds} 秒清晰人声，或直接录音。内容尽量自然、无背景噪音；超过 ${maxLocalSeconds} 秒会被截断。WMA 等特殊格式会自动经后端转码（电脑需装有 ffmpeg）。`}
               />
             </h3>
             <div

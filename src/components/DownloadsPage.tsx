@@ -381,6 +381,23 @@ function ProvidersSection({
     await refresh();
   };
 
+  const downloadsFocus = useStudio((s) => s.downloadsFocus);
+  const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [flash, setFlash] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!downloadsFocus) return;
+    const el = itemRefs.current[downloadsFocus.engine];
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setFlash(downloadsFocus.engine);
+    const timer = window.setTimeout(() => {
+      setFlash(null);
+      useStudio.setState({ downloadsFocus: null });
+    }, 2400);
+    return () => window.clearTimeout(timer);
+  }, [downloadsFocus]);
+
   const readyCount = LOCAL_PROVIDERS.filter((p) => statuses[p.id]?.installed).length;
 
   return (
@@ -432,7 +449,11 @@ function ProvidersSection({
           const anyBusy = (key: string) => busy === key || jobActive;
 
           return (
-            <div className="dl-eng-item" key={prov.id}>
+            <div
+              className={`dl-eng-item${flash === prov.id ? ' dl-focus' : ''}`}
+              key={prov.id}
+              ref={(el) => { itemRefs.current[prov.id] = el; }}
+            >
               <div className="set-row">
                 <div className="set-row-txt">
                   <b>

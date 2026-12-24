@@ -30,12 +30,15 @@ Windows 桌面应用 · Material 3 设计 · 中英双语 · 无需命令行
 
 ---
 
-## 📢 0.9.1 更新说明
+## 📢 0.9.2 更新说明
 
-- **统一训练页**：新增「训练」页面，集中管理 CosyVoice3、GPT-SoVITS V5 与 VoxCPM2 的本地训练任务、计划、日志与产物；IndexTTS-2.5 明确标注仅支持推理。
-- **训练权重切换**：合成页新增权重弹窗，可在原始权重与训练完成的权重之间切换，支持 CosyVoice3 权重恢复、GPT-SoVITS V5 自定义权重 / LoRA 与 VoxCPM2 LoRA；不完整产物会被识别并锁定。
-- **VoxCPM2 文本规范化修复**：GPU / CPU 运行环境包补全 `inflect` 与 `wetext`，修复开启文本规范化时的缺少模块错误，并重新构建上传环境包。
-- **0.9.0 特性延续**：模型选择重构、OpenVINO 模型选项、原生长文本 / 流式合成与 GPU / CPU 运行环境切换保持可用。
+- **模型权重一一对应**：使用某一模型时只能选择该模型对应的原始权重或训练权重，切换底模（Base / RL / OV、V5 Dev / V5 Turbo）后不再混用其他模型的权重；训练页与权重弹窗会直接说明不匹配原因。
+- **自动加载上次使用的本地模型**：启动时按上次实际使用的模型预热，上次使用云端引擎时不再加载本地模型。
+- **未安装模型快捷跳转**：在右上角模型列表点击尚未安装的模型，会直接跳转到「设置 → 下载管理」并定位到对应项目。
+- **合成页入口调整**：「对外服务」移到「流式合成」之前，常用入口顺序更顺手。
+- **安装目录**：全新安装默认使用 `Voice Desktop`；从旧版本升级时保留原有安装目录，不影响已下载的模型与设置。
+- **版权与致谢**：版权统一为 Yuukisnow，并补充 IndexTTS-2.5、GPT-SoVITS V5、VoxCPM2 的开源致谢。
+- **GPT-SoVITS V5**：支持 3–10 秒参考音频的自动适配与校验。
 
 完整更新内容见 [NOTICE.md](NOTICE.md)。
 
@@ -100,7 +103,7 @@ Windows 桌面应用 · Material 3 设计 · 中英双语 · 无需命令行
 
 ## 📥 安装
 
-前往 [**Releases**](https://github.com/yuukisnow1208/Voice-Desktop/releases) 下载最新版 `Voice_Desktop_0.9.1_Beta_Setup.exe`，双击安装即可（也可从 [ModelScope](https://modelscope.cn/models/yuukisnow/voice-desktop-env/files) 下载）。
+前往 [**Releases**](https://github.com/yuukisnow1208/Voice-Desktop/releases) 下载最新版 `Voice_Desktop_0.9.2_Beta_Setup.exe`，双击安装即可（也可从 [ModelScope](https://modelscope.cn/models/yuukisnow/voice-desktop-env/files) 下载）。
 
 **系统要求**
 

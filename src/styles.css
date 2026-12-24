@@ -3174,7 +3174,8 @@ button.synth-quick-row:active { background: var(--c-click-active); }
 }
 .hist-row.active .hist-engine { background: var(--c-on-sel); color: var(--c-sel); }
 
-.dl-eng-item { border-bottom: 1px solid var(--c-line); }
+.dl-eng-item { border-bottom: 1px solid var(--c-line); transition: background-color .25s ease, box-shadow .25s ease; }
+.dl-eng-item.dl-focus { background: var(--md-primary-container); box-shadow: inset 3px 0 0 var(--md-primary); }
 .dl-eng-item:last-child { border-bottom: none; }
 .dl-eng-item .set-row { border-bottom: none; }
 .dl-eng-item .set-row-ctl { flex-wrap: wrap; justify-content: flex-end; }

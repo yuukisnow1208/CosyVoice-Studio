@@ -441,7 +441,7 @@ export function SettingsPage() {
                 </div>
                 <div className="set-row">
                   <div className="set-row-txt">
-                    <b>打开软件时自动加载 CosyVoice3 模型</b>
+                    <b>打开软件时自动加载上次使用的本地模型</b>
                   </div>
                   <div className="set-row-ctl">
                     <Switch on={backendStatus?.autoLoad ?? true} label="打开软件时自动加载模型" onChange={(v) => {
