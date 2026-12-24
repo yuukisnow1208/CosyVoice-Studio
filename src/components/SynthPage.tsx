@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform, Play, Pause, Square, Download, Type, UserRound, Server,
   SlidersHorizontal, ChevronDown, Dices, Minus, Plus, RotateCcw, X, Wand2, Zap, Mic, Cloud, BookmarkPlus,
-  Clock, Copy, Check, ArrowLeftRight, Layers, Loader2,
+  Clock, Copy, Check, ArrowLeftRight, Layers, Loader2, BookOpen,
 } from 'lucide-react';
 import { useStudio, voicesForEngine } from '../store';
 import { CoverArt, coverTint } from '../art';
@@ -22,6 +22,8 @@ import { LocalEngineParamsModal } from './LocalEngineParams';
 import { CloudUnavailable } from './CloudUnavailable';
 import { CloudVoicePicker } from './CloudVoicePicker';
 import { PolishButton, PolishPanel } from './PolishPanel';
+import { DictionaryPreviewModal } from './DictionaryPreviewModal';
+import { dictionaryTargetFor } from '../dictionaryRun';
 import { ToneEditor } from './ToneEditor';
 import { expressionChips, expressionMeta, liveExpressionSignature, normalizePresetEngine, presetSignature } from '../expression';
 import { voiceFit, voiceFitTitle } from '../voiceFit';
@@ -116,6 +118,7 @@ export function SynthPage() {
   const [extParamsOpen, setExtParamsOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [dictOpen, setDictOpen] = useState(false);
   const [timelineCopied, setTimelineCopied] = useState(false);
   const [serviceTab, setServiceTab] = useState<SecId>('api');
   const generating = status === 'generating';
@@ -287,14 +290,14 @@ export function SynthPage() {
     if (!isVc) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
-      if (voiceOpen || toneOpen || paramsOpen || cloudParamsOpen || vcParamsOpen || serviceOpen || extParamsOpen) return;
+      if (voiceOpen || toneOpen || paramsOpen || cloudParamsOpen || vcParamsOpen || serviceOpen || extParamsOpen || dictOpen) return;
       e.preventDefault();
       if (!canRun) return;
       void runVc();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isVc, canRun, runVc, voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen, extParamsOpen]);
+  }, [isVc, canRun, runVc, voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen, extParamsOpen, dictOpen]);
 
   const rememberCaret = () => {
     const el = taRef.current;
@@ -556,6 +559,11 @@ export function SynthPage() {
             <span className="synth-card-icon"><Type size={18} /></span>
             <b>文本</b>
             <span className="synth-count">{text.length} 字</span>
+            {!isVc && dictionaryTargetFor(engine, localEngine) && (
+              <button className="cs-ghost sm synth-dict-btn" onClick={() => setDictOpen(true)}>
+                <BookOpen size={16} />词典
+              </button>
+            )}
             <PolishButton />
           </div>
 
@@ -1045,6 +1053,8 @@ export function SynthPage() {
           </div>
         </ModalMask>
       )}
+
+      {dictOpen && <DictionaryPreviewModal onClose={() => setDictOpen(false)} />}
 
       {paramsOpen && (
         <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={() => setParamsOpen(false)} onClick={() => setParamsOpen(false)}>

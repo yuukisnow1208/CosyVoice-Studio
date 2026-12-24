@@ -14,9 +14,12 @@ export interface CloudVoiceRecord {
   createdAt: number;
   /** ali: the voice only works with this model */
   model?: AliModel;
+  /** ali/minimax: 'design' for designed voices (clone remains the default when absent) */
+  kind?: 'clone' | 'design';
 }
 
-const ALI_MODEL_RE = /^qwen-audio-3\.[01]-tts-(flash|plus)$/;
+/** Accepts the confirmed Qwen-Audio 3.x models and qwen3-tts-flash only. */
+const ALI_MODEL_RE = /^(?:qwen-audio-3\.[01]-tts-(?:flash|plus)|qwen3-tts-flash)$/;
 
 export function sanitizeCloudVoices(raw: unknown): CloudVoiceRecord[] {
   if (!Array.isArray(raw)) return [];
@@ -44,6 +47,9 @@ export function sanitizeCloudVoices(raw: unknown): CloudVoiceRecord[] {
     };
     if (r.engine === 'ali' && typeof r.model === 'string' && ALI_MODEL_RE.test(r.model)) {
       rec.model = r.model as AliModel;
+    }
+    if ((r.engine === 'ali' || r.engine === 'minimax') && (r.kind === 'clone' || r.kind === 'design')) {
+      rec.kind = r.kind;
     }
     out.push(rec);
     if (out.length >= CLOUD_VOICES_CAP) break;

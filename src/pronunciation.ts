@@ -1,3 +1,36 @@
+import { providerPronunciationScripts, type PronunciationScript } from './providers';
+
+export type PronTab = PronunciationScript;
+export type PronAnnotationError =
+  | 'word_empty'
+  | 'word_too_long'
+  | 'word_invalid'
+  | 'reading_empty'
+  | 'reading_invalid';
+
+export interface PronAnnotationResult {
+  ok: boolean;
+  annotation: string;
+  error: PronAnnotationError | null;
+  message: string;
+}
+
+const WORD_MAX_LENGTH = 40;
+const BAD_SYNTAX = /[\u0000-\u001f\u007f<>|]/;
+const PINYIN_SYLLABLE = /^(?=.*[aeiouüvāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ])(?:[a-züvāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]|u:)+[0-5]?$/i;
+const CMU_PHONEME = /^[A-Z]+[012]?$/;
+const KANA = /^[\u3040-\u30ff\u31f0-\u31ff]+$/u;
+
+const INVALID_READING: Record<PronTab, string> = {
+  pinyin: '拼音格式无效',
+  cmu: 'CMU 音素格式无效',
+  kana: '假名格式无效',
+};
+
+export function pronTabsFor(engine: string): PronTab[] {
+  return providerPronunciationScripts(engine);
+}
+
 const TONE_VOWELS: Record<string, string[]> = {
   a: ['a', 'ā', 'á', 'ǎ', 'à'],
   e: ['e', 'ē', 'é', 'ě', 'è'],
@@ -92,11 +125,59 @@ export function cmuToCosyVoice(input: string): string {
     .join('');
 }
 
-export function normalizePronunciationText(input: string, kind: 'pinyin' | 'cmu'): string {
+export function normalizePronunciationText(input: string, kind: PronTab): string {
   const s = input.trim();
   if (!s) return '';
   if (kind === 'pinyin') {
-    return s.split(/\s+/).map((x) => x.toUpperCase()).join(' ');
+    return s
+      .split(/[\s,，/'’]+/)
+      .map((x) => x.toUpperCase())
+      .filter(Boolean)
+      .join(' ');
   }
-  return s.toUpperCase().split(/\s+/).join(' ');
+  if (kind === 'cmu') {
+    return s.toUpperCase().replace(/\s*\.\s*/g, ' . ').replace(/\s+/g, ' ').trim();
+  }
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function invalidReading(tab: PronTab): PronAnnotationResult {
+  return { ok: false, annotation: '', error: 'reading_invalid', message: INVALID_READING[tab] };
+}
+
+export function buildIndexAnnotation(
+  wordInput: string,
+  readingInput: string,
+  tab: PronTab,
+): PronAnnotationResult {
+  const rawWord = wordInput.trim();
+  if (!rawWord) {
+    return { ok: false, annotation: '', error: 'word_empty', message: '请填写要修正的文字' };
+  }
+  if (rawWord.length > WORD_MAX_LENGTH) {
+    return { ok: false, annotation: '', error: 'word_too_long', message: '文字不能超过 40 个字符' };
+  }
+  if (BAD_SYNTAX.test(rawWord)) {
+    return { ok: false, annotation: '', error: 'word_invalid', message: '文字不能包含 < > | 或换行' };
+  }
+  const word = rawWord.replace(/\s+/g, ' ');
+  const rawReading = readingInput.trim();
+  if (!rawReading) {
+    return { ok: false, annotation: '', error: 'reading_empty', message: '请填写读音' };
+  }
+  if (BAD_SYNTAX.test(readingInput)) return invalidReading(tab);
+  const reading = normalizePronunciationText(readingInput, tab);
+  if (!reading) {
+    return { ok: false, annotation: '', error: 'reading_empty', message: '请填写读音' };
+  }
+  if (tab === 'pinyin') {
+    if (!reading.split(' ').every((token) => PINYIN_SYLLABLE.test(token))) return invalidReading(tab);
+  } else if (tab === 'cmu') {
+    const tokens = reading.split(' ');
+    if (!tokens.every((token) => token === '.' || CMU_PHONEME.test(token))) return invalidReading(tab);
+    if (!tokens.some((token) => token !== '.')) return invalidReading(tab);
+  } else {
+    if (!reading.split(' ').every((token) => KANA.test(token))) return invalidReading(tab);
+  }
+  return { ok: true, annotation: `<${word}|${reading}>`, error: null, message: '' };
 }

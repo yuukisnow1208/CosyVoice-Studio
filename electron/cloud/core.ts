@@ -1,6 +1,6 @@
 // Main-process-only building blocks shared by the cloud clients
 // (deepseek.ts / volc.ts / aliyun.ts) and the IPC layer (ipc.ts).
-import type { CloudErrorCode } from './contract';
+import type { CloudErrorCode, SentenceStamp } from './contract';
 
 /** Every failure a cloud client reports: a stable code plus a Chinese message for the UI. */
 export class CloudError extends Error {
@@ -24,6 +24,8 @@ export interface TtsSink {
   chunk(pcm: Uint8Array): void;
   /** segments (volc) or sentences (ali) finished so far */
   progress(done: number, total: number): void;
+  /** cumulative sentence timeline, emitted only when the provider returns alignment data */
+  timeline?(stamps: SentenceStamp[]): void;
 }
 
 export interface SynthOutcome {

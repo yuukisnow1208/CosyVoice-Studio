@@ -10,12 +10,12 @@
  */
 import { randomUUID } from 'node:crypto';
 import type {
-  AliModel,
   CloudCatalogOk,
   CloudCatalogVoice,
   CloudPrefs,
   CloudTestResult,
 } from './contract';
+import { isAliModel } from './contract';
 import { CloudError } from './core';
 import { aliCustomizationUrl } from './clone';
 import { mapMinimaxStatus, minimaxBase } from './minimax';
@@ -154,9 +154,7 @@ function aliVoices(body: Record<string, unknown>): {
     const status = typeof row.status === 'string' ? row.status.toUpperCase() : '';
     if (status && status !== 'OK' && status !== 'AVAILABLE') continue;
     const target = typeof row.target_model === 'string' ? row.target_model : '';
-    const model = /^qwen-audio-3\.[01]-tts-(flash|plus)$/.test(target)
-      ? target as AliModel
-      : undefined;
+    const model = isAliModel(target) ? target : undefined;
     const name = typeof row.voice_name === 'string' && row.voice_name.trim()
       ? row.voice_name.trim()
       : id;

@@ -45,6 +45,9 @@ function makeSink() {
     progress(done, total) {
       calls.push(['progress', done, total]);
     },
+    timeline(stamps) {
+      calls.push(['timeline', stamps]);
+    },
   };
 }
 
@@ -110,6 +113,8 @@ test('body maps params and omits empty controls', () => {
     voice_setting: { voice_id: 'female-shaonv', speed: 1.1, vol: 8, pitch: -2, emotion: 'happy' },
     audio_setting: { sample_rate: 24000, bitrate: 128000, format: 'pcm', channel: 1 },
     output_format: 'hex',
+    subtitle_enable: true,
+    subtitle_type: 'sentence',
     language_boost: 'Chinese',
   });
 
@@ -228,6 +233,120 @@ test('abort stops the run', async () => {
     });
     setTimeout(() => ctrl.abort(), 20);
     await assert.rejects(p, (err) => err.code === 'cancelled');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('subtitle data maps to a sentence timeline; old responses stay empty', async () => {
+  const stub = await startStub((_req, res) =>
+    sse(
+      res,
+      {
+        data: {
+          audio: hex(new Uint8Array(4800)),
+          status: 1,
+          subtitle: { text: '你好。', time_begin: 0, time_end: 400 },
+        },
+        trace_id: 'trace-sub',
+      },
+      {
+        data: {
+          audio: hex(new Uint8Array(2400)),
+          status: 2,
+          subtitles: [
+            { text: '你好。', time_begin: 0, time_end: 400 },
+            { text: '世界！', time_begin: 500, time_end: 900 },
+          ],
+        },
+        trace_id: 'trace-sub',
+      },
+    ),
+  );
+  try {
+    const sink = makeSink();
+    await synth(stub.base, '你好。世界！', params(), sink);
+    assert.equal(stub.requests[0].body.subtitle_enable, true);
+    assert.equal(stub.requests[0].body.subtitle_type, 'sentence');
+    assert.deepEqual(sink.calls.filter((c) => c[0] === 'timeline'), [[
+      'timeline',
+      [
+        { index: 0, text: '你好。', start: 0, end: 0.4 },
+        { index: 1, text: '世界！', start: 0.5, end: 0.9 },
+      ],
+    ]]);
+  } finally {
+    await stub.close();
+  }
+
+  const plain = await startStub((_req, res) =>
+    sse(
+      res,
+      { data: { audio: hex([1, 2]), status: 1 }, trace_id: 'trace-plain' },
+      { data: { audio: hex([3, 4]), status: 2 }, trace_id: 'trace-plain' },
+    ),
+  );
+  try {
+    const sink = makeSink();
+    await synth(plain.base, '你好', params(), sink);
+    assert.equal(sink.calls.some((c) => c[0] === 'timeline'), false);
+  } finally {
+    await plain.close();
+  }
+});
+
+test('per-packet subtitles are used only when the aggregate is absent', async () => {
+  const stub = await startStub((_req, res) =>
+    sse(
+      res,
+      {
+        data: { audio: hex([1, 2]), status: 1, subtitle: { text: '第一句。', time_begin: 0, time_end: 100 } },
+        trace_id: 'trace-one',
+      },
+      {
+        data: { audio: hex([3, 4]), status: 2, subtitle: { text: '第二句。', time_begin: 200, time_end: 300 } },
+        trace_id: 'trace-one',
+      },
+    ),
+  );
+  try {
+    const sink = makeSink();
+    await synth(stub.base, '第一句。第二句。', params(), sink);
+    assert.deepEqual(sink.calls.filter((c) => c[0] === 'timeline'), [[
+      'timeline',
+      [
+        { index: 0, text: '第一句。', start: 0, end: 0.1 },
+        { index: 1, text: '第二句。', start: 0.2, end: 0.3 },
+      ],
+    ]]);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('multi-segment subtitle times are offset by prior audio duration', async () => {
+  let request = 0;
+  const stub = await startStub((_req, res) => {
+    request += 1;
+    sse(res, {
+      data: {
+        audio: hex(new Uint8Array(4800)),
+        status: 2,
+        subtitles: [{ text: `第${request}段。`, time_begin: 0, time_end: 100 }],
+      },
+      trace_id: 'trace-multi',
+    });
+  });
+  try {
+    const sink = makeSink();
+    await synth(stub.base, '甲'.repeat(2001), params(), sink, { longTextAsync: false });
+    assert.equal(request, 2);
+    const timelines = sink.calls.filter((c) => c[0] === 'timeline').map((c) => c[1]);
+    assert.equal(timelines.length, 2);
+    assert.deepEqual(timelines[1], [
+      { index: 0, text: '第1段。', start: 0, end: 0.1 },
+      { index: 1, text: '第2段。', start: 0.1, end: 0.2 },
+    ]);
   } finally {
     await stub.close();
   }

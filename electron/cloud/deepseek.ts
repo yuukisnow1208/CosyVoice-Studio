@@ -11,7 +11,7 @@ import type {
 } from './contract';
 import { POLISH_EXTRA_MAX, POLISH_MAX_CHARS } from './contract';
 import { CloudError, maskSecret } from './core';
-import { MARKUP, findTags, plainForCompare, sanitizeForEngine, tagsFor } from './markup';
+import { MARKUP, findTags, plainForCompare, sanitizeForEngine, stripKnownTags, tagsFor } from './markup';
 import {
   getPolishProfile, normalizeLocalPolishEngine, normalizeVoxcpmMode, voxcpmStyleAllowed,
 } from './profiles';
@@ -78,6 +78,59 @@ const VOXCPM_MODE_ZH: Record<string, string> = {
   ultimate: '极致克隆模式',
   basic: '基础克隆模式',
 };
+
+export interface ProtectedMaterial {
+  terms: string[];
+  spans: { start: number; end: number; text: string }[];
+}
+
+/** Normalize optional protected terms/spans; absent fields stay empty (backward compatible). */
+export function collectProtected(req: PolishRequest | undefined, inputText: string): ProtectedMaterial {
+  const terms: string[] = [];
+  const seenTerms = new Set<string>();
+  const rawTerms = Array.isArray(req?.protectedTerms) ? req!.protectedTerms! : [];
+  for (const value of rawTerms) {
+    if (typeof value !== 'string') continue;
+    const term = value.trim();
+    if (!term || seenTerms.has(term)) continue;
+    seenTerms.add(term);
+    terms.push(term.slice(0, 500));
+    if (terms.length >= 100) break;
+  }
+
+  const spans: ProtectedMaterial['spans'] = [];
+  const rawSpans = Array.isArray(req?.protectedSpans) ? req!.protectedSpans! : [];
+  const len = inputText.length;
+  for (const value of rawSpans) {
+    if (!value || typeof value !== 'object') continue;
+    const start = Number((value as { start?: unknown }).start);
+    const end = Number((value as { end?: unknown }).end);
+    if (!Number.isInteger(start) || !Number.isInteger(end)) continue;
+    const a = Math.max(0, Math.min(len, start));
+    const b = Math.max(0, Math.min(len, end));
+    if (b <= a) continue;
+    const text = inputText.slice(a, b);
+    if (!text) continue;
+    spans.push({ start: a, end: b, text });
+    if (spans.length >= 100) break;
+  }
+  spans.sort((x, y) => x.start - y.start || x.end - y.end);
+  return { terms, spans };
+}
+
+function protectedPromptLines(material: ProtectedMaterial): string[] {
+  if (material.terms.length === 0 && material.spans.length === 0) return [];
+  const lines: string[] = [
+    '受保护内容（最高优先级）：下面列出的词语和原文片段必须原样保留，逐字不变；不得翻译、替换、增删、改写大小写或标点，也不得在其中插入任何标记。可以在片段前后插入标记。',
+  ];
+  if (material.terms.length) {
+    lines.push(`受保护词语：${material.terms.map((t) => `「${t}」`).join('、')}`);
+  }
+  for (const span of material.spans) {
+    lines.push(`受保护片段 [${span.start},${span.end})：「${span.text}」`);
+  }
+  return lines;
+}
 
 function jsonOnlyTail(example: string, plain = false): string {
   const instruction = plain ? '' : '整体语气';
@@ -150,7 +203,8 @@ ${vocabulary}
 8. instruction：用不超过 40 个汉字描述整体语气；没有就输出空字符串 ""。
 9. notes：最多 5 条中文说明，每条不超过 40 个汉字，说明标了什么、为什么。
 
-${jsonOnlyTail(example)}`;
+${protectedPromptLines(collectProtected(req, req.text)).join('\n')}
+${protectedPromptLines(collectProtected(req, req.text)).length ? '\n' : ''}${jsonOnlyTail(example)}`;
 
   return [
     { role: 'system', content: system },
@@ -238,7 +292,8 @@ ${markupWarning}
 规则：
 ${rules.map((line, i) => `${i + 1}. ${line}`).join('\n')}
 
-${jsonOnlyTail(example, true)}`;
+${protectedPromptLines(collectProtected(req, req.text)).join('\n')}
+${protectedPromptLines(collectProtected(req, req.text)).length ? '\n' : ''}${jsonOnlyTail(example, true)}`;
 
   return [
     { role: 'system', content: system },
@@ -398,6 +453,28 @@ export function parsePolishOutput(raw: string, req: PolishRequest, model: string
     if (!removedTags.includes(token)) removedTags.push(token);
   }
   if (profile.id === 'cosyvoice') text = dropUnmatchedPairs(text);
+
+  // Protected terms/spans must survive verbatim (tags stripped for comparison).
+  const protectedMaterial = collectProtected(req, inputText);
+  if (protectedMaterial.terms.length || protectedMaterial.spans.length) {
+    const plainOutput = stripKnownTags(text);
+    const needles = [
+      ...protectedMaterial.terms,
+      ...protectedMaterial.spans.map((span) => span.text),
+    ];
+    for (const needle of needles) {
+      const required = inputText.split(needle).length - 1;
+      if (required <= 0) continue;
+      const actualPlain = plainOutput.split(needle).length - 1;
+      if (actualPlain < required) {
+        return { ok: false, code: 'bad_output', message: '受保护的内容被改动，请重试' };
+      }
+      // Plain protected text must also survive without markup inserted inside it.
+      if (stripKnownTags(needle) === needle && text.split(needle).length - 1 < required) {
+        return { ok: false, code: 'bad_output', message: '受保护的内容被改动，请重试' };
+      }
+    }
+  }
 
   let chips: string[] = [];
   if (profile.chips && Array.isArray(obj.chips)) {

@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Search, Play, Pause, Download, Trash2, Repeat, History, X, FolderDown, FileText,
-  CheckSquare, Square, ListChecks, ChevronDown,
+  CheckSquare, Square, ListChecks, ChevronDown, TriangleAlert,
 } from 'lucide-react';
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { fmtDur, clock, dayKey, dayTitle, fmtDateTime } from '../historyFormat';
+import type { SnapshotDiff } from '../historyFormat';
 import { LOCAL_ENGINE_LABELS } from '../types';
 import type { HistoryItem } from '../types';
 import { CLOUD_PROVIDERS, LOCAL_PROVIDER_IDS } from '../providers';
@@ -37,12 +38,10 @@ function modelLabelOf(key: string): string {
 
 export function HistoryPage() {
   const {
-    history, removeHistory, setView, voices, selectVoice, setText,
-    setEngine, setVolcParams, setAliParams, setMinimaxParams, setSynthMode, showDialog,
-    localEngine, setLocalEngine,
+    history, removeHistory, setView, playHistory, reproduceHistory,
     histId, histPlaying, histProgress, histElapsed, histDuration, histError,
     toggleHistoryPlay, stopHistory, downloadHistory, exportHistory, exportFile,
-  } = useStudio(useShallow((s) => ({ history: s.history, removeHistory: s.removeHistory, setView: s.setView, voices: s.voices, selectVoice: s.selectVoice, setText: s.setText, setEngine: s.setEngine, setVolcParams: s.setVolcParams, setAliParams: s.setAliParams, setMinimaxParams: s.setMinimaxParams, setSynthMode: s.setSynthMode, showDialog: s.showDialog, localEngine: s.localEngine, setLocalEngine: s.setLocalEngine, histId: s.histId, histPlaying: s.histPlaying, histProgress: s.histProgress, histElapsed: s.histElapsed, histDuration: s.histDuration, histError: s.histError, toggleHistoryPlay: s.toggleHistoryPlay, stopHistory: s.stopHistory, downloadHistory: s.downloadHistory, exportHistory: s.exportHistory, exportFile: s.exportFile })));
+  } = useStudio(useShallow((s) => ({ history: s.history, removeHistory: s.removeHistory, setView: s.setView, playHistory: s.playHistory, reproduceHistory: s.reproduceHistory, histId: s.histId, histPlaying: s.histPlaying, histProgress: s.histProgress, histElapsed: s.histElapsed, histDuration: s.histDuration, histError: s.histError, toggleHistoryPlay: s.toggleHistoryPlay, stopHistory: s.stopHistory, downloadHistory: s.downloadHistory, exportHistory: s.exportHistory, exportFile: s.exportFile })));
   const [q, setQ] = useState('');
   const [clearOpen, setClearOpen] = useState(false);
   const [modelFilter, setModelFilter] = useState('all');
@@ -71,6 +70,7 @@ export function HistoryPage() {
   const [textFormat, setTextFormat] = useState<'csv' | 'json'>('csv');
   const [rowMenu, setRowMenu] = useState<{ id: string; left: number; top: number } | null>(null);
   const rowMenuRef = useRef<HTMLDivElement | null>(null);
+  const [repro, setRepro] = useState<{ id: string; diffs: SnapshotDiff[] } | null>(null);
 
   // ---- multi-select mode -----------------------------------------------------
   // Batch export used to be all-or-nothing for the current filter. Selection
@@ -212,54 +212,27 @@ export function HistoryPage() {
 
   const totalSec = history.reduce((a, h) => a + (h.duration || 0), 0);
 
-  const reuse = async (h: HistoryItem) => {
-    const switchLocal = async (target: typeof localEngine): Promise<boolean> => {
-      if (localEngine === target) return true;
-      const ok = await setLocalEngine(target);
-      if (!ok) {
-        showDialog({
-          tone: 'warn',
-          title: `无法切换到 ${LOCAL_ENGINE_LABELS[target]}`,
-          message: useStudio.getState().localEngineError || '请先在 设置 → 下载管理 安装该引擎并完成运行环境配置。',
-        });
-      }
-      return ok;
-    };
-    // VC sources are temporary uploads; only the converted result is stored.
-    if (h.kind === 'vc') {
-      if (!(await switchLocal('cosyvoice'))) return;
-      if (voices.some((v) => v.id === h.voiceId)) selectVoice(h.voiceId);
-      setSynthMode('vc');
-      setView('synth');
-      showDialog({
-        tone: 'warn',
-        title: '源语音没有保留',
-        message: `「${h.sourceName || '上次的源语音'}」只在转换时临时保存。回到「语音转语音」后重新添加同一段语音，目标音色已经替你选好。`,
-      });
+  const reproduce = async (h: HistoryItem) => {
+    if (!h.snapshot) return;
+    const r = await reproduceHistory(h.id);
+    if (!r.ok) return;
+    if (r.exact) {
+      await playHistory(h.id);
+      setNote('完全一致，已复用原结果');
       return;
     }
-    // Cloud rows store "<engine>:<voiceId>" and no local voice exists for them,
-    // so restore the engine + that engine's voice instead of a square-page pick.
-    if (h.engine === 'volc' || h.engine === 'ali' || h.engine === 'minimax') {
-      setSynthMode('tts');
-      setEngine(h.engine);
-      const colon = h.voiceId.indexOf(':');
-      const voiceId = colon >= 0 ? h.voiceId.slice(colon + 1) : '';
-      if (voiceId) {
-        if (h.engine === 'volc') setVolcParams({ voiceId });
-        else if (h.engine === 'ali') setAliParams({ voice: voiceId });
-        else setMinimaxParams({ voiceId });
-      }
-      setText(h.text);
-      setView('synth');
-      return;
-    }
-    const target = h.localEngine || 'cosyvoice';
-    if (!(await switchLocal(target))) return;
-    if (voices.some((v) => v.id === h.voiceId)) selectVoice(h.voiceId);
-    setSynthMode('tts');
-    setText(h.text);
-    setView('square');
+    setRepro({ id: h.id, diffs: r.diffs });
+  };
+
+  const reuseOriginal = async () => {
+    const id = repro?.id;
+    setRepro(null);
+    if (id) await playHistory(id);
+  };
+
+  const goSynth = () => {
+    setRepro(null);
+    setView('synth');
   };
 
   const resetFilters = () => {
@@ -322,6 +295,7 @@ export function HistoryPage() {
           sourceName: h.sourceName,
           segments: h.segments,
           ...(h.timeline?.length ? { timeline: h.timeline } : {}),
+          ...(h.snapshot ? { snapshot: h.snapshot } : {}),
         })),
       }, null, 2);
     }
@@ -588,12 +562,14 @@ export function HistoryPage() {
                   </div>
 
                   <div className="hist-actions">
-                    <button
-                      className="cs-iconbtn"
-                      aria-label={h.kind === 'vc' ? '回到语音转语音' : '用同样内容再合成一次'}
-                      title={h.kind === 'vc' ? '回到语音转语音（源语音需重新添加）' : '用同样内容再合成'}
-                      onClick={() => void reuse(h)}
-                    ><Repeat size={15} /></button>
+                    {h.snapshot && (
+                      <button
+                        className="cs-iconbtn"
+                        aria-label="复现"
+                        title="复现"
+                        onClick={() => void reproduce(h)}
+                      ><Repeat size={15} /></button>
+                    )}
                     <button className="cs-iconbtn"
                       aria-label="导出文本" title="导出文本"
                       data-row-export={h.id}
@@ -630,6 +606,39 @@ export function HistoryPage() {
       )}
 
       {clearOpen && <ClearHistoryDialog onClose={() => setClearOpen(false)} />}
+
+      {repro && (
+        <ModalMask
+          className="ovl-mask dialog-ovl"
+          role="dialog"
+          aria-modal="true"
+          aria-label="复现差异"
+          onClose={() => setRepro(null)}
+          onClick={() => setRepro(null)}
+        >
+          <div className="ovl-card dialog-card hist-repro-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="dialog-mark warn" aria-hidden="true"><TriangleAlert size={24} /></div>
+            <b className="dialog-title">复现存在差异</b>
+            <div className="hist-diff-list">
+              {repro.diffs.map((d) => (
+                <div className="hist-diff-row" key={d.key}>
+                  <span className="hist-diff-title">{d.title}</span>
+                  <span className="hist-diff-vals">
+                    <span>{d.from}</span>
+                    <i aria-hidden="true">→</i>
+                    <span>{d.to}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="cs-text" onClick={() => setRepro(null)}>取消</button>
+              <button type="button" className="cs-ghost" onClick={() => void reuseOriginal()}>复用原结果</button>
+              <button type="button" className="cs-primary" onClick={goSynth}>去合成</button>
+            </div>
+          </div>
+        </ModalMask>
+      )}
 
       {exportOpen && (
         <ModalMask

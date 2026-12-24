@@ -19,6 +19,7 @@ import type {
   CloudCloneRequest,
   CloudPrefs,
 } from './contract';
+import { isAliModel } from './contract';
 import { CloudError } from './core';
 import { mapMinimaxStatus, minimaxBase } from './minimax';
 import { volcBase } from './volc';
@@ -357,12 +358,19 @@ export async function cloudClone(o: {
     });
   }
   if (req.provider === 'ali') {
-    if (!req.targetModel) throw new CloudError('bad_request', '请选择音色绑定的百炼模型');
+    const targetModel: unknown = req.targetModel;
+    if (!isAliModel(targetModel)) {
+      const shown = typeof targetModel === 'string' ? targetModel.trim() : '';
+      throw new CloudError(
+        'bad_request',
+        shown ? `不支持的百炼模型：${shown}` : '请选择百炼音色要绑定的模型',
+      );
+    }
     return aliClone({
       apiKey: o.apiKey,
       url: aliCustomizationUrl(o.prefs),
       audio: req.audio,
-      targetModel: req.targetModel,
+      targetModel,
       signal: o.signal,
     });
   }

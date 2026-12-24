@@ -783,6 +783,20 @@ async function goView(cdp, label, view) {
   return cdp.waitFor(`window.__cosy.getState().view === ${JSON.stringify(view)}`, 5000);
 }
 
+async function openCloudSettings(cdp) {
+  const reached = await goView(cdp, '设置', 'settings');
+  if (!reached) return false;
+  const clicked = await cdp.bool(`(() => {
+    const b = [...document.querySelectorAll('[role="tab"]')]
+      .find((x) => (x.textContent || '').includes('云端服务'));
+    if (!b) return false;
+    b.click();
+    return true;
+  })()`);
+  if (!clicked) return false;
+  return cdp.waitFor(`window.__cosy.getState().settingsTab === 'cloud'`, 5000);
+}
+
 async function switchEngine(cdp, needle, engine) {
   await dismissWizard(cdp);
   const opened = await cdp.bool(`(() => {
@@ -860,11 +874,62 @@ async function historyHead(cdp) {
     const it = window.__cosy.getState().history[0];
     if (!it) return null;
     return {
+      id: it.id,
       engine: it.engine ?? 'local', sampleRate: it.sampleRate ?? null,
       duration: it.duration, chars: Array.from(it.text || '').length,
       voiceName: it.voiceName, text: it.text,
+      timeline: Array.isArray(it.timeline) ? it.timeline : null,
     };
   })()`);
+}
+
+async function captureRowExportJson(cdp, id) {
+  await cdp.evaluate(`(() => {
+    window.__exportCapture = null;
+    window.__restoreExportFile = window.__cosy.getState().exportFile;
+    window.__cosy.setState({
+      exportFile: async (name, text, mime) => {
+        window.__exportCapture = { name, text, mime };
+        return true;
+      },
+    });
+    return true;
+  })()`);
+  try {
+    const opened = await cdp.bool(`(() => {
+      const b = [...document.querySelectorAll('button[data-row-export]')]
+        .find((x) => x.getAttribute('data-row-export') === ${JSON.stringify(id)});
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`);
+    if (!opened) return null;
+    const listed = await cdp.waitFor(`!!document.querySelector('.hist-row-menu')`, 3000);
+    if (!listed) return null;
+    const clicked = await cdp.bool(`(() => {
+      const b = [...document.querySelectorAll('.hist-row-menu button')]
+        .find((x) => (x.textContent || '').includes('JSON'));
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`);
+    if (!clicked) return null;
+    const got = await cdp.waitFor(`!!window.__exportCapture`, 3000);
+    if (!got) return null;
+    const captured = await cdp.json(`window.__exportCapture`);
+    try {
+      return JSON.parse(captured.text);
+    } catch {
+      return null;
+    }
+  } finally {
+    await cdp.evaluate(`(() => {
+      if (window.__restoreExportFile) {
+        window.__cosy.setState({ exportFile: window.__restoreExportFile });
+      }
+      return true;
+    })()`);
+  }
 }
 
 /** Volc streaming TTS requests the mock has seen, in arrival order. */
@@ -1019,6 +1084,11 @@ async function withRestoredKeys(cdp, fn) {
     try {
       await setSecrets(cdp, 'mock-ok');
       await refreshCloudStore(cdp);
+      await cdp.bool(`(async () => {
+        window.__cosy.setState({ cloudCatalogs: {}, cloudVoiceStatus: {} });
+        await Promise.all(['volc', 'ali', 'minimax'].map((p) => window.__cosy.getState().loadCloudCatalog(p, true)));
+        return true;
+      })()`);
     } catch {
       /* the step's own error is the one worth reporting */
     }
@@ -1298,10 +1368,10 @@ const steps = [
   {
     name: 'ui-settings-keys',
     run: async ({ cdp }) => {
-      const reached = await goView(cdp, '设置', 'settings');
-      check('ui-settings: reached 设置 page', reached);
-      const cards = await cdp.waitFor(`document.querySelectorAll('.cloud-card').length === 3`, 8000);
-      check('ui-settings: three 云端服务 cards', cards,
+      const reached = await openCloudSettings(cdp);
+      check('ui-settings: reached 设置 → 云端服务', reached);
+      const cards = await cdp.waitFor(`document.querySelectorAll('.cloud-card').length >= 3`, 8000);
+      check('ui-settings: cloud service cards rendered', cards,
         `cards=${await cdp.json(`document.querySelectorAll('.cloud-card').length`)}`);
       await cdp.waitFor(`window.__cosy.getState().cloud !== null`, 5000);
 
@@ -1341,8 +1411,9 @@ const steps = [
     name: 'ui-test-connections',
     run: async ({ cdp }) => {
       await ensureCloudKeys(cdp);
-      await goView(cdp, '设置', 'settings');
-      await cdp.waitFor(`document.querySelectorAll('.cloud-card').length === 3`, 8000);
+      const reached = await openCloudSettings(cdp);
+      check('ui-test: reached 设置 → 云端服务', reached);
+      await cdp.waitFor(`document.querySelectorAll('.cloud-card').length >= 3`, 8000);
       for (const id of ['deepseek', 'volc', 'ali']) {
         const clicked = await clickCardTest(cdp, id);
         check(`ui-test: ${id} 测试连接 clicked`, clicked);
@@ -1359,7 +1430,7 @@ const steps = [
     run: async ({ cdp }) => {
       await ensureCloudKeys(cdp);
       await goView(cdp, '合成', 'synth');
-      const local = await switchEngine(cdp, '本地 CosyVoice', 'local');
+      const local = await switchEngine(cdp, 'CosyVoice3', 'local');
       check('ui-polish: engine is 本地', local);
       const typed = await typeSynthText(cdp, UI_TEXT);
       check('ui-polish: text typed', typed, UI_TEXT);
@@ -1466,6 +1537,14 @@ const steps = [
       check('ui-volc: duration ≈ 0.05 × chars',
         head && Math.abs(head.duration - 0.05 * head.chars) <= 0.01,
         head ? `duration=${head.duration}, chars=${head.chars}` : 'no item');
+      const volcTimeline = head && head.timeline;
+      check('ui-volc: alignment mapped into history timeline',
+        Array.isArray(volcTimeline) && volcTimeline.length > 0
+          && volcTimeline.every((s) => typeof s.text === 'string' && s.text.trim()
+            && Number.isFinite(s.start) && Number.isFinite(s.end) && s.start >= 0 && s.end > s.start),
+        preview(volcTimeline));
+      const volcClock = await cdp.bool(`!!document.querySelector('button[aria-label="时间轴"]')`);
+      check('ui-volc: timeline button visible when alignment exists', volcClock);
       await screenshot(cdp, 'e2e-synth-volc.png');
     },
   },
@@ -1479,10 +1558,34 @@ const steps = [
       check('ui-ali: engine switched to 百炼 through the dropdown', switched,
         `engine=${await cdp.json('window.__cosy.getState().engine')}`);
       await typeSynthText(cdp, TTS_TEXT);
+      const catalogReady = await cdp.waitFor(
+        `window.__cosy.getState().cloudCatalogs.ali?.status === 'ready'`,
+        15000,
+      );
+      check('ui-ali: catalog ready before run', catalogReady);
 
+      const openedParams = await cdp.bool(`(() => {
+        const b = document.querySelector('.synth-quick-row');
+        if (!b) return false;
+        b.click();
+        return true;
+      })()`);
+      const paramsVisible = openedParams && await cdp.waitFor(
+        `!!document.querySelector('[role="dialog"][aria-label="合成参数"]')`,
+        3000,
+      );
       const rateSet = await setSampleRateUI(cdp, '48 kHz', 48000);
       check('ui-ali: 采样率 set to 48 kHz through the dropdown', rateSet,
         `sampleRate=${await cdp.json('window.__cosy.getState().aliParams.sampleRate')}`);
+      await cdp.bool(`(() => {
+        const d = document.querySelector('[role="dialog"][aria-label="合成参数"]');
+        const b = d && d.querySelector('button[aria-label="关闭"]');
+        if (!b) return false;
+        b.click();
+        return true;
+      })()`);
+      await cdp.waitFor(`!document.querySelector('.params-modal')`, 3000);
+      note('ui-ali: params dialog opened', paramsVisible);
 
       const h0 = await cdp.json(`window.__cosy.getState().history.length`);
       const started = await startSynthesis(cdp);
@@ -1495,6 +1598,14 @@ const steps = [
       note('ui-ali history[0]', head);
       check('ui-ali: history[0].engine is ali', head && head.engine === 'ali', preview(head));
       check('ui-ali: history[0].sampleRate is 48000', head && head.sampleRate === 48000, preview(head));
+      const aliTimeline = head && head.timeline;
+      check('ui-ali: sentence-end timestamps mapped into history timeline',
+        Array.isArray(aliTimeline) && aliTimeline.length > 0
+          && aliTimeline.every((s) => typeof s.text === 'string' && s.text.trim()
+            && Number.isFinite(s.start) && Number.isFinite(s.end) && s.start >= 0 && s.end > s.start),
+        preview(aliTimeline));
+      const aliClock = await cdp.bool(`!!document.querySelector('button[aria-label="时间轴"]')`);
+      check('ui-ali: timeline button visible when timestamps exist', aliClock);
       const wav = await cdp.json(`(async () => {
         const it = window.__cosy.getState().history[0];
         if (!it || !it.audio) return null;
@@ -1511,6 +1622,55 @@ const steps = [
         wav && wav.riff === 'RIFF' && wav.headerRate === 48000, preview(wav));
       await screenshot(cdp, 'e2e-ali-48k.png');
     },
+  },
+
+  {
+    name: 'ui-timeline-gating',
+    run: async ({ cdp }) => withRestoredKeys(cdp, async () => {
+      const withTimeline = await historyHead(cdp);
+      check('ui-timeline: previous run carries a timeline', withTimeline && Array.isArray(withTimeline.timeline)
+        && withTimeline.timeline.length > 0, preview(withTimeline));
+
+      await goView(cdp, '合成历史', 'history');
+      const exportedWith = withTimeline && withTimeline.id
+        ? await captureRowExportJson(cdp, withTimeline.id)
+        : null;
+      const itemWith = exportedWith && exportedWith.items && exportedWith.items[0];
+      check('ui-timeline: JSON export keeps timeline when present',
+        itemWith && Array.isArray(itemWith.timeline) && itemWith.timeline.length > 0,
+        preview(itemWith));
+
+      await setSecrets(cdp, 'mock-noalign', ['volc']);
+      await refreshCloudStore(cdp);
+      await goView(cdp, '合成', 'synth');
+      const switched = await switchEngine(cdp, '火山', 'volc');
+      check('ui-timeline: engine is 火山 for no-alignment run', switched);
+      await cdp.waitFor(`window.__cosy.getState().cloudCatalogs.volc?.status === 'ready'`, 15000);
+      await typeSynthText(cdp, TTS_TEXT);
+      const h0 = await cdp.json(`window.__cosy.getState().history.length`);
+      const started = await startSynthesis(cdp);
+      check('ui-timeline: no-alignment run started', started);
+      const grew = await waitHistory(cdp, h0, 20_000);
+      const idle = grew ? await waitIdle(cdp, 20_000) : false;
+      check('ui-timeline: no-alignment run completed', grew && idle,
+        `status=${await cdp.json(`window.__cosy.getState().status`)}`);
+      await cdp.waitFor(`!!document.querySelector('.synth-result')`, 3000);
+      const noTimeline = await historyHead(cdp);
+      check('ui-timeline: history has no timeline when provider omits alignment',
+        noTimeline && noTimeline.timeline === null, preview(noTimeline));
+      check('ui-timeline: lastTimeline is empty',
+        (await cdp.json(`window.__cosy.getState().lastTimeline.length`)) === 0);
+      const clockHidden = await cdp.bool(`!document.querySelector('button[aria-label="时间轴"]')`);
+      check('ui-timeline: timeline button hidden without alignment', clockHidden);
+
+      await goView(cdp, '合成历史', 'history');
+      const exportedWithout = noTimeline && noTimeline.id
+        ? await captureRowExportJson(cdp, noTimeline.id)
+        : null;
+      const itemWithout = exportedWithout && exportedWithout.items && exportedWithout.items[0];
+      check('ui-timeline: JSON export omits timeline when unavailable',
+        itemWithout && !('timeline' in itemWithout), preview(itemWithout));
+    }),
   },
 
   {
@@ -1565,8 +1725,9 @@ const steps = [
     name: 'ui-bad-key',
     run: async ({ cdp }) => withRestoredKeys(cdp, async () => {
       await setSecrets(cdp, 'mock-bad');
-      await goView(cdp, '设置', 'settings');
-      await cdp.waitFor(`document.querySelectorAll('.cloud-card').length === 3`, 8000);
+      const reached = await openCloudSettings(cdp);
+      check('ui-bad: reached 设置 → 云端服务', reached);
+      await cdp.waitFor(`document.querySelectorAll('.cloud-card').length >= 3`, 8000);
       const saved = await saveCardKey(cdp, 'volc', 'mock-bad');
       check('ui-bad: volc 保存 clicked', saved);
       await waitCardTest(cdp, 'volc', '已保存', 10_000);
@@ -1580,22 +1741,28 @@ const steps = [
       await screenshot(cdp, 'e2e-bad-key.png');
 
       await goView(cdp, '合成', 'synth');
-      await switchEngine(cdp, '火山', 'volc');
+      const switched = await switchEngine(cdp, '火山', 'volc');
+      check('ui-bad: synth engine is 火山', switched);
       await typeSynthText(cdp, TTS_TEXT);
       const h0 = await cdp.json(`window.__cosy.getState().history.length`);
-      const started = await startSynthesis(cdp);
-      check('ui-bad: 开始合成 clicked', started);
-      const label = await cdp.waitFor(
-        `window.__cosy.getState().timeLabel.includes('API Key 无效')`, 20_000,
+      const catalogError = await cdp.waitFor(
+        `window.__cosy.getState().cloudCatalogs.volc?.status === 'error'`, 20_000,
       );
-      const timeLabel = await cdp.json(`window.__cosy.getState().timeLabel`);
-      const timeNode = await cdp.json(`document.querySelector('.cs-time')?.textContent ?? null`);
-      check('ui-bad: timeLabel shows the auth message', label && /API Key 无效/.test(String(timeLabel)),
-        `timeLabel=${timeLabel}`);
-      check('ui-bad: bottom bar shows the auth message', /API Key 无效/.test(String(timeNode)),
-        `cs-time=${timeNode}`);
+      check('ui-bad: catalog probe rejects the bad key', catalogError,
+        `catalog=${JSON.stringify(await cdp.json(`window.__cosy.getState().cloudCatalogs.volc`))}`);
+      const gateText = await cdp.waitFor(
+        `/API Key 无效/.test(document.querySelector('.cloud-unavailable')?.textContent || '')`, 10_000,
+      );
+      const gateNode = await cdp.json(`document.querySelector('.cloud-unavailable')?.textContent ?? null`);
+      check('ui-bad: synth gate shows the auth message', gateText, `gate=${gateNode}`);
+      const startDisabled = await cdp.bool(`(() => {
+        const b = [...document.querySelectorAll('.synth-head-actions button')]
+          .find((x) => (x.textContent || '').includes('开始合成'));
+        return !!b && b.disabled;
+      })()`);
+      check('ui-bad: 开始合成 is disabled until the key verifies', startDisabled);
       const h1 = await cdp.json(`window.__cosy.getState().history.length`);
-      check('ui-bad: failed job adds no history item', h1 === h0, `history=${h0}→${h1}`);
+      check('ui-bad: blocked run adds no history item', h1 === h0, `history=${h0}→${h1}`);
     }),
   },
 
@@ -1834,8 +2001,9 @@ const steps = [
     run: async ({ cdp }) => {
       const theme = await pinLightTheme(cdp);
       check('ui-shots: light theme pinned', theme === 'light', `data-theme=${theme}`);
-      await goView(cdp, '设置', 'settings');
-      await cdp.waitFor(`document.querySelectorAll('.cloud-card').length === 3`, 8000);
+      const cloudTab = await openCloudSettings(cdp);
+      check('ui-shots: 设置 → 云端服务 opened', cloudTab);
+      await cdp.waitFor(`document.querySelectorAll('.cloud-card').length >= 3`, 8000);
       await refreshCloudStore(cdp);
       await cdp.evaluate(`(() => { const el = document.querySelector('.cloud-cards'); if (el) el.scrollIntoView({ block: 'center' }); return true; })()`);
       await sleep(300);
@@ -1848,6 +2016,247 @@ const steps = [
         'e2e-ignored-tags.png'];
       const missing = expected.filter((name) => !fs.existsSync(path.join(UI_SHOTS, name)));
       check('ui-shots: all e2e screenshots exist', missing.length === 0, `missing=${missing.join(',') || 'none'}`);
+    },
+  },
+
+  {
+    name: 'ui-history-reopen',
+    run: async ({ cdp, profileDir }) => {
+      await ensureCloudKeys(cdp);
+      await goView(cdp, '合成', 'synth');
+      const switched = await switchEngine(cdp, '火山', 'volc');
+      check('ui-reopen: engine is 火山', switched);
+      await cdp.waitFor(`window.__cosy.getState().cloudCatalogs.volc?.status === 'ready'`, 15000);
+      await setVolcParams(cdp, { ssml: false });
+      const reopenText = '关闭重开验证：这条记录需要在重新打开应用后复现。';
+      await typeSynthText(cdp, reopenText);
+      const h0 = await cdp.json(`window.__cosy.getState().history.length`);
+      const started = await startSynthesis(cdp);
+      check('ui-reopen: 开始合成 clicked', started);
+      const grew = await waitHistory(cdp, h0, 20_000);
+      const idle = grew ? await waitIdle(cdp, 20_000) : false;
+      check('ui-reopen: run completed and reached idle', grew && idle,
+        `status=${await cdp.json(`window.__cosy.getState().status`)}`);
+      const head = await historyHead(cdp);
+      const id = head && head.id;
+      check('ui-reopen: generated history item carries engine/timeline/text',
+        !!id && head.engine === 'volc' && head.text === reopenText
+          && Array.isArray(head.timeline) && head.timeline.length > 0,
+        preview(head));
+      const before = id ? await cdp.json(`(async () => {
+        const it = window.__cosy.getState().history.find((x) => x.id === ${JSON.stringify(id)});
+        if (!it) return null;
+        const blob = it.audio || null;
+        return {
+          hasSnapshot: !!it.snapshot,
+          hasBlob: !!blob,
+          bytes: blob ? blob.size : 0,
+          duration: it.duration,
+        };
+      })()`) : null;
+      note('ui-reopen before close', before);
+      check('ui-reopen: item has snapshot and non-empty audio before close',
+        !!before && before.hasSnapshot === true && before.hasBlob === true && before.bytes > 44,
+        preview(before));
+
+      const reopened = await relaunchElectronForStep();
+      const info = await reopened.json('window.studio.app.info()');
+      check('ui-reopen: relaunched with the same userData profile',
+        path.resolve(String(info?.userData || '')).toLowerCase() === path.resolve(profileDir).toLowerCase(),
+        `userData=${info?.userData}`);
+      const hydrated = await reopened.waitFor(
+        `window.__cosy && window.__cosy.getState().history.some((x) => x.id === ${JSON.stringify(id)})`,
+        20_000,
+      );
+      check('ui-reopen: history item survived the restart', hydrated);
+      const persisted = await reopened.json(`(() => {
+        const it = window.__cosy.getState().history.find((x) => x.id === ${JSON.stringify(id)});
+        if (!it) return null;
+        return {
+          engine: it.engine ?? null,
+          text: it.text,
+          duration: it.duration,
+          hasSnapshot: !!it.snapshot,
+          hasInlineAudio: !!it.audio,
+          timeline: Array.isArray(it.timeline) ? it.timeline.length : 0,
+        };
+      })()`);
+      note('ui-reopen persisted item', persisted);
+      check('ui-reopen: persisted metadata keeps snapshot/timeline without inline blob',
+        !!persisted && persisted.hasSnapshot === true && persisted.hasInlineAudio === false
+          && persisted.timeline > 0 && persisted.text === reopenText,
+        preview(persisted));
+      const cloudLoaded = await reopened.waitFor(
+        `window.__cosy.getState().cloud && window.__cosy.getState().cloud.secrets.volc.set === true`,
+        10_000,
+      );
+      check('ui-reopen: saved cloud key reloaded after restart', cloudLoaded);
+
+      await goView(reopened, '合成历史', 'history');
+      const rowReady = await reopened.waitFor(`(() => {
+        const rows = [...document.querySelectorAll('.hist-row')];
+        return rows.some((r) => (r.querySelector('.hist-text')?.textContent || '') === ${JSON.stringify(reopenText)}
+          && !!r.querySelector('button[aria-label="复现"]'));
+      })()`, 10_000);
+      check('ui-reopen: history row with 复现 action rendered after restart', rowReady);
+      const clicked = await reopened.bool(`(() => {
+        const rows = [...document.querySelectorAll('.hist-row')];
+        const row = rows.find((r) => (r.querySelector('.hist-text')?.textContent || '') === ${JSON.stringify(reopenText)});
+        const b = row && row.querySelector('button[aria-label="复现"]');
+        if (!b || b.disabled) return false;
+        b.click();
+        return true;
+      })()`);
+      check('ui-reopen: 复现 clicked after restart', clicked);
+      const exact = await reopened.waitFor(
+        `(() => {
+          const note = document.querySelector('.hist-note span');
+          return !!note && (note.textContent || '').includes('完全一致，已复用原结果');
+        })()`,
+        15_000,
+      );
+      check('ui-reopen: reproduction reports 完全一致，已复用原结果', exact);
+      const playing = await reopened.waitFor(
+        `(() => {
+          const s = window.__cosy.getState();
+          return s.histId === ${JSON.stringify(id)} && s.histError === null && s.histDuration > 0;
+        })()`,
+        10_000,
+      );
+      const state = await reopened.json(`(() => {
+        const s = window.__cosy.getState();
+        return {
+          histId: s.histId,
+          histPlaying: s.histPlaying,
+          histError: s.histError,
+          histDuration: s.histDuration,
+        };
+      })()`);
+      note('ui-reopen playback state', state);
+      check('ui-reopen: reproduced clip loaded from the persisted blob',
+        playing && state.histError === null && state.histDuration > 0,
+        preview(state));
+      await reopened.bool(`window.__cosy.getState().stopHistory() || true`);
+    },
+  },
+
+  {
+    name: 'ui-history-reopen-local',
+    run: async ({ cdp, profileDir }) => {
+      const online = await cdp.waitFor(
+        `window.__cosy.getState().serverOnline === true && window.__cosy.getState().voices.length > 0`,
+        90_000,
+      );
+      check('ui-reopen-local: local backend online with voices', online,
+        `online=${await cdp.json('window.__cosy.getState().serverOnline')}, voices=${await cdp.json('window.__cosy.getState().voices.length')}`);
+      await goView(cdp, '合成', 'synth');
+      const switched = await switchEngine(cdp, 'CosyVoice3', 'local');
+      check('ui-reopen-local: engine is 本地 CosyVoice3', switched,
+        `engine=${await cdp.json('window.__cosy.getState().engine')}`);
+      const voiceReady = await cdp.waitFor(
+        `window.__cosy.getState().localEngine === 'cosyvoice' && !!window.__cosy.getState().currentVoiceId`,
+        8000,
+      );
+      check('ui-reopen-local: local voice selected', voiceReady,
+        `voice=${await cdp.json('window.__cosy.getState().currentVoiceId')}`);
+      const localText = '本地真实历史验证：关闭应用重新打开后，这条记录仍然可以复现。';
+      await typeSynthText(cdp, localText);
+      const h0 = await cdp.json(`window.__cosy.getState().history.length`);
+      const started = await startSynthesis(cdp);
+      check('ui-reopen-local: 开始合成 clicked', started);
+      const grew = await waitHistory(cdp, h0, 120_000);
+      check('ui-reopen-local: real local synthesis produced history', grew,
+        `history=${h0}→${await cdp.json(`window.__cosy.getState().history.length`)}`);
+      const idle = grew ? await waitIdle(cdp, 120_000) : false;
+      check('ui-reopen-local: idle reached', idle,
+        `status=${await cdp.json('window.__cosy.getState().status')}`);
+      const head = await historyHead(cdp);
+      const localHead = await cdp.json(`(() => {
+        const it = window.__cosy.getState().history[0];
+        return it ? { engine: it.engine, localEngine: it.localEngine, duration: it.duration,
+          timeline: Array.isArray(it.timeline) ? it.timeline.length : 0,
+          bytes: it.audio ? it.audio.size : 0 } : null;
+      })()`);
+      note('ui-reopen-local history[0]', localHead);
+      const id = head && head.id;
+      check('ui-reopen-local: real local item has engine, duration, timeline and audio',
+        !!id && localHead && localHead.engine === 'local' && localHead.duration > 0
+          && localHead.timeline > 0 && localHead.bytes > 44,
+        preview(localHead));
+      const before = await cdp.json(`(async () => {
+        const it = window.__cosy.getState().history.find((x) => x.id === ${JSON.stringify(id)});
+        return it ? { hasSnapshot: !!it.snapshot } : null;
+      })()`);
+      check('ui-reopen-local: item has snapshot before close',
+        !!before && before.hasSnapshot === true, preview(before));
+
+      const reopened = await relaunchElectronForStep();
+      const info = await reopened.json('window.studio.app.info()');
+      check('ui-reopen-local: relaunched with the same userData profile',
+        path.resolve(String(info?.userData || '')).toLowerCase() === path.resolve(profileDir).toLowerCase(),
+        `userData=${info?.userData}`);
+      const hydrated = await reopened.waitFor(
+        `window.__cosy && window.__cosy.getState().history.some((x) => x.id === ${JSON.stringify(id)})`,
+        20_000,
+      );
+      check('ui-reopen-local: history item survived the restart', hydrated);
+      const online2 = await reopened.waitFor(
+        `window.__cosy.getState().serverOnline === true && window.__cosy.getState().voices.length > 0`,
+        90_000,
+      );
+      check('ui-reopen-local: backend and voices reloaded after restart', online2);
+      const persisted = await reopened.json(`(() => {
+        const it = window.__cosy.getState().history.find((x) => x.id === ${JSON.stringify(id)});
+        if (!it) return null;
+        return { engine: it.engine ?? null, localEngine: it.localEngine ?? null, text: it.text,
+          duration: it.duration, hasSnapshot: !!it.snapshot, hasInlineAudio: !!it.audio,
+          timeline: Array.isArray(it.timeline) ? it.timeline.length : 0 };
+      })()`);
+      note('ui-reopen-local persisted item', persisted);
+      check('ui-reopen-local: persisted metadata keeps snapshot/timeline',
+        !!persisted && persisted.engine === 'local' && persisted.hasSnapshot === true
+          && persisted.hasInlineAudio === false && persisted.timeline > 0 && persisted.text === localText,
+        preview(persisted));
+      await goView(reopened, '合成历史', 'history');
+      const rowReady = await reopened.waitFor(`(() => {
+        const rows = [...document.querySelectorAll('.hist-row')];
+        return rows.some((r) => (r.querySelector('.hist-text')?.textContent || '') === ${JSON.stringify(localText)}
+          && !!r.querySelector('button[aria-label="复现"]'));
+      })()`, 10_000);
+      check('ui-reopen-local: history row with 复现 action rendered after restart', rowReady);
+      const clicked = await reopened.bool(`(() => {
+        const rows = [...document.querySelectorAll('.hist-row')];
+        const row = rows.find((r) => (r.querySelector('.hist-text')?.textContent || '') === ${JSON.stringify(localText)});
+        const b = row && row.querySelector('button[aria-label="复现"]');
+        if (!b || b.disabled) return false;
+        b.click();
+        return true;
+      })()`);
+      check('ui-reopen-local: 复现 clicked after restart', clicked);
+      const exact = await reopened.waitFor(
+        `(() => {
+          const note = document.querySelector('.hist-note span');
+          return !!note && (note.textContent || '').includes('完全一致，已复用原结果');
+        })()`,
+        20_000,
+      );
+      check('ui-reopen-local: reproduction reports 完全一致，已复用原结果', exact);
+      const playing = await reopened.waitFor(
+        `(() => {
+          const s = window.__cosy.getState();
+          return s.histId === ${JSON.stringify(id)} && s.histError === null && s.histDuration > 0;
+        })()`,
+        15_000,
+      );
+      const state = await reopened.json(`(() => {
+        const s = window.__cosy.getState();
+        return { histId: s.histId, histPlaying: s.histPlaying, histError: s.histError,
+          histDuration: s.histDuration };
+      })()`);
+      note('ui-reopen-local playback state', state);
+      check('ui-reopen-local: reproduced real clip loaded from persisted blob',
+        playing && state.histError === null && state.histDuration > 0, preview(state));
+      await reopened.bool(`window.__cosy.getState().stopHistory() || true`);
     },
   },
 ];
@@ -2107,12 +2516,48 @@ const realPositiveSteps = [
   },
 ];
 
+async function relaunchElectronForStep() {
+  if (!launchEnv || !profileDir || !launchLogPath) {
+    throw new Error('relaunch: Electron launch parameters are unavailable');
+  }
+  if (cdp) {
+    cdp.close();
+    cdp = null;
+  }
+  if (app) {
+    const exited = await app.close();
+    if (!exited) throw new Error('relaunch: Electron did not exit');
+    app = null;
+  }
+  await sleep(600);
+  const cdpPort = await freePort();
+  app = new ElectronApp({
+    cdpPort, profileDir, env: launchEnv, logPath: launchLogPath,
+  });
+  cdp = await Cdp.connect(cdpPort);
+  const bridgeReady = await cdp.waitFor('window.studio && window.studio.app', 30_000);
+  if (!bridgeReady) throw new Error('relaunch: window.studio bridge never appeared');
+  await sleep(500);
+  const listener = await cdp.evaluate(SETUP_LISTENER);
+  if (listener !== true) throw new Error('relaunch: could not register onTtsEvent listener');
+  const uiHelpers = await cdp.evaluate(UI_HELPERS);
+  if (uiHelpers !== true) throw new Error('relaunch: could not install UI helpers');
+  try {
+    await cdp.send('Page.enable');
+  } catch {
+    /* screenshots still work without it */
+  }
+  return cdp;
+}
+
 // ---------------------------------------------------------------- main
 
 let mock = null;
 let app = null;
 let cdp = null;
 let profileDir = null;
+let launchEnv = null;
+let launchLogPath = null;
 let shuttingDown = false;
 
 async function shutdown() {
@@ -2199,6 +2644,7 @@ async function main() {
     delete env.COSYVOICE_DEEPSEEK_BASE;
     delete env.COSYVOICE_VOLC_BASE;
     delete env.COSYVOICE_DASHSCOPE_WS;
+    delete env.COSYVOICE_DASHSCOPE_HTTP;
     console.log(REAL_POSITIVE
       ? '[e2e] mode: --real-positive (no endpoint overrides; keys from env, unset providers skipped)'
       : '[e2e] mode: --real-negative (no endpoint overrides, real network)');
@@ -2207,12 +2653,16 @@ async function main() {
     env.COSYVOICE_DEEPSEEK_BASE = mock.deepseekBase;
     env.COSYVOICE_VOLC_BASE = mock.volcBase;
     env.COSYVOICE_DASHSCOPE_WS = mock.dashscopeWs;
+    env.COSYVOICE_DASHSCOPE_HTTP = mock.dashscopeHttp;
     console.log(`[e2e] mode: mock (${mock.base})`);
     console.log(`[e2e]   COSYVOICE_DEEPSEEK_BASE=${mock.deepseekBase}`);
     console.log(`[e2e]   COSYVOICE_VOLC_BASE=${mock.volcBase}`);
     console.log(`[e2e]   COSYVOICE_DASHSCOPE_WS=${mock.dashscopeWs}`);
+    console.log(`[e2e]   COSYVOICE_DASHSCOPE_HTTP=${mock.dashscopeHttp}`);
   }
 
+  launchEnv = env;
+  launchLogPath = logPath;
   app = new ElectronApp({ cdpPort, profileDir, env, logPath });
   console.log(`[e2e] electron pid ${app.pid}`);
 

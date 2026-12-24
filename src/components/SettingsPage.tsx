@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Loader2, HardDrive, Timer, Zap, MemoryStick, Cpu, Gauge, MonitorCog, Server,
-  CloudDownload, AppWindow, Settings, Cloud, Info, Pause, Play, X,
+  CloudDownload, AppWindow, Settings, Cloud, Info, Pause, Play, X, BookOpen, Activity,
 } from 'lucide-react';
 import * as api from '../api';
 import { useStudio } from '../store';
@@ -18,6 +18,8 @@ import type { PillTabItem } from './PillTabs';
 import { providerById, providerName, providerVariantLabel } from '../providers';
 import { cloudEngineName } from '../cloud/engines';
 import { EngineExtras } from './EngineExtras';
+import { DictionaryEditor } from './DictionaryEditor';
+import { DiagnosticsPage } from './DiagnosticsPage';
 import type { UnifiedProviderStatus } from '../types';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -31,6 +33,8 @@ const SETTING_TABS: PillTabItem<SettingsTab>[] = [
   { id: 'studio', title: 'Studio设置', icon: Settings },
   { id: 'perf', title: '推理性能', icon: Gauge },
   { id: 'cloud', title: '云端服务', icon: Cloud },
+  { id: 'dictionary', title: '朗读词典', icon: BookOpen },
+  { id: 'diagnostics', title: '诊断', icon: Activity },
   { id: 'downloads', title: '下载管理', icon: CloudDownload },
   { id: 'about', title: '详情', icon: Info },
 ];
@@ -75,8 +79,8 @@ export function SettingsPage() {
     inferEngine, engines, engineSaving, setInferEngine, torchFp16, setTorchFp16, ovModelDir,
     sysInfo, loadSystemInfo,
     engine, localEngine, localEngines, localEngineSaving, localEngineError, setLocalEngineConfig,
-    reconnectBackend, settingsTab: tab, openSettings: setTab,
-  } = useStudio(useShallow((s) => ({ health: s.health, serverOnline: s.serverOnline, serverPhase: s.serverPhase, serverSince: s.serverSince, keepMode: s.keepMode, setKeepMode: s.setKeepMode, keepSaving: s.keepSaving, resident: s.resident, refreshResidency: s.refreshResidency, devicePref: s.devicePref, setDevicePref: s.setDevicePref, activeDevice: s.activeDevice, devices: s.devices, deviceSaving: s.deviceSaving, inferEngine: s.inferEngine, engines: s.engines, engineSaving: s.engineSaving, setInferEngine: s.setInferEngine, torchFp16: s.torchFp16, setTorchFp16: s.setTorchFp16, ovModelDir: s.ovModelDir, sysInfo: s.sysInfo, loadSystemInfo: s.loadSystemInfo, engine: s.engine, localEngine: s.localEngine, localEngines: s.localEngines, localEngineSaving: s.localEngineSaving, localEngineError: s.localEngineError, setLocalEngineConfig: s.setLocalEngineConfig, reconnectBackend: s.reconnectBackend, settingsTab: s.settingsTab, openSettings: s.openSettings })));
+    reconnectBackend, settingsTab: tab, openSettings: setTab, dictionary, setDictionary,
+  } = useStudio(useShallow((s) => ({ health: s.health, serverOnline: s.serverOnline, serverPhase: s.serverPhase, serverSince: s.serverSince, keepMode: s.keepMode, setKeepMode: s.setKeepMode, keepSaving: s.keepSaving, resident: s.resident, refreshResidency: s.refreshResidency, devicePref: s.devicePref, setDevicePref: s.setDevicePref, activeDevice: s.activeDevice, devices: s.devices, deviceSaving: s.deviceSaving, inferEngine: s.inferEngine, engines: s.engines, engineSaving: s.engineSaving, setInferEngine: s.setInferEngine, torchFp16: s.torchFp16, setTorchFp16: s.setTorchFp16, ovModelDir: s.ovModelDir, sysInfo: s.sysInfo, loadSystemInfo: s.loadSystemInfo, engine: s.engine, localEngine: s.localEngine, localEngines: s.localEngines, localEngineSaving: s.localEngineSaving, localEngineError: s.localEngineError, setLocalEngineConfig: s.setLocalEngineConfig, reconnectBackend: s.reconnectBackend, settingsTab: s.settingsTab, openSettings: s.openSettings, dictionary: s.dictionary, setDictionary: s.setDictionary })));
   const [backendStatus, setBackendStatus] = useState<{ autoLoad: boolean } | null>(null);
   const [backendMsg, setBackendMsg] = useState('');
   const [diag, setDiag] = useState<BackendDiag | null>(null);
@@ -905,7 +909,18 @@ export function SettingsPage() {
           </>
         )}
 
+        {/* ---------- 朗读词典 ---------- */}
+        {tab === 'dictionary' && (
+          <>
+            <div className="settings-lead">
+              <span>全局读音与替换 · 项目词条覆盖全局，全局覆盖声音级配置</span>
+            </div>
+            <DictionaryEditor entries={dictionary} onChange={setDictionary} />
+          </>
+        )}
+
         {/* ---------- 下载管理 ---------- */}
+        {tab === 'diagnostics' && <DiagnosticsPage />}
         {tab === 'downloads' && <DownloadsPage />}
 
         {/* ---------- 详情 ---------- */}

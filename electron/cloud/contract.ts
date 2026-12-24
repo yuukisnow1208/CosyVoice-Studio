@@ -24,6 +24,8 @@
  *   invoke  cloud:catalog     (CloudCatalogRequest)     -> CloudCatalogResult
  *   invoke  cloud:audition    (CloudAuditionRequest)    -> CloudAuditionResult
  *   invoke  cloud:auditionCancel (reqId)                -> { ok }
+ *   invoke  cloud:aliDesign   (AliVoiceDesignRequest)   -> AliVoiceDesignResult
+ *   invoke  cloud:aliDesignCancel (reqId)               -> { ok }
  *   event   tts:cloudEvent    main -> renderer          CloudTtsEvent
  *
  * Environment overrides (tests point these at scripts/mock-cloud.mjs):
@@ -32,6 +34,7 @@
  *   COSYVOICE_DASHSCOPE_WS   full ws(s) URL; overrides region/workspace resolution
  *   COSYVOICE_DASHSCOPE_ASR  full HTTP URL; overrides region/workspace resolution
  *   COSYVOICE_DASHSCOPE_HTTP full HTTP URL; overrides the voice-enrollment endpoint
+ *   COSYVOICE_DASHSCOPE_QWEN3 full HTTP URL; overrides the Qwen3-TTS HTTP endpoint
  *   COSYVOICE_MINIMAX_BASE   http(s) base URL; overrides region resolution
  */
 
@@ -190,6 +193,10 @@ export interface PolishRequest {
   extra: string;
   /** volc only: restrict to the 36-tag closed set (true when fidelity_boost is on) */
   volcClosedSet: boolean;
+  /** exact literal terms the model must keep unchanged (never translate, rewrite or tag inside) */
+  protectedTerms?: string[];
+  /** exact character spans (UTF-16 offsets into text) the model must keep unchanged */
+  protectedSpans?: { start: number; end: number }[];
 }
 
 export type PolishErrorCode =
@@ -232,11 +239,124 @@ export const VOLC_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000
 export const ALI_SAMPLE_RATES = [8000, 16000, 22050, 24000, 44100, 48000] as const;
 export const MINIMAX_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100] as const;
 
-export type AliModel =
-  | 'qwen-audio-3.1-tts-flash'
-  | 'qwen-audio-3.1-tts-plus'
-  | 'qwen-audio-3.0-tts-flash'
-  | 'qwen-audio-3.0-tts-plus';
+export const ALI_MODEL_IDS = [
+  'qwen-audio-3.1-tts-flash',
+  'qwen-audio-3.1-tts-plus',
+  'qwen-audio-3.0-tts-flash',
+  'qwen-audio-3.0-tts-plus',
+  'qwen3-tts-flash',
+] as const;
+
+export type AliModel = (typeof ALI_MODEL_IDS)[number];
+
+/** True only for the confirmed Qwen-Audio/Qwen3-TTS model ids above. */
+export function isAliModel(value: unknown): value is AliModel {
+  return typeof value === 'string' && (ALI_MODEL_IDS as readonly string[]).includes(value);
+}
+
+/** Qwen3-TTS models use the HTTP multimodal-generation endpoint, not the duplex WS task API. */
+export function isQwen3Model(model: unknown): boolean {
+  return isAliModel(model) && /^qwen3-/i.test(model);
+}
+
+/** Only the confirmed Qwen-Audio 3.1 models support voice design. */
+export const ALI_DESIGN_TARGET_MODELS = [
+  'qwen-audio-3.1-tts-plus',
+  'qwen-audio-3.1-tts-flash',
+] as const;
+
+export function isAliDesignModel(value: unknown): value is AliModel {
+  return typeof value === 'string'
+    && (ALI_DESIGN_TARGET_MODELS as readonly string[]).includes(value);
+}
+
+export const ALI_DESIGN_PROMPT_MAX = 500;
+export const ALI_DESIGN_PREVIEW_MIN = 15;
+export const ALI_DESIGN_PREVIEW_MAX = 200;
+export const ALI_DESIGN_SAMPLE_RATES = [16000, 24000, 48000] as const;
+export const ALI_DESIGN_FORMATS = ['wav', 'pcm', 'mp3'] as const;
+export type AliDesignLanguageHint = 'zh' | 'en';
+export type AliDesignSampleRate = (typeof ALI_DESIGN_SAMPLE_RATES)[number];
+export type AliDesignFormat = (typeof ALI_DESIGN_FORMATS)[number];
+
+/** POST voice-enrollment { action: 'create_voice', voice_prompt, preview_text, … }. */
+export interface AliVoiceDesignRequest {
+  reqId: string;
+  targetModel: AliModel;
+  /** voice description, 1–500 characters */
+  voicePrompt: string;
+  /** preview sentence, 15–200 characters */
+  previewText: string;
+  /** alphanumeric prefix, at most 10 characters; omitted -> generated */
+  prefix?: string;
+  /** language hints (subset of zh/en); omitted -> ['zh'] */
+  languageHints?: AliDesignLanguageHint[];
+  /** preview audio sample rate; omitted -> 24000 */
+  sampleRate?: AliDesignSampleRate;
+  /** preview audio format; omitted -> 'wav' */
+  responseFormat?: AliDesignFormat;
+}
+
+export interface AliVoiceDesignOk {
+  ok: true;
+  voiceId: string;
+  /** model echoed by the service, or the requested target when omitted */
+  model: AliModel;
+  targetModel: AliModel;
+  /** decoded preview audio bytes (raw provider payload; may be WAV or PCM) */
+  previewAudio: Uint8Array;
+  /** preview audio exactly as returned, base64 */
+  previewBase64: string;
+  previewSampleRate: number;
+  previewFormat: string;
+  /** raw server status, e.g. OK / DEPLOYING / UNDEPLOYED (never rewritten) */
+  status: string;
+  message: string;
+  requestId?: string;
+}
+
+export interface AliVoiceDesignFail {
+  ok: false;
+  code: CloudErrorCode;
+  message: string;
+  detail?: string;
+}
+
+export type AliVoiceDesignResult = AliVoiceDesignOk | AliVoiceDesignFail;
+
+export const MINIMAX_DESIGN_PROMPT_MAX = 500;
+export const MINIMAX_DESIGN_PREVIEW_MAX = 500;
+
+/** POST /v1/voice_design { prompt, preview_text }. */
+export interface MinimaxVoiceDesignRequest {
+  reqId: string;
+  /** voice description, 1–500 characters */
+  prompt: string;
+  /** preview sentence, 1–500 characters */
+  previewText: string;
+}
+
+export interface MinimaxVoiceDesignOk {
+  ok: true;
+  voiceId: string;
+  prompt: string;
+  previewText: string;
+  /** decoded preview audio bytes (WAV or MP3) */
+  previewAudio: Uint8Array;
+  previewBase64: string;
+  previewFormat: 'wav' | 'mp3';
+  requestId?: string;
+  traceId?: string;
+}
+
+export interface MinimaxVoiceDesignFail {
+  ok: false;
+  code: CloudErrorCode;
+  message: string;
+  detail?: string;
+}
+
+export type MinimaxVoiceDesignResult = MinimaxVoiceDesignOk | MinimaxVoiceDesignFail;
 
 export interface ReplaceRule {
   from: string;
@@ -318,7 +438,7 @@ export type MinimaxModel =
   | 'speech-2.8-hd'
   | 'speech-2.8-turbo';
 
-export type MinimaxEmotion = '' | 'happy' | 'sad' | 'angry' | 'fearful' | 'disgusted' | 'surprised';
+export type MinimaxEmotion = '' | 'happy' | 'sad' | 'angry' | 'fearful' | 'disgusted' | 'surprised' | 'calm';
 
 /** MiniMax T2A v2 (POST /v1/t2a_v2), SSE with hex PCM. */
 export interface MinimaxParams {
@@ -474,6 +594,13 @@ export interface CloudStartAck {
   message?: string;
 }
 
+export interface SentenceStamp {
+  index: number;
+  text: string;
+  start: number;
+  end: number;
+}
+
 export interface CloudTtsMetrics {
   firstMs: number;
   totalMs: number;
@@ -487,6 +614,8 @@ export type CloudTtsEvent =
   /** 16-bit little-endian mono PCM, always an even number of bytes */
   | { jobId: string; type: 'chunk'; pcm: Uint8Array }
   | { jobId: string; type: 'progress'; done: number; total: number }
+  /** cumulative sentence timeline from provider alignment/subtitle data */
+  | { jobId: string; type: 'timeline'; timeline: SentenceStamp[] }
   | { jobId: string; type: 'done'; metrics: CloudTtsMetrics }
   | { jobId: string; type: 'error'; code: CloudErrorCode; message: string };
 
@@ -509,4 +638,8 @@ export interface CloudBridge {
   catalog(req: CloudCatalogRequest): Promise<CloudCatalogResult>;
   audition(req: CloudAuditionRequest): Promise<CloudAuditionResult>;
   auditionCancel(reqId: string): Promise<{ ok: boolean }>;
+  aliDesign(req: AliVoiceDesignRequest): Promise<AliVoiceDesignResult>;
+  aliDesignCancel(reqId: string): Promise<{ ok: boolean }>;
+  minimaxDesign(req: MinimaxVoiceDesignRequest): Promise<MinimaxVoiceDesignResult>;
+  minimaxDesignCancel(reqId: string): Promise<{ ok: boolean }>;
 }

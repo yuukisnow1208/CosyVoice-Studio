@@ -1,10 +1,11 @@
-import { Compass, AudioWaveform, Mic, History, Settings, GraduationCap } from 'lucide-react';
+import { Compass, AudioWaveform, Mic, History, Settings, GraduationCap, FolderKanban } from 'lucide-react';
 import { useStudio } from '../store';
 import { useSlidingMark } from '../useSlidingMark';
 import { useShallow } from 'zustand/react/shallow';
 
 const NAV = [
   { id: 'square', label: '声音广场', icon: Compass },
+  { id: 'projects', label: '项目', icon: FolderKanban },
   { id: 'synth', label: '合成', icon: AudioWaveform },
   { id: 'clone', label: '声音克隆', icon: Mic },
   { id: 'train', label: '训练', icon: GraduationCap },

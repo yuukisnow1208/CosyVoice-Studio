@@ -7,6 +7,7 @@ import type { BrowserWindow } from 'electron';
 import type {
   AliModel,
   AliParams,
+  AliVoiceDesignResult,
   AsrResult,
   CloudAuditionResult,
   CloudCatalogResult,
@@ -22,6 +23,7 @@ import type {
   CloudTtsMetrics,
   CloudTtsRequest,
   MinimaxParams,
+  MinimaxVoiceDesignResult,
   PolishRequest,
   PolishResult,
   SecretId,
@@ -30,16 +32,19 @@ import type {
 import {
   ALI_SAMPLE_RATES, ASR_MAX_AUDIO_BYTES, CLOUD_MAX_CHARS, CLONE_MAX_AUDIO_BYTES,
   CLONE_MAX_SECONDS, CLONE_MIN_SECONDS, MINIMAX_SAMPLE_RATES, VOLC_SAMPLE_RATES,
+  isAliModel, isQwen3Model,
 } from './contract';
 import type { SynthOutcome, TtsSink } from './core';
 import { CloudError } from './core';
-import { aliSynthesize, aliTest, aliWsUrl } from './aliyun';
+import { aliSynthesize, aliTest, aliVoiceDesign, aliWsUrl, normalizeAliDesignRequest } from './aliyun';
 import { asrTest, asrTranscribe, asrUrl } from './asr';
 import { cloudCatalog } from './catalog';
 import { cloudClone } from './clone';
 import { deepseekTest, polish as deepseekPolish } from './deepseek';
 import { sanitizeForEngine } from './markup';
-import { minimaxSynthesize, minimaxTest } from './minimax';
+import {
+  minimaxSynthesize, minimaxTest, minimaxVoiceDesign, normalizeMinimaxDesignRequest,
+} from './minimax';
 import { createSecretStore, electronCipher } from './secrets';
 import { volcSynthesize, volcTest } from './volc';
 
@@ -73,6 +78,10 @@ export interface CloudService {
   asrCancel(id: string): { ok: boolean };
   asrTest(): Promise<CloudTestResult>;
   clone(req: unknown): Promise<CloudCloneResult>;
+  aliDesign(req: unknown): Promise<AliVoiceDesignResult>;
+  aliDesignCancel(id: string): { ok: boolean };
+  minimaxDesign(req: unknown): Promise<MinimaxVoiceDesignResult>;
+  minimaxDesignCancel(id: string): { ok: boolean };
   catalog(req: unknown): Promise<CloudCatalogResult>;
   audition(req: unknown): Promise<CloudAuditionResult>;
   auditionCancel(id: string): { ok: boolean };
@@ -93,6 +102,10 @@ function noKeyMessage(id: CloudProvider): string {
 
 function badRequest(message: string): CloudStartAck {
   return { ok: false, code: 'bad_request', message };
+}
+
+function aliModelMessage(model: unknown): string {
+  return `不支持的百炼模型：${typeof model === 'string' && model.trim() ? model.trim() : '（空）'}`;
 }
 
 async function withTimeout<T>(
@@ -166,6 +179,8 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
   let currentAsr: RunningJob | null = null;
   /** Only one audition may run at a time; a new one cancels the old. */
   let currentAudition: RunningJob | null = null;
+  /** One AbortController per voice-design reqId; cloud:aliDesignCancel aborts it. */
+  const designJobs = new Map<string, AbortController>();
 
   // -------------------------------------------------------------- tests
 
@@ -216,11 +231,15 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
         const ali = raw as { model?: unknown; voice?: unknown };
         const model = ali.model;
         const voice = ali.voice;
-        if (typeof model !== 'string' || !model || typeof voice !== 'string' || !voice.trim()) {
+        if (typeof voice !== 'string' || !voice.trim()) {
           return { ok: false, code: 'bad_request', message: '测试参数不对' } as CloudTestResult;
         }
-        const url = aliWsUrl(store.prefs());
-        return aliTest({ apiKey, url, model: model as AliModel, voice, signal });
+        if (!isAliModel(model)) {
+          return { ok: false, code: 'bad_request', message: aliModelMessage(model) } as CloudTestResult;
+        }
+        const prefs = store.prefs();
+        const url = isQwen3Model(model) ? '' : aliWsUrl(prefs);
+        return aliTest({ apiKey, url, prefs, model, voice, signal });
       });
       if (timedOut && !value.ok) {
         return { ok: false, code: 'timeout', message: TEST_TIMEOUT_MESSAGE };
@@ -280,6 +299,10 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
         volcClosedSet:
           request.engine === 'volc' && (request.params as VolcParams).fidelityBoost === true,
         ssml: (request.params as { ssml?: boolean }).ssml === true,
+        inlineTags:
+          request.engine === 'volc'
+            ? (request.params as VolcParams).inlineTags !== false
+            : undefined,
       });
       if (!sanitized.text.trim()) {
         send({
@@ -330,6 +353,10 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
         progress(done, total) {
           send({ jobId: job.jobId, type: 'progress', done, total });
         },
+        timeline(stamps) {
+          if (stamps.length === 0) return;
+          send({ jobId: job.jobId, type: 'timeline', timeline: stamps });
+        },
       };
 
       let outcome: SynthOutcome;
@@ -351,15 +378,20 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
           params: request.params,
           sink,
           signal: job.controller.signal,
+          // shared/providers.json: minimax.long_text = true -> async long-text path.
+          longTextAsync: true,
         });
       } else {
+        const prefs = store.prefs();
+        const qwen = isQwen3Model((request.params as AliParams).model);
         outcome = await aliSynthesize({
           apiKey,
           text: sanitized.text,
           params: request.params,
           sink,
           signal: job.controller.signal,
-          url: aliWsUrl(store.prefs()),
+          url: qwen ? '' : aliWsUrl(prefs),
+          prefs,
         });
       }
 
@@ -409,6 +441,9 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     const p = params as Record<string, unknown>;
     const voice = engine === 'volc' || engine === 'minimax' ? p.voiceId : p.voice;
     if (typeof voice !== 'string' || voice.trim() === '') return badRequest('音色 ID 格式不对');
+    if (engine === 'ali' && !isAliModel(p.model)) {
+      return badRequest(aliModelMessage(p.model));
+    }
 
     const rates: readonly number[] = engine === 'volc'
       ? VOLC_SAMPLE_RATES
@@ -661,6 +696,9 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     if (typeof p.sampleRate !== 'number' || !rates.includes(p.sampleRate)) {
       return auditionFail('bad_request', '采样率不支持');
     }
+    if (provider === 'ali' && !isAliModel(p.model)) {
+      return auditionFail('bad_request', aliModelMessage(p.model));
+    }
 
     const apiKey = store.get(provider);
     if (!apiKey) return auditionFail('no_key', noKeyMessage(provider));
@@ -728,13 +766,16 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
           signal: job.controller.signal,
         });
       } else {
+        const prefs = store.prefs();
+        const qwen = isQwen3Model((p as unknown as AliParams).model);
         await aliSynthesize({
           apiKey,
           text: AUDITION_TEXT,
           params: p as unknown as AliParams,
           sink,
           signal: job.controller.signal,
-          url: aliWsUrl(store.prefs()),
+          url: qwen ? '' : aliWsUrl(prefs),
+          prefs,
         });
       }
 
@@ -771,6 +812,92 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     return { ok: true };
   }
 
+  // -------------------------------------------------------------- Ali voice design
+
+  async function aliDesign(req: unknown): Promise<AliVoiceDesignResult> {
+    let normalized: ReturnType<typeof normalizeAliDesignRequest>;
+    try {
+      normalized = normalizeAliDesignRequest(req);
+    } catch (error) {
+      if (error instanceof CloudError) {
+        const fail: AliVoiceDesignResult = { ok: false, code: error.code, message: error.message };
+        if (error.detail !== undefined) fail.detail = error.detail;
+        return fail;
+      }
+      return { ok: false, code: 'bad_request', message: '声音设计请求格式不对' };
+    }
+    if (!normalized.reqId) return { ok: false, code: 'bad_request', message: '声音设计任务 ID 格式不对' };
+
+    const apiKey = store.get('ali');
+    if (!apiKey) return { ok: false, code: 'no_key', message: noKeyMessage('ali') };
+
+    const previous = designJobs.get(normalized.reqId);
+    if (previous) previous.abort();
+    const controller = new AbortController();
+    designJobs.set(normalized.reqId, controller);
+    try {
+      return await aliVoiceDesign({
+        apiKey,
+        prefs: store.prefs(),
+        request: normalized,
+        signal: controller.signal,
+      });
+    } finally {
+      if (designJobs.get(normalized.reqId) === controller) designJobs.delete(normalized.reqId);
+    }
+  }
+
+  function aliDesignCancel(id: string): { ok: boolean } {
+    const controller = designJobs.get(id);
+    if (!controller) return { ok: false };
+    controller.abort();
+    return { ok: true };
+  }
+
+  // -------------------------------------------------------------- MiniMax voice design
+
+  async function minimaxDesign(req: unknown): Promise<MinimaxVoiceDesignResult> {
+    let normalized: ReturnType<typeof normalizeMinimaxDesignRequest>;
+    try {
+      normalized = normalizeMinimaxDesignRequest(req);
+    } catch (error) {
+      if (error instanceof CloudError) {
+        const fail: MinimaxVoiceDesignResult = { ok: false, code: error.code, message: error.message };
+        if (error.detail !== undefined) fail.detail = error.detail;
+        return fail;
+      }
+      return { ok: false, code: 'bad_request', message: '声音设计请求格式不对' };
+    }
+    if (!normalized.reqId) return { ok: false, code: 'bad_request', message: '声音设计任务 ID 格式不对' };
+
+    const apiKey = store.get('minimax');
+    if (!apiKey) return { ok: false, code: 'no_key', message: noKeyMessage('minimax') };
+
+    const previous = designJobs.get(normalized.reqId);
+    if (previous) previous.abort();
+    const controller = new AbortController();
+    designJobs.set(normalized.reqId, controller);
+    const prefs = store.prefs();
+    try {
+      return await minimaxVoiceDesign({
+        apiKey,
+        groupId: prefs.minimaxGroupId,
+        region: prefs.minimaxRegion,
+        request: normalized,
+        signal: controller.signal,
+      });
+    } finally {
+      if (designJobs.get(normalized.reqId) === controller) designJobs.delete(normalized.reqId);
+    }
+  }
+
+  function minimaxDesignCancel(id: string): { ok: boolean } {
+    const controller = designJobs.get(id);
+    if (!controller) return { ok: false };
+    controller.abort();
+    return { ok: true };
+  }
+
   // -------------------------------------------------------------- cloning
 
   async function runClone(req: unknown): Promise<CloudCloneResult> {
@@ -804,10 +931,10 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     let targetModel: AliModel | undefined;
     if (provider === 'ali') {
       const model = raw.targetModel;
-      if (typeof model !== 'string' || !/^qwen-audio-3\.[01]-tts-(flash|plus)$/.test(model)) {
-        return cloneFail('bad_request', '请选择百炼音色要绑定的模型');
+      if (!isAliModel(model)) {
+        return cloneFail('bad_request', aliModelMessage(model));
       }
-      targetModel = model as AliModel;
+      targetModel = model;
     }
     const language = provider === 'volc'
       && typeof raw.language === 'number' && Number.isFinite(raw.language)
@@ -858,6 +985,10 @@ export function createCloudService(deps: CloudServiceDeps): CloudService {
     asrCancel,
     asrTest: testAsr,
     clone: runClone,
+    aliDesign,
+    aliDesignCancel,
+    minimaxDesign,
+    minimaxDesignCancel,
     catalog: runCatalog,
     audition: runAudition,
     auditionCancel,
@@ -918,6 +1049,10 @@ export function registerCloudIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('asr:cancel', (_e, reqId: string) => getService().asrCancel(reqId));
   ipcMain.handle('asr:test', () => getService().asrTest());
   ipcMain.handle('cloud:clone', (_e, req: unknown) => getService().clone(req));
+  ipcMain.handle('cloud:aliDesign', (_e, req: unknown) => getService().aliDesign(req));
+  ipcMain.handle('cloud:aliDesignCancel', (_e, reqId: string) => getService().aliDesignCancel(reqId));
+  ipcMain.handle('cloud:minimaxDesign', (_e, req: unknown) => getService().minimaxDesign(req));
+  ipcMain.handle('cloud:minimaxDesignCancel', (_e, reqId: string) => getService().minimaxDesignCancel(reqId));
   ipcMain.handle('cloud:catalog', (_e, req: unknown) => getService().catalog(req));
   ipcMain.handle('cloud:audition', (_e, req: unknown) => getService().audition(req));
   ipcMain.handle('cloud:auditionCancel', (_e, reqId: string) => getService().auditionCancel(reqId));

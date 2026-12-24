@@ -2,10 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Upload, Mic, Square, Check, CircleCheck, TriangleAlert, Loader2, Sparkles } from 'lucide-react';
 import { useStudio } from '../store';
 import * as api from '../api';
-import { decodeMono, toWavFile, trimWavFile } from '../wav';
-import {
-  measureAudio, qualityGrade, qualityGradeLabel, qualityIssues, qualityIssueLabel,
-} from '../audioQuality';
+import { decodeMono, encodeWav, toWavFile, trimWavFile } from '../wav';
+import { measureAudio } from '../audioQuality';
 import type { AudioQuality } from '../audioQuality';
 import { ALI_MODELS } from '../cloud/catalog';
 import { cloudEngineShort } from '../cloud/engines';
@@ -13,26 +11,30 @@ import type { CloudVoiceRecord } from '../cloud/cloudVoices';
 import type { AliModel, CloudEngineId } from '../types';
 import {
   isProviderUsable, providerLanguageOptions, providerName, providerPromptMaxSeconds,
-  providerPromptMinSeconds, providerRequiresPromptText, supportsCapability,
+  providerPromptMinSeconds, providerRequiresPromptText, providerUsesPromptLang, supportsCapability,
 } from '../providers';
+import {
+  decideClipTranscript, normalizeClipRange, sliceMonoSamples,
+} from '../refClip';
+import type { TimeRange } from '../refClip';
 import { HelpTip } from './HelpTip';
+import { CloneQualityChecks } from './CloneQualityChecks';
+import { RefClipEditor } from './RefClipEditor';
 import { Dropdown } from './Dropdown';
 import { CloudUnavailable } from './CloudUnavailable';
+import { VoiceDesignPanel } from './VoiceDesignPanel';
+import { designEngineOptions } from '../voiceDesign';
+import type { DesignEngineId } from '../voiceDesign';
 import { cloudProviderName } from '../cloud/service';
 import { useShallow } from 'zustand/react/shallow';
 
-/** Clone endpoint reads at most 30 s; ASR matches that window exactly. */
+/** Clone endpoint reads at most 30 s; ASR matches the selected clip. */
 const ASR_SECONDS = 30;
 /** Every cloud provider accepts this window; the sample is trimmed to 60 s. */
 const CLOUD_MIN_SECONDS = 10;
 const CLOUD_MAX_SECONDS = 60;
 
 const STEPS = ['提供声音样本', '核对样本文本', '命名并入库'];
-
-function fmtRate(rate: number): string {
-  const khz = rate / 1000;
-  return `${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`;
-}
 
 interface AsrMeta {
   language: string;
@@ -74,6 +76,7 @@ export function ClonePage() {
     cloudVoices, cloneCloudVoice, removeCloudVoice, useCloudVoice,
     aliParams, localEngine, localEngines, serverOnline,
   } = useStudio(useShallow((s) => ({ refreshVoices: s.refreshVoices, setView: s.setView, openSettings: s.openSettings, selectVoice: s.selectVoice, engine: s.engine, cloud: s.cloud, refreshCloud: s.refreshCloud, transcribeAudio: s.transcribeAudio, cancelTranscribe: s.cancelTranscribe, cloudVoices: s.cloudVoices, cloneCloudVoice: s.cloneCloudVoice, removeCloudVoice: s.removeCloudVoice, useCloudVoice: s.useCloudVoice, aliParams: s.aliParams, localEngine: s.localEngine, localEngines: s.localEngines, serverOnline: s.serverOnline })));
+  const [subMode, setSubMode] = useState<'ref' | 'design'>('ref');
   const [mode, setMode] = useState<'local' | 'cloud'>(
     engine === 'local' ? 'local' : 'cloud',
   );
@@ -89,6 +92,10 @@ export function ClonePage() {
   const [busyText, setBusyText] = useState('');
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState('');
+  const [clipped, setClipped] = useState<{ file: File; range: TimeRange; sourceDuration: number } | null>(null);
+  const [baseDecoded, setBaseDecoded] = useState<{ samples: Float32Array; rate: number } | null>(null);
+  const [clipOpen, setClipOpen] = useState(false);
+  const [clipError, setClipError] = useState('');
   // WMA/WMV containers Chromium cannot decode: after the backend transcodes
   // them this holds the normalized wav that both preview and clone submit use
   const [transcoded, setTranscoded] = useState<File | null>(null);
@@ -107,6 +114,11 @@ export function ClonePage() {
   const [asrPending, setAsrPending] = useState<string | null>(null);
   const [asrPendingMeta, setAsrPendingMeta] = useState<AsrMeta | null>(null);
   const [asrMeta, setAsrMeta] = useState<AsrMeta | null>(null);
+  const [asrAttempted, setAsrAttempted] = useState(false);
+  const [asrCancelled, setAsrCancelled] = useState(false);
+  const [asrText, setAsrText] = useState('');
+  // audio changed after text/ASR (clip or preprocess): transcript must be re-confirmed
+  const [transcriptStale, setTranscriptStale] = useState(false);
 
   const [provider, setProvider] = useState<CloudEngineId>(
     engine === 'local' ? 'volc' : engine,
@@ -130,6 +142,11 @@ export function ClonePage() {
   const promptRef = useRef(promptText);
   promptRef.current = promptText;
 
+  const designOptions = designEngineOptions(cloud, localEngines);
+  const designEnabled = designOptions.length > 0;
+  const preferredDesign: DesignEngineId | undefined = engine === 'ali' || engine === 'minimax'
+    ? engine
+    : (engine === 'local' && localEngine === 'voxcpm' ? 'voxcpm' : undefined);
   const cloudKeySet = !!cloud?.secrets?.[provider]?.set;
   const localEngineInfo = localEngines.find((e) => e.id === localEngine);
   const localEngineUsable = isProviderUsable(localEngine, localEngineInfo);
@@ -140,13 +157,19 @@ export function ClonePage() {
   const asrSeconds = mode === 'local' ? maxLocalSeconds : ASR_SECONDS;
   const promptRequired = providerRequiresPromptText(localEngine);
   const promptLangOptions = providerLanguageOptions(localEngine);
-  const baseFile = transcoded || file;
-  const effectiveFile = processed || baseFile;
+  const promptLangEnabled = providerUsesPromptLang(localEngine);
+  const originalBase = transcoded || file;
+  const workingBase = mode === 'local' && clipped ? clipped.file : originalBase;
+  const effectiveFile = processed || workingBase;
   const previewSource = effectiveFile;
   const quality = procQuality || baseQuality;
   const qualityMaxSeconds = mode === 'local' ? maxLocalSeconds : CLOUD_MAX_SECONDS;
   const qualityMinSeconds = mode === 'local' ? minLocalSeconds : CLOUD_MIN_SECONDS;
-  const qualityIssueList = quality ? qualityIssues(quality, qualityMinSeconds, qualityMaxSeconds) : [];
+  const needsClip = duration > maxLocalSeconds + 0.05;
+  const baseDuration = baseDecoded ? baseDecoded.samples.length / baseDecoded.rate : 0;
+  const asrAvailable = !!cloud && (
+    cloud.prefs.asrKeyMode === 'custom' ? !!cloud.secrets.asr?.set : !!cloud.secrets.ali?.set
+  );
 
   useEffect(() => {
     if (!previewSource) { setAudioUrl(null); return; }
@@ -156,7 +179,11 @@ export function ClonePage() {
   }, [previewSource]);
 
   useEffect(() => {
-    if (!baseFile) return;
+    if (subMode === 'design' && !designEnabled) setSubMode('ref');
+  }, [subMode, designEnabled]);
+
+  useEffect(() => {
+    if (!workingBase) return;
     const seq = ++prepSeqRef.current;
     setPrepError('');
     if (!trimSilence && !denoise) {
@@ -168,7 +195,7 @@ export function ClonePage() {
     setPrepBusy(true);
     (async () => {
       try {
-        const input = transcoded ? baseFile : await toWavFile(baseFile, 24000);
+        const input = transcoded && !clipped ? workingBase : await toWavFile(workingBase, 24000);
         const blob = await api.preprocessAudio(input, { trim: trimSilence, denoise });
         if (seq !== prepSeqRef.current) return;
         const out = new File(
@@ -192,7 +219,7 @@ export function ClonePage() {
         }
       }
     })();
-  }, [baseFile, trimSilence, denoise, transcoded, file]);
+  }, [workingBase, trimSilence, denoise, transcoded, clipped, file]);
 
   useEffect(() => {
     if (!providerLanguageOptions(localEngine).some((l) => l.value === promptLang)) setPromptLang('auto');
@@ -213,6 +240,20 @@ export function ClonePage() {
     setAsrPending(null);
     setAsrPendingMeta(null);
     setAsrMeta(null);
+    setAsrAttempted(false);
+    setAsrCancelled(false);
+    setAsrText('');
+  };
+
+  const hasTranscript = () => !!promptText.trim() || !!asrText.trim()
+    || asrAttempted || !!asrMeta || !!asrPending;
+
+  // any audio change (clip reset, preprocess toggle) invalidates the transcript
+  // until the user confirms or edits it for the current audio
+  const markAudioChanged = () => {
+    const stale = hasTranscript() || transcriptStale;
+    resetAsr();
+    if (stale) setTranscriptStale(true);
   };
 
   useEffect(() => () => {
@@ -222,12 +263,18 @@ export function ClonePage() {
 
   const acceptFile = async (f: File) => {
     resetAsr();
+    setTranscriptStale(false);
     const seq = ++uploadSeqRef.current;
     setError('');
     setCloudError('');
     setCloudDone(null);
     setFile(f);
     setTranscoded(null);
+    setClipped(null);
+    setBaseDecoded(null);
+    setClipOpen(false);
+    setClipError('');
+    setPromptText('');
     setBaseQuality(null);
     setProcQuality(null);
     setProcessed(null);
@@ -240,6 +287,7 @@ export function ClonePage() {
       const dec = await decodeMono(f);
       if (seq !== uploadSeqRef.current) return;
       const q = measureAudio(dec.samples, dec.rate);
+      setBaseDecoded(dec);
       setBaseQuality(q);
       setDuration(q.duration);
       setStep(2);
@@ -264,6 +312,7 @@ export function ClonePage() {
         const dec = await decodeMono(wav);
         if (seq !== uploadSeqRef.current) return;
         const q = measureAudio(dec.samples, dec.rate);
+        setBaseDecoded(dec);
         setBaseQuality(q);
         setDuration(q.duration);
       } catch { /* keep audio metadata duration */ }
@@ -276,6 +325,66 @@ export function ClonePage() {
     } finally {
       if (seq === uploadSeqRef.current) setTranscoding(false);
     }
+  };
+
+  const openClipEditor = async () => {
+    if (!originalBase || transcoding || prepBusy || prepError) return;
+    setClipError('');
+    if (baseDecoded) {
+      setClipOpen(true);
+      return;
+    }
+    try {
+      const dec = await decodeMono(originalBase);
+      setBaseDecoded(dec);
+      setClipOpen(true);
+    } catch {
+      setClipError('无法读取音频波形，请更换文件');
+    }
+  };
+
+  const cancelClip = () => {
+    setClipOpen(false);
+    setClipError('');
+  };
+
+  const applyClip = (range: TimeRange) => {
+    if (!baseDecoded) {
+      setClipError('无法读取音频波形，请更换文件');
+      return;
+    }
+    const sourceDuration = baseDecoded.samples.length / baseDecoded.rate;
+    const checked = normalizeClipRange(range, sourceDuration, {
+      minSeconds: minLocalSeconds, maxSeconds: maxLocalSeconds,
+    });
+    if (!checked.ok) {
+      setClipError(checked.message);
+      return;
+    }
+    const sliced = sliceMonoSamples(baseDecoded.samples, baseDecoded.rate, checked.range);
+    if (!sliced.length) {
+      setClipError('片段无效');
+      return;
+    }
+    const baseName = (file?.name || 'sample').replace(/\.[^.]+$/, '') || 'sample';
+    const out = new File(
+      [encodeWav(sliced, baseDecoded.rate)],
+      `${baseName}_${checked.range.start.toFixed(1)}-${checked.range.end.toFixed(1)}.wav`,
+      { type: 'audio/wav' },
+    );
+    const q = measureAudio(sliced, baseDecoded.rate);
+    setClipped({ file: out, range: checked.range, sourceDuration });
+    setProcessed(null);
+    setProcQuality(null);
+    setPrepError('');
+    setBaseQuality(q);
+    setDuration(q.duration);
+    setClipOpen(false);
+    setClipError('');
+    resetAsr();
+    setPromptText('');
+    setTranscriptStale(false);
+    setError('');
   };
 
   const startRec = async () => {
@@ -306,6 +415,7 @@ export function ClonePage() {
     cancelAsrWork();
     setAsrBusy(false);
     setAsrError('');
+    setAsrCancelled(true);
   };
 
   const goCloudSettings = () => {
@@ -317,6 +427,10 @@ export function ClonePage() {
 
   const startAsr = async (force = false) => {
     if (!file || transcoding || prepBusy || prepError || asrBusy) return;
+    if (needsClip) {
+      setAsrError(`音频超过 ${maxLocalSeconds} 秒，请先在波形上选择片段`);
+      return;
+    }
     if (!force && promptText.trim()) {
       setAsrError('');
       setAsrConfirm(true);
@@ -345,16 +459,26 @@ export function ClonePage() {
     asrReqRef.current = reqId;
     const textAtStart = promptText;
     setAsrBusy(true);
+    setAsrAttempted(true);
+    setAsrCancelled(false);
+    setAsrText('');
     try {
-      const src = processed || transcoded || file;
+      const src = processed || workingBase;
+      if (!src) return;
       let wav = await toWavFile(src, 16000);
       wav = await trimWavFile(wav, asrSeconds);
       const audio = new Uint8Array(await wav.arrayBuffer());
       const res = await transcribeAudio({ reqId, audio, language: '' });
       if (asrReqRef.current !== reqId) return;
       if (!res.ok) {
+        setAsrAttempted(false);
         setAsrError(res.message);
         setAsrSetup(res.code === 'no_key');
+        return;
+      }
+      const recognized = String(res.text || '').trim();
+      if (!recognized) {
+        setAsrError('未识别到文字，请手动填写');
         return;
       }
       const meta: AsrMeta = {
@@ -363,16 +487,19 @@ export function ClonePage() {
         ...(res.confidence !== undefined ? { confidence: res.confidence } : {}),
         ...(res.emotion ? { emotion: res.emotion } : {}),
       };
+      setAsrText(recognized);
       const current = promptRef.current;
       if (current !== textAtStart && current.trim()) {
-        setAsrPending(res.text);
+        setAsrPending(recognized);
         setAsrPendingMeta(meta);
       } else {
-        setPromptText(res.text);
+        setPromptText(recognized);
         setAsrMeta(meta);
+        setTranscriptStale(false);
       }
     } catch {
       if (asrReqRef.current === reqId) {
+        setAsrAttempted(false);
         setAsrError('这段音频无法读取，请换一段 WAV、MP3 或 M4A');
       }
     } finally {
@@ -386,6 +513,23 @@ export function ClonePage() {
   const submit = async () => {
     if (!file) { setError('请先选择或录制一段声音样本'); return; }
     if (prepBusy || prepError) return;
+    if (needsClip) {
+      setError(`音频超过 ${maxLocalSeconds} 秒，请在波形上选择片段`);
+      return;
+    }
+    if (transcriptStale && promptText.trim()) {
+      setError('音频已更改，请确认参考文本与当前音频一致');
+      return;
+    }
+    const gate = decideClipTranscript({
+      clipApplied: !!clipped,
+      text: promptText,
+      asrAvailable,
+      asrAttempted,
+      asrCancelled,
+      asrText,
+    });
+    if (!gate.ok) { setError(gate.message); return; }
     if (promptRequired && !promptText.trim()) { setError('请填写与音频一致的文本'); return; }
     if (duration > 0 && duration < minLocalSeconds) {
       setError(`样本太短（不足 ${minLocalSeconds} 秒），请提供 ${Math.max(3, minLocalSeconds)}~${maxLocalSeconds} 秒的清晰人声`);
@@ -406,8 +550,8 @@ export function ClonePage() {
       // ffmpeg, and a browser recording is webm/opus. A backend-transcoded
       // payload is already wav; an original file the browser decodes gets
       // the usual renderer path, an exotic container goes to the server raw.
-      let payloadFile = processed || transcoded || file;
-      if (!processed && !transcoded && payloadFile.type !== 'audio/wav') {
+      let payloadFile = processed || clipped?.file || transcoded || file;
+      if (!processed && !clipped && !transcoded && payloadFile.type !== 'audio/wav') {
         setBusyText('正在转码音频…');
         try {
           payloadFile = await toWavFile(payloadFile);
@@ -425,6 +569,27 @@ export function ClonePage() {
     } finally {
       setBusy(false);
       setBusyText('');
+    }
+  };
+
+  const switchMode = (next: 'local' | 'cloud') => {
+    if (next === mode) return;
+    setMode(next);
+    setError('');
+    markAudioChanged();
+    setClipped(null);
+    setClipOpen(false);
+    setClipError('');
+    setProcessed(null);
+    setProcQuality(null);
+    setPrepBusy(false);
+    setPrepError('');
+    setTrimSilence(false);
+    setDenoise(false);
+    if (baseDecoded) {
+      const q = measureAudio(baseDecoded.samples, baseDecoded.rate);
+      setBaseQuality(q);
+      setDuration(q.duration);
     }
   };
 
@@ -515,59 +680,70 @@ export function ClonePage() {
   const asrMismatch = !!asrMeta && asrMeta.confidence === undefined && asrMeta.seconds >= 1
     && asrChars > 0 && (asrCps < (asrZh ? 1 : 1.5) || asrCps > (asrZh ? 8.5 : 28));
 
-  const qualityBlock = quality ? (() => {
-    const grade = qualityGrade(qualityIssueList);
-    return (
-      <div className="audio-quality">
-        <div className="audio-quality-head">
-          <span className={`audio-quality-badge ${grade}`}>{qualityGradeLabel(grade)}</span>
-          <span className="audio-quality-meta">{quality.duration.toFixed(1)} s · {fmtRate(quality.rate)}</span>
-          {serverOnline && (
-            <div className="audio-quality-tools">
+  const qualityBlock = quality ? (
+    <div className="audio-quality">
+      <div className="audio-quality-head">
+        <span className="audio-quality-meta">样本指标</span>
+        {((mode === 'local' && file && !transcoding) || serverOnline) && (
+          <div className="audio-quality-tools">
+            {mode === 'local' && file && !transcoding && (
               <button
                 type="button"
-                className={`${trimSilence ? 'cs-tonal' : 'cs-ghost'} sm`}
-                aria-pressed={trimSilence}
-                disabled={prepBusy || transcoding}
-                onClick={() => setTrimSilence((v) => !v)}
+                className={`${needsClip || clipOpen ? 'cs-tonal' : 'cs-ghost'} sm`}
+                aria-pressed={clipOpen}
+                disabled={prepBusy || !!prepError}
+                onClick={() => { if (clipOpen) cancelClip(); else void openClipEditor(); }}
               >
-                裁剪静音
+                选择片段
               </button>
-              <button
-                type="button"
-                className={`${denoise ? 'cs-tonal' : 'cs-ghost'} sm`}
-                aria-pressed={denoise}
-                disabled={prepBusy || transcoding}
-                onClick={() => setDenoise((v) => !v)}
-              >
-                降噪
-              </button>
-            </div>
-          )}
-        </div>
-        {qualityIssueList.length > 0 && (
-          <div className="audio-quality-issues">
-            <TriangleAlert size={14} />
-            <span>
-              {qualityIssueList.map((i, idx) => (
-                <span key={i}>{idx > 0 ? ' · ' : ''}{qualityIssueLabel(i, qualityMaxSeconds)}</span>
-              ))}
-            </span>
+            )}
+            {serverOnline && (
+              <>
+                <button
+                  type="button"
+                  className={`${trimSilence ? 'cs-tonal' : 'cs-ghost'} sm`}
+                  aria-pressed={trimSilence}
+                  disabled={prepBusy || transcoding}
+                  onClick={() => { markAudioChanged(); setTrimSilence((v) => !v); }}
+                >
+                  裁剪静音
+                </button>
+                <button
+                  type="button"
+                  className={`${denoise ? 'cs-tonal' : 'cs-ghost'} sm`}
+                  aria-pressed={denoise}
+                  disabled={prepBusy || transcoding}
+                  onClick={() => { markAudioChanged(); setDenoise((v) => !v); }}
+                >
+                  降噪
+                </button>
+              </>
+            )}
           </div>
         )}
-        {prepBusy && (
-          <p className="clone-msg">
-            <Loader2 size={16} className="spin" />正在处理音频…
-          </p>
-        )}
-        {prepError && (
-          <p className="clone-msg err">
-            <TriangleAlert size={16} /><span>{prepError}</span>
-          </p>
-        )}
       </div>
-    );
-  })() : null;
+      <CloneQualityChecks
+        quality={quality}
+        minSeconds={qualityMinSeconds}
+        maxSeconds={qualityMaxSeconds}
+      />
+      {prepBusy && (
+        <p className="clone-msg">
+          <Loader2 size={16} className="spin" />正在处理音频…
+        </p>
+      )}
+      {prepError && (
+        <p className="clone-msg err">
+          <TriangleAlert size={16} /><span>{prepError}</span>
+        </p>
+      )}
+      {mode === 'local' && clipError && (
+        <p className="clone-msg err">
+          <TriangleAlert size={16} /><span>{clipError}</span>
+        </p>
+      )}
+    </div>
+  ) : null;
 
   const sampleCard = (title: string, helpText: string) => (
     <div className="clone-card">
@@ -660,7 +836,7 @@ export function ClonePage() {
               第一步 · 提供声音样本
               <HelpTip
                 label="提供声音样本：查看说明"
-                text={`上传 ${Math.max(3, minLocalSeconds)}~${maxLocalSeconds} 秒清晰人声，或直接录音。内容尽量自然、无背景噪音；超过 ${maxLocalSeconds} 秒会被截断。WMA 等特殊格式会自动经后端转码（电脑需装有 ffmpeg）。`}
+                text={`上传 ${Math.max(3, minLocalSeconds)}~${maxLocalSeconds} 秒清晰人声，或直接录音。内容尽量自然、无背景噪音；超过 ${maxLocalSeconds} 秒时在波形上选择片段并更新参考文本，不会自动截断。WMA 等特殊格式会自动经后端转码（电脑需装有 ffmpeg）。`}
               />
             </h3>
             <div
@@ -695,10 +871,24 @@ export function ClonePage() {
               <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
                 已选择 {file.name}
                 {duration > 0 && ` · ${duration.toFixed(1)} 秒`}
-                {duration > maxLocalSeconds && ` · 超过 ${maxLocalSeconds} 秒会被截断`}
+                {mode === 'local' && needsClip && ` · 超过 ${maxLocalSeconds} 秒`}
+                {mode === 'local' && clipped && ` · 片段 ${clipped.range.start.toFixed(1)}–${clipped.range.end.toFixed(1)}s`}
               </p>
             )}
             {qualityBlock}
+            {clipOpen && baseDecoded && (
+              <RefClipEditor
+                key={`clip-${localEngine}-${baseDecoded.samples.length}-${clipped?.range.start ?? 0}-${clipped?.range.end ?? 0}`}
+                samples={baseDecoded.samples}
+                rate={baseDecoded.rate}
+                duration={baseDuration}
+                minSeconds={minLocalSeconds}
+                maxSeconds={maxLocalSeconds}
+                initialRange={clipped?.range || null}
+                onApply={applyClip}
+                onCancel={cancelClip}
+              />
+            )}
             {transcoding && (
               <p className="clone-msg" style={{ marginTop: 12, marginBottom: 0 }}>
                 <Loader2 size={18} className="spin" />浏览器无法直接解码该格式，正在由后端转码…
@@ -718,8 +908,8 @@ export function ClonePage() {
                 <HelpTip
                   label="核对样本文本：查看说明"
                   text={promptRequired
-                    ? `输入与音频内容完全一致的文字，用于对齐声音特征。也可以点「自动识别文字」，让云语音识别填写前 ${asrSeconds} 秒的内容；文字与录音不符会明显降低克隆质量。`
-                    : `参考文本可留空，填写与音频一致的文本通常能提升音色稳定性。也可以点「自动识别文字」，让云语音识别填写前 ${asrSeconds} 秒的内容。`}
+                    ? '输入与当前音频（或所选片段）内容完全一致的文字，用于对齐声音特征。也可以点「自动识别文字」让云语音识别填写；文字与录音不符会明显降低克隆质量。'
+                    : '参考文本可留空，填写与当前音频一致的文本通常能提升音色稳定性。也可以点「自动识别文字」让云语音识别填写。'}
                 />
               </h3>
               <div className="clone-asr-ctl">
@@ -742,11 +932,18 @@ export function ClonePage() {
               </div>
             </div>
             <div className="clone-field" style={{ marginBottom: 0 }}>
-              <textarea value={promptText} onChange={(e) => setPromptText(e.target.value)}
+              <textarea
+                value={promptText}
+                onChange={(e) => {
+                  setPromptText(e.target.value);
+                  setTranscriptStale(false);
+                  if (asrError) setAsrError('');
+                }}
                 placeholder={promptRequired
                   ? '例如：希望你以后能够做的比我还好呦。'
                   : '可选：填写与音频一致的文本'}
-                aria-label="样本文本" />
+                aria-label="样本文本"
+              />
             </div>
 
             {asrConfirm && (
@@ -759,6 +956,21 @@ export function ClonePage() {
               </div>
             )}
 
+            {transcriptStale && (
+              <div className="clone-asr-bar">
+                <span>音频已更改，请核对文本与当前音频一致</span>
+                <div className="clone-asr-bar-ctl">
+                  <button className="cs-tonal sm" onClick={() => setTranscriptStale(false)}>文本一致</button>
+                  <button
+                    className="cs-text sm"
+                    onClick={() => { setPromptText(''); setTranscriptStale(false); }}
+                  >
+                    清空文本
+                  </button>
+                </div>
+              </div>
+            )}
+
             {asrPending && (
               <div className="clone-asr-bar">
                 <span title={asrPending}>
@@ -767,7 +979,7 @@ export function ClonePage() {
                 <div className="clone-asr-bar-ctl">
                   <button
                     className="cs-tonal sm"
-                    onClick={() => { setPromptText(asrPending); setAsrMeta(asrPendingMeta); setAsrPending(null); setAsrPendingMeta(null); }}
+                    onClick={() => { setPromptText(asrPending); setAsrText(asrPending); setAsrMeta(asrPendingMeta); setAsrPending(null); setAsrPendingMeta(null); setAsrError(''); setTranscriptStale(false); }}
                   >
                     使用识别结果
                   </button>
@@ -796,8 +1008,8 @@ export function ClonePage() {
               </p>
             )}
 
-            {!asrError && duration > asrSeconds && (
-              <p className="clone-asr-hint">语音识别只读取前 {asrSeconds} 秒，与克隆使用范围一致。</p>
+            {needsClip && (
+              <p className="clone-asr-hint">音频超过 {maxLocalSeconds} 秒，请先在波形上选择片段。</p>
             )}
           </div>
         </div>
@@ -812,15 +1024,17 @@ export function ClonePage() {
             <label>标签（空格分隔，最多 4 个）</label>
             <input type="text" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="例如：中文 男 沉稳" />
           </div>
-          <div className="clone-field">
-            <label>参考文本语种{promptRequired ? '' : '（可选）'}</label>
-            <Dropdown
-              value={promptLang}
-              ariaLabel="参考文本语种"
-              options={promptLangOptions}
-              onChange={setPromptLang}
-            />
-          </div>
+          {promptLangEnabled && (
+            <div className="clone-field">
+              <label>参考文本语种{promptRequired ? '' : '（可选）'}</label>
+              <Dropdown
+                value={promptLang}
+                ariaLabel="参考文本语种"
+                options={promptLangOptions}
+                onChange={setPromptLang}
+              />
+            </div>
+          )}
           {error && <p className="clone-msg err"><TriangleAlert size={18} />{error}</p>}
           <div className="clone-actions">
             <button
@@ -1012,38 +1226,64 @@ export function ClonePage() {
 
   return (
     <div className="clone-wrap">
-      <div className="cs-page-head">
+      <div className="cs-page-head clone-head">
         <h1 className="cs-h1">
           声音克隆
           <HelpTip
             label="声音克隆：查看说明"
-            text="本地克隆需要样本和文字稿，不产生云端费用；云端克隆把样本上传到火山引擎、百炼或 MiniMax，生成可用 API 调用的音色。"
+            text="本地克隆需要样本和文字稿，不产生云端费用；云端克隆把样本上传到火山引擎、百炼或 MiniMax，生成可用 API 调用的音色。声音设计按文字描述直接生成音色。"
           />
         </h1>
+        {designEnabled && (
+          <div className="clone-submodes" role="tablist" aria-label="声音创建方式">
+            <button
+              role="tab"
+              aria-selected={subMode === 'ref'}
+              className={`clone-submode ${subMode === 'ref' ? 'on' : ''}`}
+              onClick={() => setSubMode('ref')}
+            >
+              参考音频
+            </button>
+            <button
+              role="tab"
+              aria-selected={subMode === 'design'}
+              className={`clone-submode ${subMode === 'design' ? 'on' : ''}`}
+              onClick={() => setSubMode('design')}
+            >
+              声音设计
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className="clone-modes" role="tablist" aria-label="克隆方式">
-        <button
-          role="tab"
-          aria-selected={mode === 'local'}
-          className={`clone-step ${mode === 'local' ? 'on' : ''}`}
-          onClick={() => { setMode('local'); setError(''); }}
-        >
-          本地克隆
-          <span>不联网 · {localEngineLabel}</span>
-        </button>
-        <button
-          role="tab"
-          aria-selected={mode === 'cloud'}
-          className={`clone-step ${mode === 'cloud' ? 'on' : ''}`}
-          onClick={() => { setMode('cloud'); setError(''); }}
-        >
-          云端克隆
-          <span>火山 / 百炼 / MiniMax</span>
-        </button>
-      </div>
+      {subMode === 'design' && designEnabled ? (
+        <VoiceDesignPanel options={designOptions} preferredEngine={preferredDesign} />
+      ) : (
+        <>
+          <div className="clone-modes" role="tablist" aria-label="克隆方式">
+            <button
+              role="tab"
+              aria-selected={mode === 'local'}
+              className={`clone-step ${mode === 'local' ? 'on' : ''}`}
+              onClick={() => switchMode('local')}
+            >
+              本地克隆
+              <span>不联网 · {localEngineLabel}</span>
+            </button>
+            <button
+              role="tab"
+              aria-selected={mode === 'cloud'}
+              className={`clone-step ${mode === 'cloud' ? 'on' : ''}`}
+              onClick={() => switchMode('cloud')}
+            >
+              云端克隆
+              <span>火山 / 百炼 / MiniMax</span>
+            </button>
+          </div>
 
-      {mode === 'local' ? localFlow : (cloudKeySet ? cloudFlow : cloudLocked)}
+          {mode === 'local' ? localFlow : (cloudKeySet ? cloudFlow : cloudLocked)}
+        </>
+      )}
     </div>
   );
 }

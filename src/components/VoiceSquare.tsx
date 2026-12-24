@@ -1,11 +1,16 @@
 import { useState } from 'react';
-import { AudioWaveform, Mic, Search, X, Sparkles, Undo2, Upload } from 'lucide-react';
+import { AudioWaveform, FolderPlus, Mic, Search, X, Sparkles, Undo2, Upload } from 'lucide-react';
 import { useStudio } from '../store';
 import { CAT_LABELS, type Voice } from '../types';
 import { VoiceCard } from './VoiceCard';
 import { VoiceImportDialog } from './VoiceImportDialog';
 import { HelpTip } from './HelpTip';
+import {
+  VoiceCollectionModal, loadCollections, saveCollections, type VoiceCollection,
+} from './VoiceCollectionModal';
 import { useShallow } from 'zustand/react/shallow';
+
+const TAG_LIMIT = 18;
 
 /**
  * 声音广场 — the browse surface.
@@ -19,14 +24,65 @@ export function VoiceSquare() {
   const { voices, hiddenVoices, restorePresets, search, setSearch, setView, showDialog } = useStudio(useShallow((s) => ({ voices: s.voices, hiddenVoices: s.hiddenVoices, restorePresets: s.restorePresets, search: s.search, setSearch: s.setSearch, setView: s.setView, showDialog: s.showDialog })));
   const [importOpen, setImportOpen] = useState(false);
   const [exportingId, setExportingId] = useState<string | null>(null);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [showAllTags, setShowAllTags] = useState(false);
+  const [collections, setCollections] = useState<VoiceCollection[]>(() => loadCollections());
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+  const [collectionsOpen, setCollectionsOpen] = useState(false);
+
+  const updateCollections = (next: VoiceCollection[]): void => {
+    setCollections(next);
+    saveCollections(next);
+    setActiveCollectionId((cur) => (cur && !next.some((c) => c.id === cur) ? null : cur));
+  };
+
   const q = search.trim().toLowerCase();
-  const filtered = q
+  const searchMatched = q
     ? voices.filter((v) => v.name.toLowerCase().includes(q) || v.tags.join(' ').toLowerCase().includes(q))
     : voices;
+  const activeCollection = activeCollectionId
+    ? collections.find((c) => c.id === activeCollectionId) ?? null
+    : null;
+  const collectionIds = activeCollection ? new Set(activeCollection.voiceIds) : null;
+  const inCollection = collectionIds
+    ? searchMatched.filter((v) => collectionIds.has(v.id))
+    : searchMatched;
+  const filtered = selectedTags.length > 0
+    ? inCollection.filter((v) => selectedTags.every((tag) => v.tags.includes(tag)))
+    : inCollection;
 
   const mine = filtered.filter((v) => v.source === 'user' || v.favorite);
   const cats = ['hot', 'dialect', 'lang', 'emo'].filter((c) => filtered.some((v) => v.cat === c));
   const searching = q.length > 0;
+  const filtersActive = selectedTags.length > 0 || activeCollectionId !== null;
+
+  const tagCounts = new Map<string, number>();
+  for (const v of voices) {
+    for (const tag of v.tags) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+  }
+  const sortedTags = [...tagCounts.entries()].sort(
+    (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'),
+  );
+  const visibleTags = showAllTags
+    ? sortedTags
+    : [
+      ...sortedTags.filter(([tag]) => selectedTags.includes(tag)),
+      ...sortedTags.filter(([tag]) => !selectedTags.includes(tag)).slice(0, TAG_LIMIT),
+    ];
+  const voiceIdSet = new Set(voices.map((v) => v.id));
+  const collectionCount = (collection: VoiceCollection): number => (
+    collection.voiceIds.reduce((n, id) => n + (voiceIdSet.has(id) ? 1 : 0), 0)
+  );
+
+  const toggleTag = (tag: string): void => {
+    setSelectedTags((prev) => (
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    ));
+  };
+  const clearFilters = (): void => {
+    setSelectedTags([]);
+    setActiveCollectionId(null);
+  };
 
   const exportVoice = async (v: Voice): Promise<void> => {
     if (exportingId === v.id) return;
@@ -91,6 +147,75 @@ export function VoiceSquare() {
         </button>
       </div>
 
+      <div className="vs-filters">
+        <div className="vs-filter-row">
+          <span className="vs-filter-label">合集</span>
+          <div className="vs-chips">
+            <button
+              type="button"
+              className={`chip ${activeCollectionId ? '' : 'on'}`}
+              aria-pressed={!activeCollectionId}
+              onClick={() => setActiveCollectionId(null)}
+            >
+              全部<span className="vs-chip-count">{voices.length}</span>
+            </button>
+            {collections.map((c) => {
+              const on = activeCollectionId === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`chip ${on ? 'on' : ''}`}
+                  aria-pressed={on}
+                  onClick={() => setActiveCollectionId(on ? null : c.id)}
+                >
+                  {c.name}<span className="vs-chip-count">{collectionCount(c)}</span>
+                </button>
+              );
+            })}
+            <button type="button" className="cs-more" onClick={() => setCollectionsOpen(true)}>
+              <FolderPlus size={16} />管理合集
+            </button>
+          </div>
+        </div>
+
+        {sortedTags.length > 0 && (
+          <div className="vs-filter-row">
+            <span className="vs-filter-label">标签</span>
+            <div className="vs-chips">
+              {visibleTags.map(([tag, count]) => {
+                const on = selectedTags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    className={`chip ${on ? 'on' : ''}`}
+                    aria-pressed={on}
+                    onClick={() => toggleTag(tag)}
+                  >
+                    {tag}<span className="vs-chip-count">{count}</span>
+                  </button>
+                );
+              })}
+              {sortedTags.length > TAG_LIMIT && (
+                <button
+                  type="button"
+                  className="cs-more"
+                  onClick={() => setShowAllTags((prev) => !prev)}
+                >
+                  {showAllTags ? '收起' : `全部标签 · ${sortedTags.length}`}
+                </button>
+              )}
+              {filtersActive && (
+                <button type="button" className="chip vs-chip-clear" onClick={clearFilters}>
+                  清除筛选
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="cs-square-meta">
         <span>{filtered.length} 个音色</span>
         {hiddenVoices.length > 0 && (
@@ -106,8 +231,13 @@ export function VoiceSquare() {
 
       {filtered.length === 0 && (
         <div className="empty-tip">
-          没有匹配「{search}」的音色
-          <button className="cs-text" style={{ marginLeft: 8 }} onClick={() => setSearch('')}>清除搜索</button>
+          {searching ? `没有匹配「${search}」的音色` : '没有符合条件的音色'}
+          {searching && (
+            <button className="cs-text" style={{ marginLeft: 8 }} onClick={() => setSearch('')}>清除搜索</button>
+          )}
+          {filtersActive && (
+            <button className="cs-text" style={{ marginLeft: 8 }} onClick={clearFilters}>清除筛选</button>
+          )}
         </div>
       )}
 
@@ -135,7 +265,7 @@ export function VoiceSquare() {
         </section>
       ))}
 
-      {!searching && mine.length === 0 && (
+      {!searching && !filtersActive && mine.length === 0 && (
         <div className="hist-empty" style={{ marginTop: 8 }}>
           <div className="hist-empty-art"><Sparkles size={32} /></div>
           <b>还没有自己的音色</b>
@@ -145,6 +275,15 @@ export function VoiceSquare() {
       )}
 
       {importOpen && <VoiceImportDialog onClose={() => setImportOpen(false)} />}
+      {collectionsOpen && (
+        <VoiceCollectionModal
+          voices={voices}
+          collections={collections}
+          activeId={activeCollectionId}
+          onChange={updateCollections}
+          onClose={() => setCollectionsOpen(false)}
+        />
+      )}
     </div>
   );
 }

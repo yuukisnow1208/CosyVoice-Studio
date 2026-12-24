@@ -30,6 +30,43 @@ for (const group of ['cloud', 'local']) {
   }
 }
 
+const RESERVED_PAYLOAD_KEYS = new Set(['prompt_lang', 'lang', 'seed', 'fixed_sentence_seed', 'text_frontend']);
+
+function uniqueValues(where, name, list) {
+  if (!Array.isArray(list)) return;
+  const seen = new Set();
+  for (const item of list) {
+    const value = typeof item === 'string' ? item : item?.value;
+    if (typeof value !== 'string') continue;
+    if (seen.has(value)) errors.push(`${where}: duplicate ${name} "${value}"`);
+    seen.add(value);
+  }
+  return seen;
+}
+
+for (const group of ['cloud', 'local']) {
+  for (const p of manifest[group] || []) {
+    const where = `${group}.${p.id}`;
+    const experimental = p.experimental || [];
+    uniqueValues(where, 'experimental entry', experimental);
+    for (const cap of experimental) {
+      if (!Object.prototype.hasOwnProperty.call(p.capabilities || {}, cap)) {
+        errors.push(`${where}: experimental capability "${cap}" is missing from capabilities`);
+      }
+    }
+    if (group === 'local') {
+      const langValues = uniqueValues(where, 'language', p.languages);
+      uniqueValues(where, 'language option', p.language_options);
+      const dialectValues = uniqueValues(where, 'dialect', p.dialects);
+      for (const d of dialectValues || []) {
+        if (langValues?.has(d)) {
+          errors.push(`${where}: dialect "${d}" must not be mixed into languages`);
+        }
+      }
+    }
+  }
+}
+
 for (const p of manifest.local || []) {
   const where = `local.${p.id}`;
   if (p.builtin) {
@@ -53,10 +90,52 @@ for (const p of manifest.local || []) {
     }
   }
   const paramByApiKey = new Map();
+  const payloadSources = new Set(Object.values(p.worker_payload?.fields || {}).map((spec) => spec.from));
   for (const param of p.param_schema || []) {
     if (param.apiKey) {
       if (paramByApiKey.has(param.apiKey)) errors.push(`${where}: duplicate apiKey "${param.apiKey}"`);
       paramByApiKey.set(param.apiKey, param);
+    }
+    if (param.switchApiKey) {
+      paramByApiKey.set(param.switchApiKey, { ...param, type: 'switch', default: !!param.default });
+    }
+    if (!param.apiKey && param.source !== 'synth' && param.type !== 'variant') {
+      errors.push(`${where}: param "${param.key}" has no apiKey`);
+    }
+    if (param.type === 'select') {
+      let optionValues = null;
+      if (param.options?.length) {
+        optionValues = param.options.map((o) => o.value);
+      } else if (param.optionsFrom === 'language_options') {
+        optionValues = (p.language_options || []).map((o) => o.value);
+      } else if (param.optionsFrom === 'variants') {
+        optionValues = (p.variants || []).map((v) => v.id);
+      }
+      if (!optionValues || optionValues.length === 0) {
+        errors.push(`${where}: select param "${param.key}" has no options`);
+      } else {
+        if (new Set(optionValues).size !== optionValues.length) {
+          errors.push(`${where}: select param "${param.key}" has duplicate option values`);
+        }
+        if (!optionValues.includes(param.default)) {
+          errors.push(`${where}: select param "${param.key}" default "${param.default}" is not an option`);
+        }
+      }
+      if (param.optionsFrom === 'language_options' && !(p.languages || []).length) {
+        errors.push(`${where}: param "${param.key}" reads language_options but languages is empty`);
+      }
+      if (param.optionsFrom === 'variants' && !variantIds.size) {
+        errors.push(`${where}: param "${param.key}" reads variants but variants is empty`);
+      }
+    }
+    if (param.type === 'variant' && !variantIds.has(param.default)) {
+      errors.push(`${where}: variant param "${param.key}" default "${param.default}" not in variants`);
+    }
+    if (!p.builtin && param.apiKey && param.source !== 'synth' && param.type !== 'variant') {
+      const mapped = payloadSources.has(`p.${param.apiKey}`) || RESERVED_PAYLOAD_KEYS.has(param.apiKey);
+      if (!mapped) {
+        errors.push(`${where}: param "${param.key}" (apiKey "${param.apiKey}") is not consumed by worker_payload`);
+      }
     }
   }
   for (const field of p.summary_fields || []) {
@@ -65,9 +144,19 @@ for (const p of manifest.local || []) {
     }
   }
   for (const [name, spec] of Object.entries(p.worker_payload?.fields || {})) {
-    const m = /^p\.(.+)$/.exec(spec.from || '');
-    if (!m) continue;
+    const from = spec.from || '';
+    const m = /^p\.(.+)$/.exec(from);
+    if (!m) {
+      if (!/^(v|cfg)\.|^const$/.test(from) && !Object.prototype.hasOwnProperty.call(spec, 'const')) {
+        errors.push(`${where}: payload field "${name}" has unknown source "${from}"`);
+      }
+      continue;
+    }
     const param = paramByApiKey.get(m[1]);
+    if (!param && !RESERVED_PAYLOAD_KEYS.has(m[1])) {
+      errors.push(`${where}: payload field "${name}" references unknown param apiKey "${m[1]}"`);
+      continue;
+    }
     if (!param) continue;
     const hasFieldDefault = Object.prototype.hasOwnProperty.call(spec, 'default');
     const expected = param.type === 'emotion_text' ? param.textDefault : param.default;

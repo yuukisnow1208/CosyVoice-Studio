@@ -1,12 +1,30 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Type, X } from 'lucide-react';
 import {
-  cmuToCosyVoice, normalizePronunciationText, pinyinToCosyVoice,
+  buildIndexAnnotation, cmuToCosyVoice, pinyinToCosyVoice, pronTabsFor,
 } from '../pronunciation';
+import type { PronTab } from '../pronunciation';
 import { ModalMask } from './ModalMask';
 
 type PronKind = 'cosyvoice' | 'index25';
-type Tab = 'pinyin' | 'cmu';
+
+const TAB_LABEL: Record<PronTab, string> = {
+  pinyin: '中文拼音',
+  cmu: '英文 CMU',
+  kana: '日语假名',
+};
+
+const FIELD_LABEL: Record<PronTab, string> = {
+  pinyin: '拼音',
+  cmu: 'CMU 音素',
+  kana: '假名',
+};
+
+function placeholderFor(kind: PronKind, tab: PronTab): string {
+  if (tab === 'pinyin') return kind === 'cosyvoice' ? '例如 hao4 或 hào' : '例如 xing2';
+  if (tab === 'cmu') return kind === 'cosyvoice' ? '例如 M AY0 N UW1 T' : '例如 G OW1 . IH0 NG';
+  return '例如 かんじ';
+}
 
 export function PronunciationModal({
   kind, initialWord = '', hasSelection, onApply, onClose,
@@ -17,17 +35,17 @@ export function PronunciationModal({
   onApply(annotation: string): void;
   onClose(): void;
 }) {
-  const [tab, setTab] = useState<Tab>('pinyin');
+  const tabs = useMemo(() => pronTabsFor(kind), [kind]);
+  const [tab, setTab] = useState<PronTab>(() => tabs[0] || 'pinyin');
+  const activeTab = tabs.includes(tab) ? tab : (tabs[0] || 'pinyin');
   const [word, setWord] = useState(initialWord);
   const [raw, setRaw] = useState('');
 
+  const annotation = kind === 'index25' ? buildIndexAnnotation(word, raw, activeTab) : null;
   const preview = kind === 'cosyvoice'
-    ? (tab === 'pinyin' ? pinyinToCosyVoice(raw) : cmuToCosyVoice(raw))
-    : (() => {
-      const w = word.trim();
-      const p = normalizePronunciationText(raw, tab);
-      return w && p ? `<${w}|${p}>` : '';
-    })();
+    ? (activeTab === 'pinyin' ? pinyinToCosyVoice(raw) : activeTab === 'cmu' ? cmuToCosyVoice(raw) : '')
+    : (annotation?.annotation || '');
+  const error = annotation && !annotation.ok && raw.trim() ? annotation.message : '';
 
   const apply = () => {
     if (!preview) return;
@@ -53,22 +71,17 @@ export function PronunciationModal({
         </div>
         <div className="params-modal-body no-chain">
           <div className="synth-tabs pron-tabs" role="tablist" aria-label="发音类型">
-            <button
-              role="tab"
-              aria-selected={tab === 'pinyin'}
-              className={`synth-tab${tab === 'pinyin' ? ' on' : ''}`}
-              onClick={() => setTab('pinyin')}
-            >
-              中文拼音
-            </button>
-            <button
-              role="tab"
-              aria-selected={tab === 'cmu'}
-              className={`synth-tab${tab === 'cmu' ? ' on' : ''}`}
-              onClick={() => setTab('cmu')}
-            >
-              英文 CMU
-            </button>
+            {tabs.map((id) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={activeTab === id}
+                className={`synth-tab${activeTab === id ? ' on' : ''}`}
+                onClick={() => setTab(id)}
+              >
+                {TAB_LABEL[id]}
+              </button>
+            ))}
           </div>
 
           {kind === 'index25' && (
@@ -91,17 +104,15 @@ export function PronunciationModal({
 
           <div className="synth-param">
             <div className="synth-param-head">
-              <span>{tab === 'pinyin' ? '拼音' : 'CMU 音素'}</span>
+              <span>{FIELD_LABEL[activeTab]}</span>
               <b>{preview || '待输入'}</b>
             </div>
             <input
               className="synth-input"
               value={raw}
               maxLength={120}
-              placeholder={kind === 'cosyvoice'
-                ? (tab === 'pinyin' ? '例如 hao4 或 hào' : '例如 M AY0 N UW1 T')
-                : (tab === 'pinyin' ? '例如 xing2' : '例如 G OW1 . IH0 NG')}
-              aria-label={tab === 'pinyin' ? '拼音输入' : 'CMU 音素输入'}
+              placeholder={placeholderFor(kind, activeTab)}
+              aria-label={`${FIELD_LABEL[activeTab]}输入`}
               spellCheck={false}
               autoFocus
               onChange={(e) => setRaw(e.target.value)}
@@ -112,6 +123,7 @@ export function PronunciationModal({
           <code className="pron-preview">{preview || '—'}</code>
 
           <div className="pron-foot">
+            {error && <span className="pron-error" role="alert">{error}</span>}
             <button className="cs-ghost sm" onClick={onClose}>取消</button>
             <button className="cs-tonal sm" disabled={!preview} onClick={apply}>
               {hasSelection ? '替换所选' : '插入到光标'}

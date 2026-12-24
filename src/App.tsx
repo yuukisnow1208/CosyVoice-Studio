@@ -12,6 +12,7 @@ import { HistoryDrawer } from './components/HistoryDrawer';
 import { ClonePage } from './components/ClonePage';
 import { TrainPage } from './components/TrainPage';
 import { HistoryPage } from './components/HistoryPage';
+import { ProjectsPage } from './components/ProjectsPage';
 import { SettingsPage } from './components/SettingsPage';
 import { AppDialogHost, InstallOverlay, ClosePrompt } from './components/InstallOverlay';
 import { SetupWizard } from './components/SetupWizard';
@@ -24,7 +25,7 @@ import { useShallow } from 'zustand/react/shallow';
 const NO_SCROLL_VIEWS = new Set(['synth', 'clone', 'train']);
 
 /** visual rail order, used to decide whether the next page enters from the right or left */
-const VIEW_ORDER = ['square', 'synth', 'clone', 'train', 'history', 'settings'];
+const VIEW_ORDER = ['square', 'projects', 'synth', 'clone', 'train', 'history', 'settings'];
 
 export default function App() {
   return <MainApp />;
@@ -187,7 +188,7 @@ function MainApp() {
       <TitleBar />
       <div className="cs-body">
         <Sidebar />
-        <main className={`cs-main ${NO_SCROLL_VIEWS.has(view) ? 'no-scroll' : ''}`}>
+        <main className={`cs-main ${NO_SCROLL_VIEWS.has(view) ? 'no-scroll' : ''}`} data-view={view}>
           {restartHint && (
             <div className="restart-banner" role="status">
               <span className="restart-banner-txt">{restartHint}</span>
@@ -206,6 +207,7 @@ function MainApp() {
               pages already remount per view, so no state survives anyway */}
           <div className={`cs-page-anim page-${pageDir.current}`} key={view}>
             {view === 'square' && <VoiceSquare />}
+            {view === 'projects' && <ProjectsPage />}
             {view === 'synth' && <SynthPage />}
             {view === 'clone' && <ClonePage />}
             {view === 'train' && <TrainPage />}

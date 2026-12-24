@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AliVoiceDesignRequest,
+  AliVoiceDesignResult,
   AsrRequest,
   AsrResult,
   CloudAuditionRequest,
@@ -16,11 +18,14 @@ import type {
   CloudTestResult,
   CloudTtsEvent,
   CloudTtsRequest,
+  MinimaxVoiceDesignRequest,
+  MinimaxVoiceDesignResult,
   PolishRequest,
   PolishResult,
   SecretId,
 } from './cloud/contract';
 import type { CheckItem, SharePreview } from './voicePackage';
+import type { ProjectFile, ProjectSummary, ProjectSentenceStamp, ProjectTakeFile, ProjectLayoutSummary } from './projectModel';
 
 type CloseAction = 'minimize' | 'quit';
 
@@ -54,6 +59,14 @@ const cloud: CloudBridge = {
   asrTest: () => ipcRenderer.invoke('asr:test') as Promise<CloudTestResult>,
   clone: (req: CloudCloneRequest) =>
     ipcRenderer.invoke('cloud:clone', req) as Promise<CloudCloneResult>,
+  aliDesign: (req: AliVoiceDesignRequest) =>
+    ipcRenderer.invoke('cloud:aliDesign', req) as Promise<AliVoiceDesignResult>,
+  aliDesignCancel: (reqId: string) =>
+    ipcRenderer.invoke('cloud:aliDesignCancel', reqId) as Promise<{ ok: boolean }>,
+  minimaxDesign: (req: MinimaxVoiceDesignRequest) =>
+    ipcRenderer.invoke('cloud:minimaxDesign', req) as Promise<MinimaxVoiceDesignResult>,
+  minimaxDesignCancel: (reqId: string) =>
+    ipcRenderer.invoke('cloud:minimaxDesignCancel', reqId) as Promise<{ ok: boolean }>,
   catalog: (req: CloudCatalogRequest) =>
     ipcRenderer.invoke('cloud:catalog', req) as Promise<CloudCatalogResult>,
   audition: (req: CloudAuditionRequest) =>
@@ -280,6 +293,57 @@ contextBridge.exposeInMainWorld('studio', {
     /** open the downloaded NSIS wizard; the app quits and relaunches after install */
     install: () =>
       ipcRenderer.invoke('updater:install') as Promise<{ ok: boolean; message?: string }>,
+  },
+  projects: {
+    list: () =>
+      ipcRenderer.invoke('projects:list') as Promise<{ ok: boolean; projects?: ProjectSummary[]; message?: string; code?: string }>,
+    create: (input: { title: string; defaultSnapshot?: unknown; outputSampleRate?: number }) =>
+      ipcRenderer.invoke('projects:create', input) as Promise<{ ok: boolean; project?: ProjectFile; message?: string; code?: string }>,
+    read: (id: string) =>
+      ipcRenderer.invoke('projects:read', id) as Promise<{ ok: boolean; project?: ProjectFile; message?: string; code?: string }>,
+    save: (id: string, project: ProjectFile) =>
+      ipcRenderer.invoke('projects:save', id, project) as Promise<{ ok: boolean; project?: ProjectFile; message?: string; code?: string }>,
+    delete: (id: string, confirmTitle: string) =>
+      ipcRenderer.invoke('projects:delete', id, confirmTitle) as Promise<{ ok: boolean; trashName?: string; message?: string; code?: string }>,
+    writeTake: (projectId: string, segmentId: string, input: {
+      takeId: string;
+      audio: Uint8Array;
+      timeline?: ProjectSentenceStamp[];
+      sourceHash?: string;
+      ignoredTags?: string[];
+      snapshot: unknown;
+    }) =>
+      ipcRenderer.invoke('projects:writeTake', projectId, segmentId, input) as Promise<{
+        ok: boolean; project?: ProjectFile; take?: ProjectTakeFile; message?: string; code?: string;
+      }>,
+    readAudio: (projectId: string, takeId: string) =>
+      ipcRenderer.invoke('projects:readAudio', projectId, takeId) as Promise<{ ok: boolean; data?: Uint8Array; message?: string; code?: string }>,
+    layout: (projectId: string) =>
+      ipcRenderer.invoke('projects:layout', projectId) as Promise<{ ok: boolean; layout?: ProjectLayoutSummary; message?: string; code?: string }>,
+    exportWav: (projectId: string) =>
+      ipcRenderer.invoke('projects:exportWav', projectId) as Promise<{
+        ok: boolean; canceled?: boolean; path?: string; bytes?: number; layout?: ProjectLayoutSummary; message?: string; code?: string;
+      }>,
+    exportSrt: (projectId: string) =>
+      ipcRenderer.invoke('projects:exportSrt', projectId) as Promise<{
+        ok: boolean; canceled?: boolean; path?: string; layout?: ProjectLayoutSummary; cues?: number; message?: string; code?: string;
+      }>,
+    exportVtt: (projectId: string) =>
+      ipcRenderer.invoke('projects:exportVtt', projectId) as Promise<{
+        ok: boolean; canceled?: boolean; path?: string; layout?: ProjectLayoutSummary; cues?: number; message?: string; code?: string;
+      }>,
+    exportJson: (projectId: string) =>
+      ipcRenderer.invoke('projects:exportJson', projectId) as Promise<{
+        ok: boolean; canceled?: boolean; path?: string; message?: string; code?: string;
+      }>,
+    exportPackage: (projectId: string) =>
+      ipcRenderer.invoke('projects:exportPackage', projectId) as Promise<{
+        ok: boolean; canceled?: boolean; path?: string; bytes?: number; files?: number; message?: string; code?: string;
+      }>,
+    importPackage: () =>
+      ipcRenderer.invoke('projects:importPackage') as Promise<{
+        ok: boolean; canceled?: boolean; project?: ProjectFile; message?: string; code?: string;
+      }>,
   },
   disk: (target?: string) =>
     ipcRenderer.invoke('app:disk', target) as Promise<{ ok: boolean; free: number; total: number; message?: string }>,

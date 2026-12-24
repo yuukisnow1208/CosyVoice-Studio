@@ -138,13 +138,26 @@ export function qualityGrade(issues: QualityIssue[]): QualityGrade {
 export function qualityIssueLabel(issue: QualityIssue, maxSec: number): string {
   switch (issue) {
     case 'short': return '样本太短';
-    case 'long': return `超过 ${maxSec} 秒会被截断`;
+    case 'long': return `超过 ${maxSec} 秒，需选择片段`;
     case 'lowRate': return '采样率偏低';
     case 'clipping': return '存在削波失真';
     case 'silence': return '静音偏多';
     case 'lowVolume': return '音量偏低';
     case 'noisy': return '背景噪声较大';
     case 'silent': return '几乎没有声音';
+  }
+}
+
+export function qualityIssueDetail(issue: QualityIssue, q: AudioQuality, maxSec: number): string {
+  switch (issue) {
+    case 'short': return `样本太短（${q.duration.toFixed(1)} 秒）`;
+    case 'long': return `超过 ${maxSec} 秒，需选择片段（当前 ${q.duration.toFixed(1)} 秒）`;
+    case 'lowRate': return `采样率偏低（${Math.round(q.rate / 100) / 10} kHz）`;
+    case 'clipping': return `存在削波失真（${q.clippingPct.toFixed(2)}%）`;
+    case 'silence': return `静音偏多（${Math.round(q.silencePct * 100)}%）`;
+    case 'lowVolume': return `音量偏低（${q.rmsDb.toFixed(1)} dB）`;
+    case 'noisy': return `背景噪声较大（信噪比 ${q.snrDb.toFixed(1)} dB，底噪 ${q.noiseDb.toFixed(1)} dB）`;
+    case 'silent': return `几乎没有声音（响度 ${q.rmsDb.toFixed(1)} dB）`;
   }
 }
 

@@ -286,6 +286,35 @@ test('ignoredTags in start', async () => {
   assert.ok(rec, 'the engine must receive the sanitized text');
 });
 
+test('volc ignored tags follow fidelityBoost', async () => {
+  const { service, events } = makeService({ volc: 'mock-ok' });
+
+  assert.equal(service.ttsStart(volcJob('closed', '[bored]你好', volcParams({ fidelityBoost: true }))).ok, true);
+  const closedStart = await waitFor(
+    () => events.find((e) => e.jobId === 'closed' && e.type === 'start'),
+    5000,
+    'closed start',
+  );
+  assert.deepEqual(closedStart.ignoredTags, ['[bored]']);
+  await waitFor(() => events.find((e) => e.jobId === 'closed' && e.type === 'done'), 5000, 'closed done');
+
+  assert.equal(service.ttsStart(volcJob('open', '[bored]你好', volcParams({ fidelityBoost: false }))).ok, true);
+  const openStart = await waitFor(
+    () => events.find((e) => e.jobId === 'open' && e.type === 'start'),
+    5000,
+    'open start',
+  );
+  assert.deepEqual(openStart.ignoredTags, []);
+  await waitFor(() => events.find((e) => e.jobId === 'open' && e.type === 'done'), 5000, 'open done');
+
+  const closedReq = [...mock.requests].reverse().find((r) => r.provider === 'volc' && r.body && r.body.text === '你好');
+  const openReq = [...mock.requests].reverse().find((r) => r.provider === 'volc' && r.body && r.body.text === '[bored]你好');
+  assert.ok(closedReq, 'closed mode must strip the open-only tag before the request');
+  assert.equal(closedReq.body.voice_settings.fidelity_boost, true);
+  assert.ok(openReq, 'open mode must keep the tag');
+  assert.equal(openReq.body.voice_settings.fidelity_boost, false);
+});
+
 test('nothing speakable emits bad_request', async () => {
   const { service, events } = makeService({ volc: 'mock-ok' });
   const ack = service.ttsStart(volcJob('empty', '[breath]'));
@@ -346,6 +375,28 @@ test('done metrics', async () => {
   assert.equal(done.metrics.durationSec, bytes / 2 / 48000);
   assert.ok(Math.abs(done.metrics.durationSec - 0.2) < 1e-9, 'mock: 0.05 s per character');
   assert.match(done.metrics.requestId, /^[0-9a-f-]{36}$/i);
+});
+
+test('cloud timeline events are forwarded before done for volc and ali', async () => {
+  for (const [jobId, job] of [
+    ['timeline-volc', volcJob('timeline-volc', '你好世界。')],
+    ['timeline-ali', aliJob('timeline-ali', '你好世界。')],
+  ]) {
+    const { service, events } = makeService({ volc: 'mock-ok', ali: 'mock-ok' });
+    assert.equal(service.ttsStart(job).ok, true);
+    await waitFor(() => events.find((e) => e.jobId === jobId && e.type === 'done'), 5000, `${jobId} done`);
+    const timeline = events.filter((e) => e.jobId === jobId && e.type === 'timeline').at(-1);
+    assert.ok(timeline, `${jobId} must emit a timeline event`);
+    assert.ok(timeline.timeline.length >= 1);
+    for (const stamp of timeline.timeline) {
+      assert.equal(typeof stamp.index, 'number');
+      assert.ok(stamp.text.length > 0);
+      assert.ok(Number.isFinite(stamp.start) && Number.isFinite(stamp.end));
+      assert.ok(stamp.end >= stamp.start);
+    }
+    const order = events.filter((e) => e.jobId === jobId && (e.type === 'timeline' || e.type === 'done'));
+    assert.equal(order.at(-1).type, 'done');
+  }
 });
 
 test('unknown error is generic', async () => {

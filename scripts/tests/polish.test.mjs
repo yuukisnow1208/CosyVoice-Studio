@@ -280,3 +280,84 @@ test('preview segments mark known tags only', () => {
   // a tag of another engine is unknown here
   assert.equal(polish.segmentsForPreview('[laughs]哈', 'ali', false)[0].tag, undefined);
 });
+test('diff protects pronunciation tags, SSML and dictionary words', () => {
+  const src = '今天去重庆<speak>的</speak><重庆|CHONG2 QING4>';
+  const opts = { dictionary: [{ term: '重庆' }], localEngine: 'index25' };
+  const req = polish.buildPolishRequest({
+    text: src,
+    engine: 'local',
+    localEngine: 'index25',
+    volcParams: { fidelityBoost: false },
+    opts: { preserveWords: true, density: 'medium', extra: '' },
+    dictionary: opts.dictionary,
+  }, 'p_guard');
+  assert.ok(Array.isArray(req.protectedSpans));
+  assert.ok(req.protectedTerms.includes('重庆'));
+  assert.ok(req.protectedSpans.some((s) => s.kind === 'ssml'));
+  assert.ok(req.protectedSpans.some((s) => s.kind === 'pronunciation'));
+  assert.ok(req.protectedSpans.some((s) => s.kind === 'dictionary'));
+
+  // editable engine tags are not locked
+  const plain = polish.polishDiff('你好', '你好[breath]', 'local', { localEngine: 'cosyvoice' });
+  assert.equal(plain.items.length, 1);
+  assert.equal(plain.items[0].locked, false);
+  assert.equal(plain.acceptedText, '你好[breath]');
+
+  // changing an SSML / pronunciation tag is shown but locked; original survives
+  const broken = polish.polishDiff('<speak>你好</speak>', '<spk>你好</spk>', 'local', { localEngine: 'cosyvoice' });
+  assert.ok(broken.items.some((item) => item.locked));
+  assert.ok(broken.acceptedText.includes('<speak>'));
+  assert.ok(broken.acceptedText.includes('</speak>'));
+  assert.equal(broken.acceptedText.includes('<spk>'), false);
+
+  // dictionary terms stay intact while surrounding edits are selectable
+  const dict = polish.polishDiff('请去重庆。', '请去重庆市！', 'index25', {
+    localEngine: 'index25',
+    dictionary: [{ term: '重庆' }],
+  });
+  assert.equal(dict.acceptedText, '请去重庆市！');
+  assert.equal(dict.items.some((item) => item.before.includes('重庆')), false);
+  const changed = polish.polishDiff('请去重庆。', '请去成都。', 'index25', {
+    localEngine: 'index25',
+    dictionary: [{ term: '重庆' }],
+  });
+  assert.ok(changed.items.every((item) => item.locked));
+  assert.equal(changed.acceptedText, '请去重庆。');
+
+  // protected fields are omitted when nothing is protected
+  const noGuard = polish.buildPolishRequest({
+    text: '你好',
+    engine: 'local',
+    localEngine: 'cosyvoice',
+    volcParams: { fidelityBoost: false },
+    opts: { preserveWords: true, density: 'medium', extra: '' },
+  }, 'p_plain');
+  assert.equal(noGuard.protectedSpans, undefined);
+  assert.equal(noGuard.protectedTerms, undefined);
+});
+
+test('selective accept applies only checked changes', () => {
+  const r = ok({ text: '第一句！第二句？' });
+  const s = { text: '第一句。第二句。', source: '第一句。第二句。', engine: 'local', chips: [] };
+  const diff = polish.polishDiff(s.source, r.text, 'local', {});
+  assert.equal(diff.items.length, 2);
+  const ids = diff.items.map((item) => item.id);
+
+  const onlyFirst = polish.acceptPatch(r, s, false, [ids[0]]);
+  assert.equal(onlyFirst.ok, true);
+  assert.equal(onlyFirst.text, '第一句！第二句。');
+  assert.equal(onlyFirst.customInstruct, undefined);
+
+  const onlySecond = polish.acceptPatch(r, s, false, [ids[1]]);
+  assert.equal(onlySecond.ok, true);
+  assert.equal(onlySecond.text, '第一句。第二句？');
+
+  const none = polish.acceptPatch(r, s, false, []);
+  assert.equal(none.ok, true);
+  assert.equal(none.text, s.source);
+
+  // default remains "apply all unlocked changes"
+  const all = polish.acceptPatch(r, s, false);
+  assert.equal(all.ok, true);
+  assert.equal(all.text, r.text);
+});

@@ -17,8 +17,8 @@ import type {
 import {
   ALI_DEFAULT_VOICE,
   ALI_LANGUAGE_HINTS,
+  ALL_ALI_VOICES,
   ALI_MODELS,
-  ALI_VOICES,
   MINIMAX_DEFAULT_VOICE,
   MINIMAX_LANGUAGE_BOOSTS,
   MINIMAX_MODELS,
@@ -96,7 +96,18 @@ export const ALI_DEFAULTS: AliParams = {
 
 const VOLC_LANG_CODES = new Set(VOLC_LANGUAGES.map((l) => l.code));
 const ALI_LANG_CODES = new Set(ALI_LANGUAGE_HINTS.map((l) => l.code));
-const ALI_MODEL_IDS = new Set<string>(ALI_MODELS.map((m) => m.id));
+const ALI_MODEL_SET = new Set<string>(ALI_MODELS.map((m) => m.id));
+
+/** Confirm the model id is one of the supported Ali models; never substitute unknown ids. */
+export function isSupportedAliModel(value: unknown): value is AliModel {
+  return typeof value === 'string' && ALI_MODEL_SET.has(value);
+}
+
+export function assertSupportedAliModel(value: unknown): asserts value is AliModel {
+  if (!isSupportedAliModel(value)) {
+    throw new Error(`不支持的百炼模型：${typeof value === 'string' && value ? value : '（空）'}`);
+  }
+}
 
 function str(value: unknown, fallback: string, max = 500): string {
   return typeof value === 'string' ? value.slice(0, max) : fallback;
@@ -174,7 +185,7 @@ function sanitizeAliVoice(raw: unknown, model: AliModel): string {
   if (typeof raw !== 'string' || !raw.trim()) return ALI_DEFAULT_VOICE[model];
   const voice = raw.trim();
   if (voicesForAli(model).some((v) => v.id === voice)) return voice;
-  if (ALI_VOICES.some((v) => v.id === voice)) return ALI_DEFAULT_VOICE[model];
+  if (ALL_ALI_VOICES.some((v) => v.id === voice)) return ALI_DEFAULT_VOICE[model];
   return voice;
 }
 
@@ -184,9 +195,10 @@ export function sanitizeAliParams(raw: unknown): AliParams {
     return { ...d, voice: ALI_DEFAULT_VOICE[d.model], pronunciation: [], replace: [] };
   }
   const r = raw as Record<string, unknown>;
-  const model: AliModel = typeof r.model === 'string' && ALI_MODEL_IDS.has(r.model)
-    ? (r.model as AliModel)
-    : d.model;
+  if (r.model !== undefined) {
+    assertSupportedAliModel(r.model);
+  }
+  const model: AliModel = isSupportedAliModel(r.model) ? r.model : d.model;
   const seed = r.seed === null
     ? null
     : typeof r.seed === 'number' && Number.isFinite(r.seed)
@@ -213,7 +225,7 @@ export function sanitizeAliParams(raw: unknown): AliParams {
 }
 
 const MINIMAX_MODEL_IDS = new Set<string>(MINIMAX_MODELS.map((m) => m.id));
-const MINIMAX_EMOTIONS = new Set<string>(['', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised']);
+const MINIMAX_EMOTIONS = new Set<string>(['', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm']);
 const MINIMAX_LANG_VALUES = new Set<string>(MINIMAX_LANGUAGE_BOOSTS.map((l) => l.value));
 
 export function sanitizeMinimaxParams(raw: unknown): MinimaxParams {
@@ -262,7 +274,7 @@ export function canSynthesize(s: {
 export function cloudVoiceName(engine: CloudEngineId, voiceId: string): string {
   const list = engine === 'volc'
     ? VOLC_VOICES
-    : engine === 'ali' ? ALI_VOICES : MINIMAX_VOICES;
+    : engine === 'ali' ? ALL_ALI_VOICES : MINIMAX_VOICES;
   return list.find((v) => v.id === voiceId)?.name ?? voiceId;
 }
 

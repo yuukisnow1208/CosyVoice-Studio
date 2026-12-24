@@ -141,6 +141,144 @@ export async function getEngines(): Promise<{ current: LocalEngineId; engines: L
   return r.json();
 }
 
+export interface VllmCompatInfo {
+  installed: boolean;
+  version: string;
+  compatible: boolean;
+  available: boolean;
+  reason: string;
+}
+
+export interface DiagGpu {
+  index: number;
+  name: string;
+  vram_gb: number;
+  driver: string;
+  vram_used_gb: number;
+  vram_total_gb: number;
+  util_pct: number;
+}
+
+export interface DiagWarmup {
+  state: string;
+  t0: number;
+  secs: number;
+  error: string;
+}
+
+export interface DiagEngineStatus {
+  id?: string;
+  name?: string;
+  state?: string;
+  variant?: string;
+  error?: string;
+  installed?: boolean;
+  needs_env?: boolean;
+  [key: string]: unknown;
+}
+
+export interface DiagWorker {
+  id?: string;
+  name?: string;
+  builtin?: boolean;
+  state?: string;
+  error?: string;
+  probe?: Record<string, unknown>;
+  fallbacks?: string[];
+  last_fallbacks?: string[];
+  active_options?: Record<string, unknown>;
+  requested_options?: Record<string, unknown>;
+  vllm?: VllmCompatInfo;
+  load_denoiser?: boolean;
+  inference_mode?: string;
+  log?: string;
+  [key: string]: unknown;
+}
+
+export interface DiagRecentTask {
+  ts: number;
+  engine: string;
+  text_len: number;
+  duration: number | null;
+  total_ms: number | null;
+  rtf: number | null;
+  ok: boolean;
+  error: string;
+  fallbacks: string[];
+}
+
+export interface DiagFallback {
+  ts: number;
+  engine: string;
+  reason: string;
+}
+
+export interface DiagnosticsPayload {
+  ts: number;
+  device: {
+    active: string;
+    pref: string;
+    cuda_supported?: boolean;
+    torch: string;
+    cuda_runtime: string;
+    engine?: Record<string, unknown>;
+  };
+  gpus: DiagGpu[];
+  torch_alloc_gb: number;
+  resident: string;
+  keep_mode: string;
+  warmup: DiagWarmup;
+  model: { id: string; loaded: boolean };
+  local_engine: string;
+  local_engine_status: DiagEngineStatus | null;
+  engines: DiagEngineStatus[];
+  workers: Record<string, DiagWorker>;
+  index25_vllm: VllmCompatInfo;
+  recent_tasks: DiagRecentTask[];
+  fallbacks: DiagFallback[];
+  logs: {
+    dir: string;
+    engine_workers: Record<string, string>;
+  };
+  telemetry: boolean;
+}
+
+export async function getDiagnostics(): Promise<DiagnosticsPayload> {
+  const r = await fetch(`${base}/api/diagnostics`, { headers: authHeaders() });
+  return jsonOrThrow<DiagnosticsPayload>(r, 'diagnostics failed');
+}
+
+export async function setEngineOption(
+  eid: string,
+  key: string,
+  value: unknown,
+): Promise<{
+  ok: boolean;
+  options?: Record<string, unknown>;
+  restarted?: boolean;
+  restart_secs?: number;
+  restart_required?: boolean;
+  note?: string;
+  engine?: unknown;
+}> {
+  const r = await fetch(`${base}/api/engines/${encodeURIComponent(eid)}/options`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ key, value }),
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(j?.detail || j?.error || '设置引擎选项失败');
+  return j as {
+    ok: boolean;
+    options?: Record<string, unknown>;
+    restarted?: boolean;
+    restart_secs?: number;
+    restart_required?: boolean;
+    note?: string;
+    engine?: unknown;
+  };
+}
+
 export async function reloadLocalEngine(id: LocalEngineId): Promise<{ ok: boolean; engines?: Record<string, LocalEngineInfo> }> {
   const r = await fetch(`${base}/api/engines/reload`, {
     method: 'POST',
@@ -516,6 +654,7 @@ export async function cloneVoice(
   tags: string,
   engine: LocalEngineId = 'cosyvoice',
   promptLang = 'auto',
+  origin?: Record<string, unknown>,
 ): Promise<Voice> {
   const fd = new FormData();
   fd.append('wav', file);
@@ -524,6 +663,7 @@ export async function cloneVoice(
   fd.append('tags', tags);
   fd.append('engine', engine);
   fd.append('prompt_lang', promptLang);
+  if (origin && Object.keys(origin).length > 0) fd.append('origin', JSON.stringify(origin));
   const r = await fetch(`${base}/api/clone`, { method: 'POST', body: fd, headers: authHeaders() });
   if (!r.ok) throw new Error((await r.json()).detail || 'clone failed');
   return r.json();

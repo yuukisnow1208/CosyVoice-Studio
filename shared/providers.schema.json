@@ -3,146 +3,346 @@
   "$id": "https://voice-desktop.local/schemas/providers.schema.json",
   "title": "Voice Desktop providers manifest",
   "type": "object",
-  "required": ["schema", "asset_repo", "cloud", "local"],
+  "required": [
+    "schema",
+    "asset_repo",
+    "cloud",
+    "local"
+  ],
   "properties": {
-    "schema": { "const": 1 },
-    "asset_repo": { "type": "string", "pattern": "^[^/]+/[^/]+$" },
+    "schema": {
+      "const": 1
+    },
+    "asset_repo": {
+      "type": "string",
+      "pattern": "^[^/]+/[^/]+$"
+    },
     "cloud": {
       "type": "array",
-      "items": { "$ref": "#/definitions/cloudProvider" }
+      "items": {
+        "$ref": "#/definitions/cloudProvider"
+      }
     },
     "local": {
       "type": "array",
-      "items": { "$ref": "#/definitions/localProvider" }
+      "items": {
+        "$ref": "#/definitions/localProvider"
+      }
     }
   },
   "definitions": {
     "capabilities": {
       "type": "object",
       "additionalProperties": {
-        "type": ["boolean", "array"]
+        "type": [
+          "boolean",
+          "array"
+        ]
       }
     },
     "cloudProvider": {
       "type": "object",
-      "required": ["id", "name", "short", "vendor", "description", "capabilities"],
+      "required": [
+        "id",
+        "name",
+        "short",
+        "vendor",
+        "description",
+        "capabilities",
+        "experimental",
+        "verification"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "name": { "type": "string", "minLength": 1 },
-        "short": { "type": "string", "minLength": 1 },
-        "vendor": { "type": "string" },
-        "description": { "type": "string" },
-        "capabilities": { "$ref": "#/definitions/capabilities" }
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "short": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vendor": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "capabilities": {
+          "$ref": "#/definitions/capabilities"
+        },
+        "experimental": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "verification": {
+          "$ref": "#/definitions/verification"
+        }
       }
     },
     "languageOption": {
       "type": "object",
-      "required": ["value", "label"],
+      "required": [
+        "value",
+        "label"
+      ],
       "properties": {
-        "value": { "type": "string" },
-        "label": { "type": "string" }
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
       }
     },
     "variant": {
       "type": "object",
-      "required": ["id", "label"],
+      "required": [
+        "id",
+        "label"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "label": { "type": "string" },
-        "short": { "type": "string" }
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "short": {
+          "type": "string"
+        }
       }
     },
     "param": {
       "type": "object",
-      "required": ["key", "label", "type"],
+      "required": [
+        "key",
+        "label",
+        "type"
+      ],
       "properties": {
-        "key": { "type": "string", "minLength": 1 },
-        "label": { "type": "string" },
-        "type": { "type": "string", "minLength": 1 },
-        "apiKey": { "type": "string" },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "apiKey": {
+          "type": "string"
+        },
         "default": {}
       }
     },
     "payloadField": {
       "type": "object",
-      "required": ["from"],
+      "required": [
+        "from"
+      ],
       "properties": {
-        "from": { "type": "string", "minLength": 1 },
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
         "default": {},
-        "type": { "enum": ["int", "float", "bool", "str"] },
-        "nullable": { "type": "boolean" }
+        "type": {
+          "enum": [
+            "int",
+            "float",
+            "bool",
+            "str"
+          ]
+        },
+        "nullable": {
+          "type": "boolean"
+        }
       }
     },
     "localProvider": {
       "type": "object",
       "required": [
-        "id", "name", "short", "runtime", "builtin", "adapter", "sample_rate",
-        "languages", "language_options", "variants", "default_variant",
-        "prompt_max_seconds", "capabilities", "param_schema", "assets"
+        "id",
+        "name",
+        "short",
+        "runtime",
+        "builtin",
+        "adapter",
+        "sample_rate",
+        "languages",
+        "language_options",
+        "variants",
+        "default_variant",
+        "prompt_max_seconds",
+        "capabilities",
+        "param_schema",
+        "assets",
+        "experimental",
+        "dialects",
+        "verification"
       ],
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
-        "name": { "type": "string", "minLength": 1 },
-        "short": { "type": "string", "minLength": 1 },
-        "vendor": { "type": "string" },
-        "description": { "type": "string" },
-        "license": { "type": "string" },
-        "sample_rate": { "type": "integer", "minimum": 8000, "maximum": 192000 },
-        "runtime": { "enum": ["builtin", "worker"] },
-        "adapter": { "type": "string", "minLength": 1 },
-        "builtin": { "type": "boolean" },
-        "worker": { "type": "string" },
-        "vocab_dir": { "type": "string" },
-        "model_layout": { "enum": ["separate", "embedded"] },
-        "python_label": { "type": "string" },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "short": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vendor": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "sample_rate": {
+          "type": "integer",
+          "minimum": 8000,
+          "maximum": 192000
+        },
+        "runtime": {
+          "enum": [
+            "builtin",
+            "worker"
+          ]
+        },
+        "adapter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "builtin": {
+          "type": "boolean"
+        },
+        "worker": {
+          "type": "string"
+        },
+        "vocab_dir": {
+          "type": "string"
+        },
+        "model_layout": {
+          "enum": [
+            "separate",
+            "embedded"
+          ]
+        },
+        "python_label": {
+          "type": "string"
+        },
         "languages": {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
         },
         "language_options": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/definitions/languageOption" }
+          "items": {
+            "$ref": "#/definitions/languageOption"
+          }
         },
         "variants": {
           "type": "array",
-          "items": { "$ref": "#/definitions/variant" }
+          "items": {
+            "$ref": "#/definitions/variant"
+          }
         },
-        "default_variant": { "type": "string" },
-        "requires_prompt_text": { "type": "boolean" },
-        "prompt_min_seconds": { "type": "number", "minimum": 0 },
-        "prompt_max_seconds": { "type": "number", "exclusiveMinimum": 0 },
-        "prompt_auto_trim": { "type": "boolean" },
-        "capabilities": { "$ref": "#/definitions/capabilities" },
+        "default_variant": {
+          "type": "string"
+        },
+        "requires_prompt_text": {
+          "type": "boolean"
+        },
+        "prompt_min_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "prompt_max_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "prompt_auto_trim": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "$ref": "#/definitions/capabilities"
+        },
         "param_schema": {
           "type": "array",
-          "items": { "$ref": "#/definitions/param" }
+          "items": {
+            "$ref": "#/definitions/param"
+          }
         },
         "summary_fields": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "type": "string"
+          }
         },
         "requirements": {
           "type": "object",
           "properties": {
-            "source": { "type": "array", "items": { "type": "string" } },
-            "models": { "type": "array", "items": { "type": "string" } },
+            "source": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "models": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "variant_models": {
               "type": "object",
               "additionalProperties": {
                 "type": "array",
-                "items": { "type": "string" }
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "warnings": {
               "type": "array",
               "items": {
                 "type": "object",
-                "required": ["id", "files"],
+                "required": [
+                  "id",
+                  "files"
+                ],
                 "properties": {
-                  "id": { "type": "string" },
-                  "files": { "type": "array", "items": { "type": "string" } }
+                  "id": {
+                    "type": "string"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -150,30 +350,62 @@
         },
         "assets": {
           "type": "object",
-          "required": ["model", "env", "extras"],
+          "required": [
+            "model",
+            "env",
+            "extras"
+          ],
           "properties": {
             "model": {
               "type": "object",
-              "required": ["type"],
+              "required": [
+                "type"
+              ],
               "properties": {
-                "type": { "enum": ["repo", "archive"] },
-                "repo": { "type": "string" },
-                "archive": { "type": "string" },
-                "dir_name": { "type": "string" },
-                "marker": { "type": "string" },
-                "size_label": { "type": "string" },
-                "variant": { "type": "string" },
+                "type": {
+                  "enum": [
+                    "repo",
+                    "archive"
+                  ]
+                },
+                "repo": {
+                  "type": "string"
+                },
+                "archive": {
+                  "type": "string"
+                },
+                "dir_name": {
+                  "type": "string"
+                },
+                "marker": {
+                  "type": "string"
+                },
+                "size_label": {
+                  "type": "string"
+                },
+                "variant": {
+                  "type": "string"
+                },
                 "upstream": {
                   "type": "object",
-                  "required": ["repo", "commit"],
+                  "required": [
+                    "repo",
+                    "commit"
+                  ],
                   "properties": {
-                    "repo": { "type": "string" },
-                    "commit": { "type": "string" }
+                    "repo": {
+                      "type": "string"
+                    },
+                    "commit": {
+                      "type": "string"
+                    }
                   }
                 },
                 "variants": {
                   "type": "array",
-                  "items": { "$ref": "#/definitions/variant" }
+                  "items": {
+                    "$ref": "#/definitions/variant"
+                  }
                 }
               }
             },
@@ -181,30 +413,89 @@
               "type": "object",
               "additionalProperties": {
                 "type": "object",
-                "required": ["archive", "size_label"],
+                "required": [
+                  "archive",
+                  "size_label"
+                ],
                 "properties": {
-                  "archive": { "type": "string" },
-                  "size_label": { "type": "string" }
+                  "archive": {
+                    "type": "string"
+                  },
+                  "size_label": {
+                    "type": "string"
+                  }
                 }
               }
             },
             "extras": {
               "type": "array",
-              "items": { "type": "object", "required": ["id", "name", "type"] }
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name",
+                  "type"
+                ]
+              }
             }
           }
         },
         "worker_payload": {
           "type": "object",
-          "required": ["fields"],
+          "required": [
+            "fields"
+          ],
           "properties": {
             "fields": {
               "type": "object",
-              "additionalProperties": { "$ref": "#/definitions/payloadField" }
+              "additionalProperties": {
+                "$ref": "#/definitions/payloadField"
+              }
             }
           }
+        },
+        "experimental": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dialects": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/languageOption"
+          }
+        },
+        "verification": {
+          "$ref": "#/definitions/verification"
         }
       }
+    },
+    "verification": {
+      "type": "object",
+      "required": [
+        "version",
+        "checked_at",
+        "method"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checked_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

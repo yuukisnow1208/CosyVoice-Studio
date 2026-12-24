@@ -25,11 +25,31 @@ const VOLC_SAMPLE_RATES = new Set([8000, 16000, 22050, 24000, 32000, 44100, 4800
 // DashScope allows 8000/16000/22050/24000/44100/48000 (no 32000), per aliyun-tts.md §3.8.
 const ALI_SAMPLE_RATES = new Set([8000, 16000, 22050, 24000, 44100, 48000]);
 const MAGIC_KEYS = new Set([
-  'mock-ok', 'mock-bad', 'mock-poor', 'mock-busy', 'mock-slow', 'mock-drop', 'mock-trunc', 'mock-silent'
+  'mock-ok', 'mock-bad', 'mock-poor', 'mock-busy', 'mock-slow', 'mock-drop', 'mock-trunc', 'mock-silent',
+  'mock-noalign', 'mock-deploying', 'mock-async-fail', 'mock-async-poll-error',
+  'mock-async-download-fail', 'mock-async-pending'
 ]);
 const ALI_WS_PATH = '/api-ws/v1/inference';
+const ALI_CUSTOMIZATION_PATH = '/api/v1/services/audio/tts/customization';
 const ASR_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
 const ASR_TEXT = '这是模拟识别的文字。';
+const QWEN3_TTS_MODEL = 'qwen3-tts-flash';
+const ALI_CLONE_TARGETS = new Set([
+  'qwen-audio-3.1-tts-flash', 'qwen-audio-3.1-tts-plus',
+  'qwen-audio-3.0-tts-flash', 'qwen-audio-3.0-tts-plus', 'qwen3-tts-flash'
+]);
+const ALI_DESIGN_TARGETS = new Set([
+  'qwen-audio-3.1-tts-flash', 'qwen-audio-3.1-tts-plus'
+]);
+const ALI_DESIGN_SAMPLE_RATES = new Set([16000, 24000, 48000]);
+const ALI_DESIGN_FORMATS = new Set(['wav', 'pcm', 'mp3']);
+const MINIMAX_SAMPLE_RATES = new Set([8000, 16000, 22050, 24000, 32000, 44100]);
+const MINIMAX_SYNC_PATH = '/v1/t2a_v2';
+const MINIMAX_ASYNC_PATH = '/v1/t2a_async_v2';
+const MINIMAX_QUERY_PATH = '/v1/query/t2a_async_query_v2';
+const MINIMAX_RETRIEVE_PATH = '/v1/files/retrieve';
+const MINIMAX_DOWNLOAD_PREFIX = '/v1/files/download/';
+const MINIMAX_DESIGN_PATH = '/v1/voice_design';
 const CJK = /[㐀-䶿一-鿿豈-﫿]/;
 
 // ---------------------------------------------------------------- helpers
@@ -138,6 +158,68 @@ function splitPcm(pcm, wantedParts) {
   return out;
 }
 
+function wavBytes(pcm, rate) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+function requestOrigin(req) {
+  const host = req && req.headers && req.headers.host;
+  return host ? `http://${host}` : 'http://127.0.0.1';
+}
+
+function sendBytes(res, status, contentType, bytes, headers = {}) {
+  if (res.writableEnded || res.destroyed) return;
+  res.writeHead(status, {
+    'Content-Type': contentType,
+    'Content-Length': bytes.length,
+    ...headers
+  });
+  res.end(bytes);
+}
+
+function minimaxErrorBody(statusCode, statusMsg) {
+  return { base_resp: { status_code: statusCode, status_msg: statusMsg } };
+}
+
+function minimaxSubtitles(text, seconds) {
+  const chars = Array.from(String(text || ''));
+  const sentences = [];
+  let start = 0;
+  for (let i = 0; i < chars.length; i++) {
+    if (/[。！？!?；;\n]/.test(chars[i])) {
+      sentences.push(chars.slice(start, i + 1).join(''));
+      start = i + 1;
+    }
+  }
+  if (start < chars.length) sentences.push(chars.slice(start).join(''));
+  const list = sentences.filter((s) => s.length > 0);
+  if (list.length === 0) return [];
+  const total = Math.max(1, chars.length);
+  const unit = (seconds * 1000) / total;
+  let cursor = 0;
+  return list.map((sentence) => {
+    const len = Array.from(sentence).length;
+    const begin = Math.round(cursor * unit);
+    cursor += len;
+    const end = Math.max(begin + 1, Math.round(cursor * unit));
+    return { text: sentence, time_begin: begin, time_end: end };
+  });
+}
+
 function contentText(content) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -223,6 +305,8 @@ export async function startMockCloud({ port = 0 } = {}) {
   const requests = [];
   const timers = new Set();
   const sockets = new Set();
+  const minimaxAsyncTasks = new Map();
+  const minimaxAsyncFiles = new Map();
   let closed = false;
 
   const track = (timer) => {
@@ -350,6 +434,44 @@ export async function startMockCloud({ port = 0 } = {}) {
     return sendJson(res, 200, completion);
   }
 
+  // -------------------------------------------------------------- DashScope Qwen3 TTS
+
+  async function handleQwen3Tts(req, res, json, kind) {
+    if (json.model !== QWEN3_TTS_MODEL) {
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'model is not supported' });
+    }
+    const input = json.input && typeof json.input === 'object' ? json.input : null;
+    const text = input && typeof input.text === 'string' ? input.text : '';
+    const voice = input && typeof input.voice === 'string' ? input.voice.trim() : '';
+    if (!text.trim()) {
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'input.text is required' });
+    }
+    if (!voice) {
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'input.voice is required' });
+    }
+    if (kind === 'mock-slow') {
+      await sleep(60000, res);
+      if (closed || res.destroyed) return;
+    }
+    const rate = 24000;
+    const chars = Array.from(text).length;
+    const seconds = Math.min(0.05 * chars, 2);
+    const pcm = sinePcm(seconds, rate);
+    const wav = wavBytes(pcm, rate);
+    return sendJson(res, 200, {
+      request_id: 'qwen3-tts-mock-' + randomUUID().slice(0, 8),
+      output: {
+        audio: {
+          data: wav.toString('base64'),
+          sample_rate: rate,
+          format: 'wav'
+        },
+        finish_reason: 'stop'
+      },
+      usage: { characters: chars, input_tokens: chars, output_tokens: chars, total_tokens: chars * 2 }
+    });
+  }
+
   // -------------------------------------------------------------- DashScope ASR
 
   async function handleAsr(req, res, pathname) {
@@ -382,6 +504,9 @@ export async function startMockCloud({ port = 0 } = {}) {
     }
     if (json === undefined || !json || typeof json !== 'object') {
       return sendJson(res, 400, { code: 'InvalidParameter', message: 'Request body is not valid JSON' });
+    }
+    if (json.model === QWEN3_TTS_MODEL) {
+      return await handleQwen3Tts(req, res, json, kind);
     }
     if (json.model !== 'qwen3-asr-flash') {
       return sendJson(res, 400, { code: 'InvalidParameter', message: 'model is not supported' });
@@ -421,6 +546,446 @@ export async function startMockCloud({ port = 0 } = {}) {
       },
       usage: { seconds: 1, input_tokens: 24, output_tokens: 12, total_tokens: 36 }
     });
+  }
+
+  // -------------------------------------------------------------- DashScope customization
+
+  async function handleAliCustomization(req, res, pathname) {
+    const { raw, json } = await readJson(req);
+    const body = json === undefined ? raw : json;
+    record('ali', pathname, req.headers, body);
+
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, { code: 'InvalidParameter', message: 'Method not allowed' });
+    }
+    const key = bearerKey(req.headers);
+    if (!key) {
+      return sendJson(res, 401, { code: 'InvalidApiKey', message: 'Invalid API-key provided.' });
+    }
+    const kind = keyKind(key);
+    if (kind === 'mock-bad') {
+      return sendJson(res, 401, { code: 'InvalidApiKey', message: 'Invalid API-key provided.' });
+    }
+    if (kind === 'mock-poor') {
+      return sendJson(res, 402, {
+        code: 'Arrearage',
+        message: 'Access denied, please make sure your account is in good standing.'
+      });
+    }
+    if (kind === 'mock-busy') {
+      return sendJson(res, 429, {
+        code: 'Throttling.RateQuota',
+        message: 'Requests rate limit exceeded, please try again later.'
+      });
+    }
+    if (json === undefined || !json || typeof json !== 'object') {
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'Request body is not valid JSON' });
+    }
+    if (json.model !== 'voice-enrollment') {
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'model is not supported' });
+    }
+    const input = json.input && typeof json.input === 'object' ? json.input : {};
+    const action = input.action;
+    if (action === 'list_voice') {
+      return sendJson(res, 200, {
+        request_id: 'ali-mock-' + randomUUID().slice(0, 8),
+        output: { voice_list: [] },
+        usage: {}
+      });
+    }
+    if (action === 'create_voice') {
+      // Voice design: target_model + voice_prompt + preview_text.
+      if (typeof input.voice_prompt === 'string') {
+        const target = typeof input.target_model === 'string' ? input.target_model : '';
+        if (!ALI_DESIGN_TARGETS.has(target)) {
+          return sendJson(res, 400, {
+            code: 'InvalidParameter',
+            message: 'target_model is not supported'
+          });
+        }
+        const prompt = input.voice_prompt.trim();
+        if (!prompt || prompt.length > 500) {
+          return sendJson(res, 400, {
+            code: 'InvalidParameter',
+            message: 'voice_prompt must be 1-500 characters'
+          });
+        }
+        const preview = typeof input.preview_text === 'string' ? input.preview_text.trim() : '';
+        if (preview.length < 15 || preview.length > 200) {
+          return sendJson(res, 400, {
+            code: 'InvalidParameter',
+            message: 'preview_text must be 15-200 characters'
+          });
+        }
+        if (input.prefix !== undefined && input.prefix !== '') {
+          if (typeof input.prefix !== 'string' || !/^[A-Za-z0-9]{1,10}$/.test(input.prefix)) {
+            return sendJson(res, 400, {
+              code: 'InvalidParameter',
+              message: 'prefix must be letters/digits, at most 10 characters'
+            });
+          }
+        }
+        const hints = input.language_hints;
+        if (hints !== undefined) {
+          if (
+            !Array.isArray(hints) ||
+            hints.some((h) => h !== 'zh' && h !== 'en') ||
+            hints.length === 0
+          ) {
+            return sendJson(res, 400, {
+              code: 'InvalidParameter',
+              message: 'language_hints only supports zh and en'
+            });
+          }
+        }
+        const params = json.parameters && typeof json.parameters === 'object' ? json.parameters : {};
+        const rate = params.sample_rate === undefined ? 24000 : Number(params.sample_rate);
+        if (!ALI_DESIGN_SAMPLE_RATES.has(rate)) {
+          return sendJson(res, 400, {
+            code: 'InvalidParameter',
+            message: 'sample_rate must be 16000, 24000 or 48000'
+          });
+        }
+        const format = params.response_format === undefined ? 'wav' : params.response_format;
+        if (!ALI_DESIGN_FORMATS.has(format)) {
+          return sendJson(res, 400, {
+            code: 'InvalidParameter',
+            message: 'response_format must be wav, pcm or mp3'
+          });
+        }
+        if (kind === 'mock-slow') {
+          await sleep(60000, res);
+          if (closed || res.destroyed) return;
+        }
+        const prefix =
+          typeof input.prefix === 'string' && input.prefix
+            ? input.prefix
+            : randomUUID().replace(/-/g, '').slice(0, 8);
+        const voiceId = `design_${prefix}_${randomUUID().slice(0, 8)}`;
+        const pcm = sinePcm(0.2, rate);
+        const previewBytes = format === 'wav' ? wavBytes(pcm, rate) : pcm;
+        const status = kind === 'mock-deploying' ? 'DEPLOYING' : 'OK';
+        return sendJson(res, 200, {
+          request_id: 'ali-design-mock-' + randomUUID().slice(0, 8),
+          output: {
+            voice_id: voiceId,
+            target_model: target,
+            status,
+            preview_audio: {
+              data: previewBytes.toString('base64'),
+              sample_rate: rate,
+              response_format: format
+            }
+          },
+          usage: {}
+        });
+      }
+      // Voice clone: audio payload + target_model.
+      if (typeof input.audio === 'string' && input.audio) {
+        const target = typeof input.target_model === 'string' ? input.target_model : '';
+        if (!ALI_CLONE_TARGETS.has(target)) {
+          return sendJson(res, 400, {
+            code: 'InvalidParameter',
+            message: 'target_model is not supported'
+          });
+        }
+        const prefix =
+          typeof input.prefix === 'string' && input.prefix
+            ? input.prefix
+            : randomUUID().replace(/-/g, '').slice(0, 8);
+        return sendJson(res, 200, {
+          request_id: 'ali-clone-mock-' + randomUUID().slice(0, 8),
+          output: { voice_id: `clone_${prefix}_${randomUUID().slice(0, 8)}`, status: 'OK' },
+          usage: {}
+        });
+      }
+      return sendJson(res, 400, { code: 'InvalidParameter', message: 'audio or voice_prompt is required' });
+    }
+    return sendJson(res, 400, { code: 'InvalidParameter', message: 'action is not supported' });
+  }
+
+  // -------------------------------------------------------------- MiniMax
+
+  function checkMinimaxAuth(req, res) {
+    const key = bearerKey(req.headers);
+    if (!key) {
+      sendJson(res, 401, minimaxErrorBody(1004, 'invalid api key'));
+      return null;
+    }
+    const kind = keyKind(key);
+    if (kind === 'mock-bad') {
+      sendJson(res, 401, minimaxErrorBody(1004, 'invalid api key'));
+      return null;
+    }
+    if (kind === 'mock-poor') {
+      sendJson(res, 402, minimaxErrorBody(1008, 'insufficient balance'));
+      return null;
+    }
+    if (kind === 'mock-busy') {
+      sendJson(res, 429, minimaxErrorBody(1002, 'rate limit exceeded'));
+      return null;
+    }
+    return { key, kind };
+  }
+
+  function validateMinimaxBody(json) {
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      return { error: 'request body is not valid JSON object' };
+    }
+    const model = typeof json.model === 'string' ? json.model.trim() : '';
+    const text = typeof json.text === 'string' ? json.text : '';
+    if (!model) return { error: 'model is required' };
+    if (!text) return { error: 'text is required' };
+    const voice = json.voice_setting;
+    const voiceId = voice && typeof voice === 'object' && typeof voice.voice_id === 'string'
+      ? voice.voice_id.trim()
+      : '';
+    if (!voiceId) return { error: 'voice_setting.voice_id is required' };
+    const audio = json.audio_setting;
+    const rate = audio && typeof audio === 'object' ? Number(audio.sample_rate) : Number.NaN;
+    if (!MINIMAX_SAMPLE_RATES.has(rate)) {
+      return { error: 'audio_setting.sample_rate is not supported' };
+    }
+    return { model, text, rate };
+  }
+
+  async function handleMinimaxDesign(req, res, pathname) {
+    const { raw, json } = await readJson(req);
+    const body = json === undefined ? raw : json;
+    record('minimax', pathname, req.headers, body);
+
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, minimaxErrorBody(2011, 'Method not allowed'));
+    }
+    const auth = checkMinimaxAuth(req, res);
+    if (!auth) return;
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      return sendJson(res, 400, minimaxErrorBody(2011, 'request body must be a JSON object'));
+    }
+    const prompt = typeof json.prompt === 'string' ? json.prompt.trim() : '';
+    if (!prompt || prompt.length > 500) {
+      return sendJson(res, 400, minimaxErrorBody(2011, 'prompt must be 1-500 characters'));
+    }
+    const previewText = typeof json.preview_text === 'string' ? json.preview_text.trim() : '';
+    if (!previewText || previewText.length > 500) {
+      return sendJson(res, 400, minimaxErrorBody(2011, 'preview_text must be 1-500 characters'));
+    }
+    if (auth.kind === 'mock-slow') {
+      await sleep(60000, res);
+      if (closed || res.destroyed) return;
+    }
+    const traceId = 'mm-design-mock-' + randomUUID().slice(0, 8);
+    const voiceId = 'mm_design_' + randomUUID().replace(/-/g, '').slice(0, 12);
+    const pcm = sinePcm(0.2, 24000);
+    const trialAudio = auth.kind === 'mock-silent'
+      ? ''
+      : wavBytes(pcm, 24000).toString('hex');
+    return sendJson(res, 200, {
+      voice_id: voiceId,
+      trial_audio: trialAudio,
+      trace_id: traceId,
+      base_resp: { status_code: 0, status_msg: 'success' }
+    });
+  }
+
+  async function handleMinimaxSync(req, res, pathname) {
+    const { raw, json } = await readJson(req);
+    const body = json === undefined ? raw : json;
+    record('minimax', pathname, req.headers, body);
+
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, minimaxErrorBody(2011, 'Method not allowed'));
+    }
+    const auth = checkMinimaxAuth(req, res);
+    if (!auth) return;
+    const parsed = validateMinimaxBody(json);
+    if (parsed.error) return sendJson(res, 400, minimaxErrorBody(2011, parsed.error));
+
+    if (auth.kind === 'mock-slow') {
+      await sleep(60000, res);
+      if (closed || res.destroyed) return;
+    }
+
+    const traceId = 'mm-sync-mock-' + randomUUID().slice(0, 8);
+    const chars = Array.from(parsed.text).length;
+    const seconds = Math.min(0.05 * chars, 3);
+    const pcm = auth.kind === 'mock-silent' ? Buffer.alloc(0) : sinePcm(seconds, parsed.rate);
+    const parts = splitPcm(pcm, 2);
+    const subtitles =
+      json.subtitle_enable === true && auth.kind !== 'mock-noalign'
+        ? minimaxSubtitles(parsed.text, seconds)
+        : null;
+
+    if (!closed && !res.destroyed) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'trace-id': traceId
+      });
+    }
+    for (let i = 0; i < parts.length; i++) {
+      if (closed || res.destroyed) return;
+      const last = i === parts.length - 1;
+      if (auth.kind === 'mock-trunc' && last) {
+        res.end();
+        return;
+      }
+      const data = {
+        audio: parts[i].toString('hex'),
+        status: last ? 2 : 1
+      };
+      if (last && subtitles) data.subtitles = subtitles;
+      res.write(`data: ${JSON.stringify({
+        data,
+        trace_id: traceId,
+        extra_info: { sample_rate: parsed.rate }
+      })}\n\n`);
+      if (i === 0 && auth.kind === 'mock-drop') {
+        await sleep(2, res);
+        if (!closed && !res.destroyed) res.destroy();
+        return;
+      }
+      await sleep(1, res);
+    }
+    if (!closed && !res.destroyed) res.end();
+  }
+
+  async function handleMinimaxAsyncCreate(req, res, pathname, url) {
+    const { raw, json } = await readJson(req);
+    const body = json === undefined ? raw : json;
+    record('minimax', pathname, req.headers, body);
+
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, minimaxErrorBody(2011, 'Method not allowed'));
+    }
+    const auth = checkMinimaxAuth(req, res);
+    if (!auth) return;
+    const parsed = validateMinimaxBody(json);
+    if (parsed.error) return sendJson(res, 400, minimaxErrorBody(2011, parsed.error));
+
+    if (auth.kind === 'mock-slow') {
+      await sleep(60000, res);
+      if (closed || res.destroyed) return;
+    }
+
+    const taskId = 'mm-async-mock-' + randomUUID().replace(/-/g, '').slice(0, 12);
+    const fileId = 'f-' + randomUUID().replace(/-/g, '').slice(0, 12);
+    const traceId = 'mm-async-mock-' + randomUUID().slice(0, 8);
+    minimaxAsyncTasks.set(taskId, {
+      text: parsed.text,
+      rate: parsed.rate,
+      subtitleEnable: json.subtitle_enable === true,
+      kind: auth.kind,
+      polls: 0,
+      fileId,
+      traceId,
+      groupId: url.searchParams.get('GroupId') || ''
+    });
+    return sendJson(res, 200, {
+      task_id: taskId,
+      task_status: 'Processing',
+      trace_id: traceId,
+      base_resp: { status_code: 0, status_msg: 'success' }
+    });
+  }
+
+  async function handleMinimaxQuery(req, res, pathname, url) {
+    record('minimax', pathname, req.headers, null);
+    if (req.method !== 'GET') {
+      return sendJson(res, 405, minimaxErrorBody(2011, 'Method not allowed'));
+    }
+    const auth = checkMinimaxAuth(req, res);
+    if (!auth) return;
+    const taskId = url.searchParams.get('task_id') || '';
+    if (!taskId) return sendJson(res, 400, minimaxErrorBody(2011, 'task_id is required'));
+    const task = minimaxAsyncTasks.get(taskId);
+    if (!task) return sendJson(res, 404, minimaxErrorBody(2015, 'task not found'));
+
+    const processing = {
+      task_id: taskId,
+      status: 'Processing',
+      task_status: 'Processing',
+      trace_id: task.traceId,
+      base_resp: { status_code: 0, status_msg: 'success' }
+    };
+    if (task.kind === 'mock-async-pending') return sendJson(res, 200, processing);
+    if (task.kind === 'mock-async-poll-error') {
+      return sendJson(res, 500, minimaxErrorBody(1010, 'mock query error'));
+    }
+    if (task.kind === 'mock-async-fail') {
+      return sendJson(res, 200, {
+        task_id: taskId,
+        status: 'Failed',
+        task_status: 'Failed',
+        status_msg: 'mock async task failed',
+        trace_id: task.traceId,
+        base_resp: { status_code: 0, status_msg: 'success' }
+      });
+    }
+
+    task.polls += 1;
+    if (task.polls < 2) return sendJson(res, 200, processing);
+
+    const chars = Array.from(task.text).length;
+    const seconds = Math.min(0.05 * chars, 3);
+    if (!minimaxAsyncFiles.has(task.fileId)) {
+      const pcm = sinePcm(seconds, task.rate);
+      minimaxAsyncFiles.set(task.fileId, { buf: wavBytes(pcm, task.rate), rate: task.rate });
+    }
+    const filePath = task.kind === 'mock-async-download-fail'
+      ? `${MINIMAX_DOWNLOAD_PREFIX}fail-${task.fileId}.wav`
+      : `${MINIMAX_DOWNLOAD_PREFIX}${task.fileId}.wav`;
+    const response = {
+      task_id: taskId,
+      status: 'Success',
+      task_status: 'Success',
+      file_id: task.fileId,
+      file_url: requestOrigin(req) + filePath,
+      trace_id: task.traceId,
+      base_resp: { status_code: 0, status_msg: 'success' }
+    };
+    if (task.subtitleEnable && task.kind !== 'mock-noalign') {
+      const subtitles = minimaxSubtitles(task.text, seconds);
+      if (subtitles.length) response.subtitles = subtitles;
+    }
+    return sendJson(res, 200, response);
+  }
+
+  async function handleMinimaxRetrieve(req, res, pathname, url) {
+    record('minimax', pathname, req.headers, null);
+    if (req.method !== 'GET') {
+      return sendJson(res, 405, minimaxErrorBody(2011, 'Method not allowed'));
+    }
+    const auth = checkMinimaxAuth(req, res);
+    if (!auth) return;
+    const fileId = url.searchParams.get('file_id') || '';
+    if (!fileId || !minimaxAsyncFiles.has(fileId)) {
+      return sendJson(res, 404, minimaxErrorBody(2015, 'file not found'));
+    }
+    return sendJson(res, 200, {
+      file: {
+        file_id: fileId,
+        file_url: `${requestOrigin(req)}${MINIMAX_DOWNLOAD_PREFIX}${fileId}.wav`
+      },
+      base_resp: { status_code: 0, status_msg: 'success' }
+    });
+  }
+
+  async function handleMinimaxDownload(req, res, pathname) {
+    record('minimax', pathname, req.headers, null);
+    if (req.method !== 'GET') {
+      return sendBytes(res, 405, 'text/plain; charset=utf-8', Buffer.from('Method not allowed'));
+    }
+    const rawId = decodeURIComponent(pathname.slice(MINIMAX_DOWNLOAD_PREFIX.length));
+    const id = rawId.endsWith('.wav') ? rawId.slice(0, -4) : rawId;
+    if (id.startsWith('fail-')) {
+      return sendBytes(res, 500, 'text/plain; charset=utf-8', Buffer.from('mock download failed'));
+    }
+    const file = minimaxAsyncFiles.get(id);
+    if (!file) {
+      return sendBytes(res, 404, 'text/plain; charset=utf-8', Buffer.from('file not found'));
+    }
+    return sendBytes(res, 200, 'audio/wav', file.buf);
   }
 
   // -------------------------------------------------------------- Volcengine
@@ -530,6 +1095,17 @@ export async function startMockCloud({ port = 0 } = {}) {
       }
     }
 
+    if (json.enable_subtitle === true && kind !== 'mock-noalign') {
+      const charsArr = Array.from(source);
+      const unit = charsArr.length > 0 ? seconds / charsArr.length : 0;
+      const words = charsArr.map((ch, i) => ({
+        word: ch,
+        startTime: i * unit,
+        endTime: (i + 1) * unit
+      }));
+      await write(JSON.stringify({ event: 'alignment', text: source, words, phonemes: [] }) + '\n');
+    }
+
     await write(JSON.stringify({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' }) + '\n');
     if (!closed && !res.destroyed) res.end();
   }
@@ -551,6 +1127,29 @@ export async function startMockCloud({ port = 0 } = {}) {
 
       if (pathname === ASR_PATH) {
         return await handleAsr(req, res, pathname);
+      }
+
+      if (pathname === MINIMAX_DESIGN_PATH) {
+        return await handleMinimaxDesign(req, res, pathname);
+      }
+      if (pathname === MINIMAX_SYNC_PATH) {
+        return await handleMinimaxSync(req, res, pathname);
+      }
+      if (pathname === MINIMAX_ASYNC_PATH) {
+        return await handleMinimaxAsyncCreate(req, res, pathname, url);
+      }
+      if (pathname === MINIMAX_QUERY_PATH) {
+        return await handleMinimaxQuery(req, res, pathname, url);
+      }
+      if (pathname === MINIMAX_RETRIEVE_PATH) {
+        return await handleMinimaxRetrieve(req, res, pathname, url);
+      }
+      if (pathname.startsWith(MINIMAX_DOWNLOAD_PREFIX)) {
+        return await handleMinimaxDownload(req, res, pathname);
+      }
+
+      if (pathname === ALI_CUSTOMIZATION_PATH) {
+        return await handleAliCustomization(req, res, pathname);
       }
 
       const volc = /^\/api\/v3\/text-to-speech\/([^/]+)\/streaming$/.exec(pathname);
@@ -582,6 +1181,7 @@ export async function startMockCloud({ port = 0 } = {}) {
     let continueCount = 0;
     let sentenceIndex = 0;
     let totalChars = 0;
+    let cumulativeMs = 0;
     let failed = false;
     let finished = false;
     let slowPending = false;
@@ -746,7 +1346,21 @@ export async function startMockCloud({ port = 0 } = {}) {
           event: 'result-generated',
           attributes: { 'x-dashscope-inner-response-type': 'ws' }
         });
-        const sentence = () => ({ index, words: [] });
+        const rate = Number(runParams && runParams.sample_rate) || 24000;
+        const seconds = Math.min(0.05 * chars, 3);
+        const durationMs = Math.round(seconds * 1000);
+        const charsArr = Array.from(text);
+        const words = runParams.word_timestamp_enabled === true && kind !== 'mock-noalign'
+          ? charsArr.map((ch, i) => ({
+              text: ch,
+              begin_index: i,
+              end_index: i + 1,
+              begin_time: cumulativeMs + Math.round((i * durationMs) / Math.max(1, charsArr.length)),
+              end_time: cumulativeMs + Math.round(((i + 1) * durationMs) / Math.max(1, charsArr.length))
+            }))
+          : [];
+        cumulativeMs += durationMs;
+        const sentence = () => ({ index, words });
 
         send({
           header: resultHeader(),
@@ -765,8 +1379,7 @@ export async function startMockCloud({ port = 0 } = {}) {
           payload: { output: { sentence: sentence(), type: 'sentence-synthesis' } }
         });
 
-        const rate = Number(runParams && runParams.sample_rate) || 24000;
-        const pcm = sinePcm(Math.min(0.05 * chars, 3), rate);
+        const pcm = sinePcm(seconds, rate);
         sendBinary(pcm);
 
         send({
@@ -927,8 +1540,13 @@ export async function startMockCloud({ port = 0 } = {}) {
     base: origin,
     volcBase: origin,
     deepseekBase: origin,
+    minimaxBase: origin,
+    minimaxSyncUrl: `${origin}${MINIMAX_SYNC_PATH}`,
+    minimaxAsyncUrl: `${origin}${MINIMAX_ASYNC_PATH}`,
     dashscopeWs: `ws://127.0.0.1:${actualPort}${ALI_WS_PATH}`,
+    dashscopeHttp: `${origin}${ALI_CUSTOMIZATION_PATH}`,
     asrUrl: `${origin}${ASR_PATH}`,
+    qwen3Url: `${origin}${ASR_PATH}`,
     requests,
     close
   };

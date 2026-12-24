@@ -12,7 +12,16 @@
         "clone": true,
         "vc": false,
         "instruct": false,
-        "ssml": false
+        "ssml": false,
+        "voice_design": false,
+        "long_text": false,
+        "subtitle": true
+      },
+      "experimental": [],
+      "verification": {
+        "version": "doubao-seed-tts-3.0",
+        "checked_at": "2026-12-25",
+        "method": "contract-audit"
       }
     },
     {
@@ -25,7 +34,16 @@
         "clone": true,
         "vc": false,
         "instruct": true,
-        "ssml": true
+        "ssml": true,
+        "voice_design": true,
+        "long_text": false,
+        "subtitle": true
+      },
+      "experimental": [],
+      "verification": {
+        "version": "qwen-audio-3.0-tts-flash",
+        "checked_at": "2026-12-25",
+        "method": "contract-audit"
       }
     },
     {
@@ -38,7 +56,17 @@
         "clone": true,
         "vc": false,
         "instruct": false,
-        "ssml": false
+        "ssml": false,
+        "voice_design": true,
+        "long_text": true,
+        "subtitle": true,
+        "emotion_text": true
+      },
+      "experimental": [],
+      "verification": {
+        "version": "speech-02-hd",
+        "checked_at": "2026-12-25",
+        "method": "contract-audit"
       }
     }
   ],
@@ -125,6 +153,10 @@
         "duration_factor": false,
         "cross_lingual": true,
         "pronunciation_control": true,
+        "pronunciation_scripts": [
+          "pinyin",
+          "cmu"
+        ],
         "params": [
           "speed",
           "seed",
@@ -136,7 +168,8 @@
           "max_ratio",
           "min_ratio",
           "text_frontend"
-        ]
+        ],
+        "dual_stream": false
       },
       "param_schema": [],
       "assets": {
@@ -178,6 +211,15 @@
             "size_label": "约 2.7 GB"
           }
         ]
+      },
+      "experimental": [
+        "dual_stream"
+      ],
+      "dialects": [],
+      "verification": {
+        "version": "FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
+        "checked_at": "2026-12-25",
+        "method": "source-audit"
       }
     },
     {
@@ -200,7 +242,6 @@
         "zh",
         "en",
         "ja",
-        "yue",
         "es",
         "ar"
       ],
@@ -220,10 +261,6 @@
         {
           "value": "ja",
           "label": "日语"
-        },
-        {
-          "value": "yue",
-          "label": "粤语"
         },
         {
           "value": "es",
@@ -250,6 +287,11 @@
         "emotion_audio": true,
         "duration_factor": true,
         "pronunciation_control": true,
+        "pronunciation_scripts": [
+          "pinyin",
+          "cmu",
+          "kana"
+        ],
         "params": [
           "seed",
           "lang",
@@ -260,10 +302,12 @@
           "use_emo_text",
           "emo_text",
           "max_text_tokens_per_segment",
-          "interval_silence"
+          "interval_silence",
+          "text_frontend"
         ],
         "vllm": false,
-        "vllm_external": true
+        "vllm_external": true,
+        "vllm_mode": true
       },
       "param_schema": [
         {
@@ -411,6 +455,25 @@
           "type": "switch",
           "source": "synth",
           "default": true
+        },
+        {
+          "key": "inferenceMode",
+          "label": "推理模式",
+          "type": "select",
+          "apiKey": "inference_mode",
+          "default": "default",
+          "options": [
+            {
+              "value": "default",
+              "label": "默认推理"
+            },
+            {
+              "value": "vllm",
+              "label": "vLLM 模式（实验性）"
+            }
+          ],
+          "experimental": true,
+          "costHint": "需要已安装且兼容的 vLLM，首次加载较慢；不可用时自动回退默认推理"
         }
       ],
       "summary_fields": [
@@ -518,8 +581,22 @@
             "from": "p.text_frontend",
             "default": true,
             "type": "bool"
+          },
+          "inference_mode": {
+            "from": "p.inference_mode",
+            "default": "default"
           }
         }
+      },
+      "experimental": [
+        "vllm_external",
+        "vllm_mode"
+      ],
+      "dialects": [],
+      "verification": {
+        "version": "IndexTeam/IndexTTS-2.5@39207d9",
+        "checked_at": "2026-12-25",
+        "method": "source-audit"
       }
     },
     {
@@ -587,7 +664,7 @@
       "requires_prompt_text": true,
       "prompt_min_seconds": 3,
       "prompt_max_seconds": 10,
-      "prompt_auto_trim": true,
+      "prompt_auto_trim": false,
       "capabilities": {
         "clone": true,
         "vc": false,
@@ -615,7 +692,8 @@
           "aux_ref_audio_paths"
         ],
         "custom_weights": true,
-        "fine_tune": true
+        "fine_tune": true,
+        "experimental_perf": true
       },
       "param_schema": [
         {
@@ -694,6 +772,10 @@
             {
               "value": "cut3",
               "label": "中文句号"
+            },
+            {
+              "value": "cut4",
+              "label": "英文句号"
             },
             {
               "value": "cut5",
@@ -811,6 +893,56 @@
           "default": "v5dev",
           "optionsFrom": "variants",
           "summary_label": "模型"
+        },
+        {
+          "key": "parallelInfer",
+          "label": "并行推理",
+          "type": "switch",
+          "apiKey": "parallel_infer",
+          "default": false,
+          "experimental": true,
+          "costHint": "多线程并行，可能增加显存占用"
+        },
+        {
+          "key": "useCudaGraph",
+          "label": "CUDA Graph",
+          "type": "switch",
+          "apiKey": "use_cuda_graph",
+          "default": false,
+          "experimental": true,
+          "costHint": "首次推理较慢，可能增加显存占用"
+        },
+        {
+          "key": "useFlashAttention",
+          "label": "Flash Attention",
+          "type": "switch",
+          "apiKey": "use_flash_attention",
+          "default": false,
+          "experimental": true,
+          "costHint": "需要兼容的 CUDA 环境"
+        },
+        {
+          "key": "cacheDit",
+          "label": "Cache-DiT",
+          "type": "select",
+          "apiKey": "cache_dit",
+          "default": "off",
+          "options": [
+            {
+              "value": "off",
+              "label": "关闭"
+            },
+            {
+              "value": "fast",
+              "label": "快速"
+            },
+            {
+              "value": "slow",
+              "label": "慢速"
+            }
+          ],
+          "experimental": true,
+          "costHint": "加速采样，可能影响音质"
         }
       ],
       "summary_fields": [
@@ -925,8 +1057,36 @@
           "aux_ref_audio_paths": {
             "from": "p.aux_ref_audio_paths",
             "default": []
+          },
+          "parallel_infer": {
+            "from": "p.parallel_infer",
+            "default": false,
+            "type": "bool"
+          },
+          "use_cuda_graph": {
+            "from": "p.use_cuda_graph",
+            "default": false,
+            "type": "bool"
+          },
+          "use_flash_attention": {
+            "from": "p.use_flash_attention",
+            "default": false,
+            "type": "bool"
+          },
+          "cache_dit": {
+            "from": "p.cache_dit",
+            "default": "off"
           }
         }
+      },
+      "experimental": [
+        "experimental_perf"
+      ],
+      "dialects": [],
+      "verification": {
+        "version": "lj1995/GPT-SoVITS@8f88575",
+        "checked_at": "2026-12-25",
+        "method": "source-audit"
       }
     },
     {
@@ -950,10 +1110,32 @@
         "en",
         "ja",
         "ko",
-        "yue",
         "es",
         "fr",
-        "de"
+        "de",
+        "it",
+        "pt",
+        "ru",
+        "ar",
+        "nl",
+        "pl",
+        "tr",
+        "vi",
+        "th",
+        "id",
+        "ms",
+        "hi",
+        "he",
+        "el",
+        "da",
+        "fi",
+        "no",
+        "sv",
+        "sw",
+        "my",
+        "km",
+        "lo",
+        "tl"
       ],
       "language_options": [
         {
@@ -977,10 +1159,6 @@
           "label": "韩语"
         },
         {
-          "value": "yue",
-          "label": "粤语"
-        },
-        {
           "value": "es",
           "label": "西班牙语"
         },
@@ -991,6 +1169,98 @@
         {
           "value": "de",
           "label": "德语"
+        },
+        {
+          "value": "it",
+          "label": "意大利语"
+        },
+        {
+          "value": "pt",
+          "label": "葡萄牙语"
+        },
+        {
+          "value": "ru",
+          "label": "俄语"
+        },
+        {
+          "value": "ar",
+          "label": "阿拉伯语"
+        },
+        {
+          "value": "nl",
+          "label": "荷兰语"
+        },
+        {
+          "value": "pl",
+          "label": "波兰语"
+        },
+        {
+          "value": "tr",
+          "label": "土耳其语"
+        },
+        {
+          "value": "vi",
+          "label": "越南语"
+        },
+        {
+          "value": "th",
+          "label": "泰语"
+        },
+        {
+          "value": "id",
+          "label": "印尼语"
+        },
+        {
+          "value": "ms",
+          "label": "马来语"
+        },
+        {
+          "value": "hi",
+          "label": "印地语"
+        },
+        {
+          "value": "he",
+          "label": "希伯来语"
+        },
+        {
+          "value": "el",
+          "label": "希腊语"
+        },
+        {
+          "value": "da",
+          "label": "丹麦语"
+        },
+        {
+          "value": "fi",
+          "label": "芬兰语"
+        },
+        {
+          "value": "no",
+          "label": "挪威语"
+        },
+        {
+          "value": "sv",
+          "label": "瑞典语"
+        },
+        {
+          "value": "sw",
+          "label": "斯瓦希里语"
+        },
+        {
+          "value": "my",
+          "label": "缅甸语"
+        },
+        {
+          "value": "km",
+          "label": "高棉语"
+        },
+        {
+          "value": "lo",
+          "label": "老挝语"
+        },
+        {
+          "value": "tl",
+          "label": "菲律宾语"
         }
       ],
       "variants": [],
@@ -1012,7 +1282,7 @@
         "control": true,
         "normalize": true,
         "retry_badcase": true,
-        "denoise": false,
+        "denoise": true,
         "streaming": false,
         "params": [
           "mode",
@@ -1021,10 +1291,12 @@
           "retry_badcase",
           "seed",
           "cfg_value",
-          "inference_timesteps"
+          "inference_timesteps",
+          "load_denoiser"
         ],
         "lora_weights": true,
-        "fine_tune": false
+        "fine_tune": false,
+        "load_denoiser": true
       },
       "param_schema": [
         {
@@ -1077,7 +1349,8 @@
           "step": 0.05,
           "default": 2,
           "format": "fixed2",
-          "summary_label": "CFG"
+          "summary_label": "CFG",
+          "vramHint": "仅影响采样过程，不额外常驻显存"
         },
         {
           "key": "inferenceTimesteps",
@@ -1088,7 +1361,8 @@
           "max": 30,
           "step": 1,
           "default": 10,
-          "summary_label": "步数"
+          "summary_label": "步数",
+          "costHint": "步数越高耗时越长，峰值显存变化较小"
         },
         {
           "key": "normalize",
@@ -1110,6 +1384,17 @@
           "type": "seed",
           "source": "synth",
           "default": null
+        },
+        {
+          "key": "loadDenoiser",
+          "label": "启用降噪器",
+          "type": "switch",
+          "apiKey": "load_denoiser",
+          "default": false,
+          "experimental": true,
+          "restartRequired": true,
+          "costHint": "加载降噪模型会增加显存占用，切换后需重启推理服务",
+          "vramHint": "约 +1 GB 显存"
         }
       ],
       "summary_fields": [
@@ -1185,8 +1470,59 @@
             "from": "p.retry_badcase",
             "default": true,
             "type": "bool"
+          },
+          "load_denoiser": {
+            "from": "p.load_denoiser",
+            "default": false,
+            "type": "bool"
           }
         }
+      },
+      "experimental": [
+        "load_denoiser"
+      ],
+      "dialects": [
+        {
+          "value": "sichuan",
+          "label": "四川话"
+        },
+        {
+          "value": "yue",
+          "label": "粤语"
+        },
+        {
+          "value": "wu",
+          "label": "吴语"
+        },
+        {
+          "value": "northeast",
+          "label": "东北话"
+        },
+        {
+          "value": "henan",
+          "label": "河南话"
+        },
+        {
+          "value": "shaanxi",
+          "label": "陕西话"
+        },
+        {
+          "value": "shandong",
+          "label": "山东话"
+        },
+        {
+          "value": "tianjin",
+          "label": "天津话"
+        },
+        {
+          "value": "minnan",
+          "label": "闽南话"
+        }
+      ],
+      "verification": {
+        "version": "OpenBMB/VoxCPM2@d5f1818",
+        "checked_at": "2026-12-25",
+        "method": "source-audit"
       }
     }
   ]

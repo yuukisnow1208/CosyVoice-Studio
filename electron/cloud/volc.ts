@@ -10,10 +10,12 @@
  * share one session_id. SSML is sent whole in the `ssml` field.
  */
 import { randomUUID } from 'node:crypto';
-import type { CloudTestResult, VolcParams } from './contract';
+import type { CloudTestResult, SentenceStamp, VolcParams } from './contract';
 import { CloudError } from './core';
 import type { SynthOutcome, TtsSink } from './core';
 import { tagsFor } from './markup';
+import { groupTimedWords } from './timeline';
+import type { TimedWord } from './timeline';
 
 export const VOLC_DEFAULT_BASE = 'https://voice.cn-beijing.volces.com';
 
@@ -90,6 +92,7 @@ export function buildVolcBody(
     voice_settings: voiceSettings(p),
     text_normalization: p.textNormalization,
     enable_markdown_filter: p.markdownFilter,
+    enable_subtitle: true,
     // SSML and the audio inline-tag mode are mutually exclusive.
     enable_inline_tag: p.ssml ? false : p.inlineTags,
     session_id: o.sessionId,
@@ -237,10 +240,18 @@ interface VolcErrorPayload {
   request_id?: string;
 }
 
+interface VolcAlignmentWord {
+  word?: unknown;
+  startTime?: unknown;
+  endTime?: unknown;
+}
+
 interface VolcEvent {
   event?: string;
   session_id?: string;
   audio?: string;
+  text?: unknown;
+  words?: unknown;
   is_final?: boolean;
   reason?: string;
   error?: VolcErrorPayload;
@@ -346,7 +357,22 @@ interface SegmentRequest {
   stallMs: number;
   signal: AbortSignal;
   onAudio: (pcm: Uint8Array) => void;
+  onAlignment: (text: string, words: TimedWord[]) => void;
   onFinal: () => void;
+}
+
+function parseVolcWords(raw: unknown): TimedWord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TimedWord[] = [];
+  for (const row of raw as VolcAlignmentWord[]) {
+    if (!row || typeof row !== 'object') continue;
+    const word = typeof row.word === 'string' ? row.word : '';
+    const start = typeof row.startTime === 'number' ? row.startTime : Number.NaN;
+    const end = typeof row.endTime === 'number' ? row.endTime : Number.NaN;
+    if (!word || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+    out.push({ word, start, end });
+  }
+  return out;
 }
 
 async function requestSegment(o: SegmentRequest): Promise<string | undefined> {
@@ -412,10 +438,13 @@ async function requestSegment(o: SegmentRequest): Promise<string | undefined> {
       } else if (ev.event === 'error') {
         if (ev.error?.request_id) requestId = ev.error.request_id;
         throw mapVolcError(0, ev.error ?? null, o.voiceId);
+      } else if (ev.event === 'alignment') {
+        const words = parseVolcWords(ev.words);
+        if (words.length) o.onAlignment(typeof ev.text === 'string' ? ev.text : '', words);
       } else if (ev.event === 'final') {
         final = true;
       }
-      // ready / alignment: nothing to forward
+      // ready: nothing to forward
     };
 
     try {
@@ -492,12 +521,15 @@ export async function volcSynthesize(o: {
   o.sink.start({ sampleRate: p.sampleRate, segments: segments.length });
 
   let requestId: string | undefined;
+  let emittedBytes = 0;
+  const timeline: SentenceStamp[] = [];
   for (let i = 0; i < segments.length; i++) {
     if (o.signal.aborted) throw new CloudError('cancelled', MSG_CANCELLED);
     const body = buildVolcBody(segments[i], p, {
       sessionId,
       last: i === segments.length - 1,
     });
+    const offsetSec = emittedBytes / 2 / p.sampleRate;
     const id = await requestSegment({
       apiKey: o.apiKey,
       voiceId: p.voiceId,
@@ -505,7 +537,16 @@ export async function volcSynthesize(o: {
       base,
       stallMs,
       signal: o.signal,
-      onAudio: (pcm) => o.sink.chunk(pcm),
+      onAudio: (pcm) => {
+        emittedBytes += pcm.byteLength;
+        o.sink.chunk(pcm);
+      },
+      onAlignment: (text, words) => {
+        const stamps = groupTimedWords(text, words, offsetSec, timeline.length);
+        if (!stamps.length) return;
+        timeline.push(...stamps);
+        o.sink.timeline?.([...timeline]);
+      },
       onFinal: () => o.sink.progress(i + 1, segments.length),
     });
     if (id && !requestId) requestId = id;

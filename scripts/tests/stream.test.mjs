@@ -54,6 +54,7 @@ function recorder() {
       ),
       onChunk: (pcm) => calls.push(['chunk', pcm]),
       onSentence: (done, total) => calls.push(['sentence', done, total]),
+      onTimeline: (list) => calls.push(['timeline', list]),
       onDone: (metrics) => calls.push(['done', metrics]),
       onError: (msg) => calls.push(['error', msg]),
     },
@@ -70,6 +71,7 @@ test('stale job events are ignored', async () => {
     f.emit({ jobId: 'job-b', type: 'start', sampleRate: 48000, segments: 9, ignoredTags: [] });
     f.emit({ jobId: 'job-b', type: 'chunk', pcm: new Uint8Array([1, 0]) });
     f.emit({ jobId: 'job-b', type: 'progress', done: 4, total: 9 });
+    f.emit({ jobId: 'job-b', type: 'timeline', timeline: [{ index: 0, text: 'x', start: 0, end: 1 }] });
     f.emit({ jobId: 'job-b', type: 'done', metrics: { firstMs: 1, totalMs: 1, durationSec: 1, chars: 1 } });
     f.emit({ jobId: 'job-b', type: 'error', code: 'server', message: 'boom' });
     await tick();
@@ -180,6 +182,25 @@ test('start passes ignoredTags through to onStart', async () => {
     });
     await tick();
     assert.deepEqual(rec.calls, [['start', 24000, 1, ['[bored]', '<strong>']]]);
+    run.cancel();
+    await run.promise;
+  });
+});
+
+test('timeline events reach onTimeline and empty timelines are skipped', async () => {
+  const f = fakeBridge();
+  await withWindow(f.bridge, async () => {
+    const rec = recorder();
+    const run = cloudStreamTts(req(), rec.handlers);
+    await tick();
+    const stamps = [
+      { index: 0, text: '你好。', start: 0, end: 0.4 },
+      { index: 1, text: '世界。', start: 0.5, end: 0.9 },
+    ];
+    f.emit({ jobId: 'j1', type: 'timeline', timeline: [] });
+    f.emit({ jobId: 'j1', type: 'timeline', timeline: stamps });
+    await tick();
+    assert.deepEqual(rec.calls, [['timeline', stamps]]);
     run.cancel();
     await run.promise;
   });

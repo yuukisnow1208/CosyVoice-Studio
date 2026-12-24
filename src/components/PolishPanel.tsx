@@ -5,10 +5,10 @@
 // no-scroll composer out of its card. Everything that changes the script goes
 // through the store's accept/discard/undo actions, so the stale-source rule and
 // the undo snapshot live in one place (src/cloud/polish.ts + src/store.ts).
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Sparkles, Square, X } from 'lucide-react';
 import { useStudio } from '../store';
-import { segmentsForPreview } from '../cloud/polish';
+import { polishDiff, segmentsForPreview } from '../cloud/polish';
 import { getPolishProfile } from '../../electron/cloud/profiles';
 import type { PolishDensity } from '../types';
 import { POLISH_EXTRA_MAX } from '../../electron/cloud/contract';
@@ -98,6 +98,24 @@ export function PolishPanel() {
   const [now, setNow] = useState(() => Date.now());
 
   const result = polish.result;
+  const diff = useMemo(() => result ? polishDiff(polish.source, result.text, polish.target, {
+    localEngine: polish.localEngine,
+    volcClosedSet: polish.closedSet,
+    dictionary: polish.dictionary,
+  }) : null, [result, polish.source, polish.target, polish.localEngine, polish.closedSet, polish.dictionary]);
+  const selectionKey = result ? `${polish.reqId}:${polish.source}` : '';
+  const [selection, setSelection] = useState<{ key: string; ids: string[] } | null>(null);
+  const defaultIds = diff ? diff.items.filter((item) => !item.locked).map((item) => item.id) : [];
+  const selectedIds = selection && selection.key === selectionKey ? selection.ids : defaultIds;
+  const selectedKey = selectedIds.join(',');
+  const effectiveDiff = useMemo(() => {
+    if (!result) return null;
+    return polishDiff(polish.source, result.text, polish.target, {
+      localEngine: polish.localEngine,
+      volcClosedSet: polish.closedSet,
+      dictionary: polish.dictionary,
+    }, selectedIds);
+  }, [result, polish.source, polish.target, polish.localEngine, polish.closedSet, polish.dictionary, selectedKey]);
   const running = polish.status === 'running';
   const bridge = cloudBridge();
   const cloudLoaded = cloud !== null;
@@ -158,7 +176,17 @@ export function PolishPanel() {
     if (result.removedTags.length > 0) {
       warnings.push(`已移除 ${result.removedTags.length} 个该引擎不支持的标记`);
     }
+    if (diff?.protectedTouched) {
+      warnings.push('已锁定受保护内容，不应用对发音标注、SSML 或词典词条的改动');
+    }
   }
+
+  const toggleDiff = (id: string) => {
+    const next = selectedIds.includes(id)
+      ? selectedIds.filter((x) => x !== id)
+      : [...selectedIds, id];
+    setSelection({ key: selectionKey, ids: next });
+  };
 
   const undoBar = polishUndo !== null && (
     <div className="polish-undo">
@@ -326,8 +354,55 @@ export function PolishPanel() {
 
           {polish.status === 'done' && result && (
             <div className="polish-done" role="status" aria-live="polite">
+              {diff && diff.items.length > 0 && (
+                <div className="polish-diffs" role="group" aria-label="逐处改动">
+                  <div className="polish-diff-head">
+                    <span className="polish-sug-head">逐处改动</span>
+                    <div className="polish-diff-tools">
+                      <button
+                        type="button"
+                        className="cs-text sm"
+                        onClick={() => setSelection({ key: selectionKey, ids: defaultIds })}
+                      >
+                        全选
+                      </button>
+                      <button
+                        type="button"
+                        className="cs-text sm"
+                        onClick={() => setSelection({ key: selectionKey, ids: [] })}
+                      >
+                        全不选
+                      </button>
+                    </div>
+                  </div>
+                  <div className="polish-diff-list">
+                    {diff.items.map((item) => (
+                      <label
+                        key={item.id}
+                        className={`polish-diff-item${item.locked ? ' locked' : ''}`}
+                        title={item.reason}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(item.id)}
+                          disabled={item.locked}
+                          onChange={() => toggleDiff(item.id)}
+                        />
+                        <span className="polish-diff-kind">
+                          {item.kind === 'replace' ? '替换' : item.kind === 'insert' ? '新增' : '删除'}
+                        </span>
+                        <span className="polish-diff-body">
+                          {item.before && <del className="polish-diff-before">{item.before}</del>}
+                          {item.after && <ins className="polish-diff-after">{item.after}</ins>}
+                        </span>
+                        {item.locked && <span className="polish-diff-lock">{item.reason || '受保护'}</span>}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="polish-preview" role="document" aria-label="润色结果预览">
-                {segmentsForPreview(result.text, polish.target, polish.closedSet, polish.localEngine)
+                {segmentsForPreview(effectiveDiff?.acceptedText ?? result.text, polish.target, polish.closedSet, polish.localEngine)
                   .map((seg, i) => (
                     seg.tag
                       ? <mark key={i} className={`polish-tag polish-tag-${seg.tag.kind}`} title={seg.tag.zh}>{seg.text}</mark>
@@ -370,7 +445,7 @@ export function PolishPanel() {
               )}
 
               <div className="polish-actions">
-                <button className="cs-tonal sm" onClick={() => acceptPolish(applySuggestions)}>采用</button>
+                <button className="cs-tonal sm" onClick={() => acceptPolish(applySuggestions, selectedIds)}>采用</button>
                 <button
                   className="cs-ghost sm"
                   disabled={!canRetry}

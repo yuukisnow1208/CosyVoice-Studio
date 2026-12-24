@@ -210,6 +210,7 @@ test('run-task parameters: exact parameters for a full params object', () => {
         volume: 60,
         rate: 1.2,
         pitch: 0.9,
+        word_timestamp_enabled: true,
         seed: 42,
         language_hints: ['zh-sh'],
         instruction: '用温柔的语气',
@@ -242,6 +243,7 @@ test('run-task parameters: optional fields omitted', () => {
         volume: 0,
         rate: 1,
         pitch: 1,
+        word_timestamp_enabled: true,
         enable_ssml: false,
         enable_markdown_filter: false,
       },
@@ -552,6 +554,87 @@ test('binary frames reach sink', { timeout: 8000 }, async () => {
   }
 });
 
+test('sentence-end word timestamps map to a sentence timeline', { timeout: 8000 }, async () => {
+  const events = [];
+  const sink = {
+    start() {},
+    chunk() {},
+    progress(done, total) {
+      events.push(['progress', done, total]);
+    },
+    timeline(stamps) {
+      events.push(['timeline', stamps]);
+    },
+  };
+
+  const srv = await startServer((ws) => {
+    consume(ws, (msg) => {
+      const action = msg.header?.action;
+      if (action === 'run-task') {
+        ws.send(taskStarted(msg.header.task_id, 'uuid-timeline'));
+      } else if (action === 'continue-task') {
+        ws.send(Buffer.from([1, 2]));
+        ws.send(
+          JSON.stringify({
+            header: { task_id: msg.header.task_id, event: 'result-generated' },
+            payload: {
+              output: {
+                type: 'sentence-end',
+                original_text: '你好，世界。',
+                sentence: {
+                  index: 0,
+                  words: [
+                    { text: '你', begin_time: 80, end_time: 240 },
+                    { text: '好', begin_time: 240, end_time: 320 },
+                    { text: '，', begin_time: 320, end_time: 400 },
+                    { text: '世', begin_time: 400, end_time: 560 },
+                    { text: '界', begin_time: 560, end_time: 720 },
+                    { text: '。', begin_time: 720, end_time: 800 },
+                  ],
+                },
+              },
+              usage: {},
+            },
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            header: { task_id: msg.header.task_id, event: 'result-generated' },
+            payload: {
+              output: {
+                type: 'sentence-end',
+                original_text: '空时间戳。',
+                sentence: { index: 1, words: [] },
+              },
+              usage: {},
+            },
+          }),
+        );
+      } else if (action === 'finish-task') {
+        ws.send(taskFinished(msg.header.task_id));
+      }
+    });
+  });
+
+  try {
+    await aliSynthesize({
+      apiKey: 'sk-test',
+      text: '你好，世界。',
+      params: baseParams(),
+      sink,
+      signal: new AbortController().signal,
+      url: srv.url,
+    });
+    assert.deepEqual(events, [
+      ['progress', 1, 0],
+      ['timeline', [{ index: 0, text: '你好，世界。', start: 0.08, end: 0.8 }]],
+      ['progress', 2, 0],
+    ]);
+  } finally {
+    await srv.close();
+  }
+});
+
 test('task-failed maps codes', { timeout: 20000 }, async () => {
   const cases = [
     ['InvalidApiKey', 'Invalid API-key provided.', 'auth', AUTH_MESSAGE],
@@ -725,6 +808,7 @@ test('aliTest success message', { timeout: 8000 }, async () => {
       volume: 50,
       rate: 1,
       pitch: 1,
+      word_timestamp_enabled: true,
       enable_ssml: false,
       enable_markdown_filter: false,
     });

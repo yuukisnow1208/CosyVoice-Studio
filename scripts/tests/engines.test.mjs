@@ -110,9 +110,15 @@ test('sanitizeVolcParams drops malformed rules and caps at 100', () => {
 test('sanitizeAliParams model voice fallback', () => {
   const def = engines.ALI_DEFAULTS;
 
-  const bad = engines.sanitizeAliParams({ model: 'nope', voice: 'longanfengyue_v3.1' });
-  assert.equal(bad.model, def.model);
-  assert.equal(bad.voice, def.voice);
+  // unknown explicit models are rejected, never silently substituted
+  assert.throws(
+    () => engines.sanitizeAliParams({ model: 'nope', voice: 'longanfengyue_v3.1' }),
+    /不支持的百炼模型：nope/,
+  );
+  const missing = engines.sanitizeAliParams({ voice: 'longanfengyue_v3.1' });
+  assert.equal(missing.model, def.model);
+  assert.equal(missing.voice, 'longanfengyue_v3.1');
+  assert.equal(engines.isSupportedAliModel('qwen3-tts-flash'), true);
 
   // known voice, but not offered by the chosen model -> that model's default
   const wrongModel = engines.sanitizeAliParams({ model: 'qwen-audio-3.0-tts-plus', voice: 'longanfengyue_v3.1' });

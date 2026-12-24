@@ -73,9 +73,15 @@ export function CloudExpression({ onInsert }: { onInsert(tag: string): void }) {
   // ids (not in the catalog) keep everything enabled.
   const aliVoice = isAli ? ALI_VOICES.find((v) => v.id === aliParams.voice) : undefined;
   const instructEnabled = isAli ? !aliVoice || aliVoice.instruct !== false : isVolc;
-  const defs = tagsFor(engine, { volcClosedSet: fidelityBoost });
+  const inlineEnabled = !isVolc || volcParams.inlineTags !== false;
+  const defs = tagsFor(engine, {
+    volcClosedSet: fidelityBoost,
+    inlineTags: isVolc ? inlineEnabled : undefined,
+  });
   const control = defs.filter((d) => d.kind === 'control');
   const sound = defs.filter((d) => d.kind === 'sound');
+  const allDefsCount = isVolc ? tagsFor(engine, { inlineTags: true }).length : defs.length;
+  const tagsDisabled = ssml || !inlineEnabled;
 
   return (
     <div className="synth-block">
@@ -108,14 +114,18 @@ export function CloudExpression({ onInsert }: { onInsert(tag: string): void }) {
             <p className="cloud-note">该音色不支持语气指令</p>
           )}
 
-          {ssml ? (
-            <p className="cloud-note">SSML 模式下不支持内联标签，插入的标记会在合成前移除。</p>
+          {tagsDisabled ? (
+            <p className="cloud-note">
+              {ssml
+                ? 'SSML 模式下不支持内联标签，插入的标记会在合成前移除。'
+                : '已关闭内联标签，插入的标记会在合成前移除。'}
+            </p>
           ) : (
             <>
               <TagRow label="语气" defs={control} onInsert={onInsert} />
               <TagRow label="声音" defs={sound} onInsert={onInsert} />
               {fidelityBoost && (
-                <p className="cloud-note">已开启音质优先：可用 36 个标签。关闭后可用全部 82 个</p>
+                <p className="cloud-note">已开启音质优先：可用 {defs.length} 个标签。关闭后可用全部 {allDefsCount} 个</p>
               )}
             </>
           )}

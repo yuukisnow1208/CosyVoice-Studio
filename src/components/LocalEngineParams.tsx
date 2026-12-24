@@ -1,17 +1,56 @@
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Dices, FolderOpen, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, Dices, FolderOpen, Loader2, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import * as api from '../api';
+import type { VllmCompatInfo } from '../api';
 import { useStudio } from '../store';
 import { Dropdown } from './Dropdown';
 import { ModalMask } from './ModalMask';
 import { ExpressionPresetRow } from './ExpressionPresetRow';
 import { Switch } from './Switch';
 import {
-  fieldOptions, formatParamValue, providerById, providerParamDefaults, providerParamsDirty,
-  providerVariantLabel,
+  fieldOptions, formatParamValue, providerById, providerExperimentalEnabled,
+  providerExperimentalFields, providerFieldCostHint, providerFieldRestartRequired,
+  providerParamDefaults, providerParamsDirty, providerVariantLabel,
 } from '../providers';
-import type { ParamField } from '../providers';
+import type { LocalProvider, ParamField } from '../providers';
 import { LOCAL_ENGINE_LABELS } from '../types';
+import type { LocalEngineInfo } from '../types';
 import { useShallow } from 'zustand/react/shallow';
+
+const VLLM_FIELD_KEYS = new Set(['inferenceMode', 'inference_mode']);
+
+/** 清单 experimental 数组里声明、但尚未进入 param_schema 的实验项（如 cosyvoice dual_stream）。 */
+function manifestExperimentalFields(provider: LocalProvider): ParamField[] {
+  const known = new Set<string>();
+  for (const f of provider.param_schema || []) {
+    known.add(f.key);
+    if (f.apiKey) known.add(f.apiKey);
+  }
+  const out: ParamField[] = [];
+  for (const raw of provider.experimental || []) {
+    const cap = String(raw || '');
+    if (cap === 'dual_stream' && !known.has('dual_stream') && !known.has('dualStream')) {
+      const supported = provider.capabilities?.dual_stream === true;
+      out.push({
+        key: 'dual_stream',
+        label: '双流推理',
+        type: 'switch',
+        apiKey: 'dual_stream',
+        default: false,
+        experimental: true,
+        costHint: supported
+          ? '实验性双流推理；失败会自动回退，原因见诊断'
+          : '实验性；当前清单未启用双流能力，开启后不会走独立请求路径，失败或忽略原因见诊断',
+      });
+    }
+  }
+  return out;
+}
+
+function hasOwn(obj: Record<string, any>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
 
 function Row({ label, value, children }: {
   label: string; value: string; children: ReactNode;
@@ -103,17 +142,93 @@ export function SchemaPanel({ engine, keys, hideFooter, showLongText }: {
   showLongText?: boolean;
 }) {
   const provider = providerById(engine);
+  const needsVllmCheck = engine === 'index25' && (!keys || keys.includes('inferenceMode'));
   const {
     localParams, setLocalParams, resetLocalParams, localEngines,
-    synthParams, setSynthParams,
-  } = useStudio(useShallow((s) => ({ localParams: s.localParams, setLocalParams: s.setLocalParams, resetLocalParams: s.resetLocalParams, localEngines: s.localEngines, synthParams: s.synthParams, setSynthParams: s.setSynthParams })));
+    synthParams, setSynthParams, serverOnline, refreshLocalEngines,
+  } = useStudio(useShallow((s) => ({
+    localParams: s.localParams, setLocalParams: s.setLocalParams, resetLocalParams: s.resetLocalParams,
+    localEngines: s.localEngines, synthParams: s.synthParams, setSynthParams: s.setSynthParams,
+    serverOnline: s.serverOnline, refreshLocalEngines: s.refreshLocalEngines,
+  })));
+  const [expOpen, setExpOpen] = useState(false);
+  const [vllmInfo, setVllmInfo] = useState<VllmCompatInfo | null>(null);
+  const [vllmLoading, setVllmLoading] = useState(false);
+  const [vllmError, setVllmError] = useState('');
+  const [restartPending, setRestartPending] = useState<Record<string, any>>({});
+  const [restartBusy, setRestartBusy] = useState<Record<string, boolean>>({});
+  const [restartNotice, setRestartNotice] = useState<Record<string, { kind: 'ok' | 'error'; text: string }>>({});
+  const [syntheticVals, setSyntheticVals] = useState<Record<string, any>>({});
   const defaults = providerParamDefaults(engine);
   const q = localParams[engine] || defaults;
   const info = localEngines.find((e) => e.id === engine);
   const dirty = providerParamsDirty(engine, q);
+  const engineVllm = (info as (LocalEngineInfo & { vllm?: VllmCompatInfo }) | undefined)?.vllm;
+  const vllmFromEngine = engineVllm && Object.keys(engineVllm).length > 0 ? engineVllm : null;
+
+  useEffect(() => {
+    setExpOpen(false);
+    setRestartPending({});
+    setRestartBusy({});
+    setRestartNotice({});
+    setSyntheticVals({});
+  }, [engine]);
+
+  useEffect(() => {
+    if (!needsVllmCheck) {
+      setVllmInfo(null);
+      setVllmLoading(false);
+      setVllmError('');
+      return;
+    }
+    let cancelled = false;
+    setVllmError('');
+    if (!serverOnline) {
+      setVllmLoading(false);
+      if (vllmFromEngine) setVllmInfo(vllmFromEngine);
+      else {
+        setVllmInfo(null);
+        setVllmError('推理服务离线，无法检测 vLLM');
+      }
+      return () => { cancelled = true; };
+    }
+    setVllmLoading(true);
+    void api.getDiagnostics()
+      .then((payload) => {
+        if (cancelled) return;
+        const detected = payload?.index25_vllm;
+        if (detected && typeof detected === 'object' && Object.keys(detected).length > 0) setVllmInfo(detected);
+        else setVllmInfo(null);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        if (vllmFromEngine) {
+          setVllmInfo(vllmFromEngine);
+          setVllmError('');
+        } else {
+          setVllmInfo(null);
+          setVllmError(e instanceof Error ? e.message : '无法读取 vLLM 检测结果');
+        }
+      })
+      .finally(() => { if (!cancelled) setVllmLoading(false); });
+    return () => { cancelled = true; };
+    // 仅在引擎或后端在线状态变化时重新探测，避免 localEngines 刷新触发重复请求
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, serverOnline, needsVllmCheck]);
 
   if (!provider) return null;
-  const fields = (provider.param_schema || []).filter((f) => !keys || keys.includes(f.key));
+  const fields = (provider.param_schema || []).filter((f) => f.experimental !== true && (!keys || keys.includes(f.key)));
+  const schemaKeys = new Set((provider.param_schema || []).map((f) => f.key));
+  const baseExp = providerExperimentalFields(engine).filter((f) => f.experimental === true);
+  const seenExp = new Set(baseExp.flatMap((f) => [f.key, ...(f.apiKey ? [f.apiKey] : [])]));
+  const manifestExp = manifestExperimentalFields(provider).filter(
+    (f) => !seenExp.has(f.key) && !(f.apiKey && seenExp.has(f.apiKey)),
+  );
+  const expFields = [...baseExp, ...manifestExp].filter(
+    (f) => !keys || keys.includes(f.key) || (!!f.apiKey && keys.includes(f.apiKey)),
+  );
+  const syntheticKeys = new Set(expFields.filter((f) => !schemaKeys.has(f.key)).map((f) => f.key));
+  const shownVllm = vllmInfo || vllmFromEngine;
   const emotionFields = fields.filter((f) => f.type === 'emotion_vector');
   const audioField = fields.find((f) => f.type === 'audio_file');
   const textField = fields.find((f) => f.type === 'emotion_text');
@@ -124,6 +239,287 @@ export function SchemaPanel({ engine, keys, hideFooter, showLongText }: {
   const emoTextOn = !!textField && !!q[textField.switchKey || ''] && !!String(q[textField.key] || '').trim();
   const disabledByWarning = fields.find((f) => f.disabledByWarning === 'qwen_emo_missing');
   const qwenKnownOff = !!disabledByWarning && info?.qwen_emo === false;
+
+  const fieldRestart = (f: ParamField) => providerFieldRestartRequired(engine, f.key) || f.restartRequired === true;
+  const fieldHint = (f: ParamField) => {
+    const helper = providerFieldCostHint(engine, f.key);
+    if (helper) return helper;
+    return [f.costHint, f.vramHint].filter(Boolean).join(' · ');
+  };
+
+  const expDisplay = (f: ParamField, value: any): string => {
+    if (f.type === 'switch') return value ? '开启' : '关闭';
+    if (f.type === 'select') {
+      const hit = fieldOptions(provider, f).find((o) => o.value === String(value ?? ''));
+      if (hit) return hit.label;
+    }
+    return formatDisplay(f, value, engine);
+  };
+
+  const expValue = (f: ParamField): any => {
+    if (fieldRestart(f) && hasOwn(restartPending, f.key)) return restartPending[f.key];
+    if (hasOwn(q, f.key)) return q[f.key];
+    if (hasOwn(syntheticVals, f.key)) return syntheticVals[f.key];
+    return f.default;
+  };
+
+  const setExpValue = (f: ParamField, value: any) => {
+    if (fieldRestart(f)) {
+      const applied = hasOwn(q, f.key) ? q[f.key] : f.default;
+      setRestartNotice((m) => {
+        if (!hasOwn(m, f.key)) return m;
+        const n = { ...m };
+        delete n[f.key];
+        return n;
+      });
+      setRestartPending((m) => {
+        const n = { ...m };
+        if (value === applied) delete n[f.key];
+        else n[f.key] = value;
+        return n;
+      });
+      return;
+    }
+    if (syntheticKeys.has(f.key)) setSyntheticVals((m) => ({ ...m, [f.key]: value }));
+    setLocalParams(engine, { [f.key]: value });
+  };
+
+  const applyEngineOption = async (f: ParamField) => {
+    if (!hasOwn(restartPending, f.key)) return;
+    const desired = restartPending[f.key];
+    if (!serverOnline) {
+      setRestartNotice((m) => ({
+        ...m,
+        [f.key]: { kind: 'error', text: '推理服务离线，未应用；请先启动后端再重试' },
+      }));
+      return;
+    }
+    const optKey = f.apiKey || f.key;
+    setRestartBusy((m) => ({ ...m, [f.key]: true }));
+    setRestartNotice((m) => {
+      if (!hasOwn(m, f.key)) return m;
+      const n = { ...m };
+      delete n[f.key];
+      return n;
+    });
+    try {
+      const res = await api.setEngineOption(engine, optKey, desired);
+      if (!res || res.ok === false) throw new Error(res?.note || '后端未确认选项已应用');
+      setLocalParams(engine, { [f.key]: desired });
+      setRestartPending((m) => {
+        if (!hasOwn(m, f.key)) return m;
+        const n = { ...m };
+        delete n[f.key];
+        return n;
+      });
+      const parts: string[] = [];
+      if (res.restarted) {
+        parts.push(typeof res.restart_secs === 'number' ? `推理服务已重启（${res.restart_secs}s）` : '推理服务已重启');
+      } else if (res.note) {
+        parts.push(res.note);
+      } else {
+        parts.push('已写入选项，下次启动推理服务时生效');
+      }
+      if (res.restarted && res.note) parts.push(res.note);
+      if (res.restart_required) parts.push('仍需重启推理服务');
+      setRestartNotice((m) => ({ ...m, [f.key]: { kind: 'ok', text: `已应用：${parts.join(' · ')}` } }));
+      void refreshLocalEngines();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : '未知错误';
+      setRestartNotice((m) => ({ ...m, [f.key]: { kind: 'error', text: `应用失败（未生效）：${msg}` } }));
+    } finally {
+      setRestartBusy((m) => ({ ...m, [f.key]: false }));
+    }
+  };
+
+  const renderVllmNote = (value: any) => {
+    if (engine !== 'index25') return null;
+    if (vllmLoading && !shownVllm) {
+      return (
+        <div className="set-note" style={{ padding: 0, marginTop: 8 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Loader2 size={14} className="spin" />正在检测 vLLM…
+          </span>
+        </div>
+      );
+    }
+    if (shownVllm) {
+      return (
+        <div className="set-note" style={{ padding: 0, marginTop: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span className={`cs-dot ${shownVllm.available ? 'cs-dot-ok' : 'cs-dot-bad'}`} />
+            <span>vLLM {shownVllm.available ? '可用' : '不可用'}{shownVllm.version ? ` · 版本 ${shownVllm.version}` : ''}</span>
+          </div>
+          <div>已安装：{shownVllm.installed ? '是' : '否'} · 兼容：{shownVllm.compatible ? '是' : '否'} · 可用：{shownVllm.available ? '是' : '否'}</div>
+          {shownVllm.reason && (
+            <div style={{ color: shownVllm.available ? undefined : 'var(--md-error)' }}>原因：{shownVllm.reason}</div>
+          )}
+          {!shownVllm.available && (
+            <div>
+              可保持默认推理；不会自动切换到 vLLM{String(value ?? 'default') === 'vllm' ? '；已选 vLLM 时运行期会自动回退默认推理。' : '。'}
+            </div>
+          )}
+        </div>
+      );
+    }
+    if (vllmError) {
+      return (
+        <div className="set-note" style={{ padding: 0, marginTop: 8, color: 'var(--md-warning)' }}>
+          vLLM 状态未知：{vllmError}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderExperimentalField = (f: ParamField) => {
+    const value = expValue(f);
+    const hint = fieldHint(f);
+    const restart = fieldRestart(f);
+    const busy = !!restartBusy[f.key];
+    const pending = restart && hasOwn(restartPending, f.key);
+    const notice = restartNotice[f.key];
+    const set = (v: any) => setExpValue(f, v);
+    const isVllm = VLLM_FIELD_KEYS.has(f.key) || VLLM_FIELD_KEYS.has(f.apiKey || '');
+    let control: ReactNode = null;
+
+    if (f.type === 'select') {
+      control = (
+        <Dropdown
+          value={String(value ?? f.default ?? '')}
+          ariaLabel={f.label}
+          disabled={busy}
+          options={fieldOptions(provider, f)}
+          onChange={set}
+        />
+      );
+    } else if (f.type === 'slider') {
+      control = (
+        <input
+          className="md-slider" type="range"
+          min={f.min ?? 0} max={f.max ?? 1} step={f.step ?? 0.05}
+          value={Number(value ?? f.default ?? 0)}
+          disabled={busy}
+          aria-label={f.label}
+          onChange={(e) => set(Number(e.target.value))}
+        />
+      );
+    } else if (f.type === 'number') {
+      const min = f.min ?? 0;
+      const max = f.max ?? Number.MAX_SAFE_INTEGER;
+      const step = f.step ?? 1;
+      const decimals = String(step).split('.')[1]?.length || 0;
+      control = (
+        <input
+          className="synth-input ext-num" type="number"
+          min={f.min} max={f.max} step={step}
+          value={value ?? ''}
+          disabled={busy}
+          placeholder={f.placeholder || '默认'}
+          aria-label={f.label}
+          onChange={(e) => {
+            const raw = e.target.value;
+            if (raw === '') { set(f.nullable ? null : (f.default ?? min)); return; }
+            const n = Number(raw);
+            if (!Number.isFinite(n)) return;
+            const scale = 10 ** Math.min(6, decimals);
+            set(Math.min(max, Math.max(min, Math.round(n * scale) / scale)));
+          }}
+        />
+      );
+    } else if (f.type === 'textarea') {
+      control = (
+        <textarea
+          className="synth-input ext-textarea" rows={2}
+          maxLength={f.maxLength || 300}
+          value={String(value ?? '')}
+          disabled={busy}
+          placeholder={f.placeholder || ''}
+          aria-label={f.label}
+          onChange={(e) => set(e.target.value)}
+        />
+      );
+    } else if (f.type !== 'switch') {
+      control = (
+        <input
+          className="synth-input" type="text"
+          value={String(value ?? '')}
+          disabled={busy}
+          placeholder={f.placeholder || ''}
+          aria-label={f.label}
+          onChange={(e) => set(e.target.value)}
+        />
+      );
+    }
+
+    const footer = (
+      <>
+        {isVllm && renderVllmNote(value)}
+        {restart && pending && (
+          <div className="set-note" style={{ padding: 0, marginTop: 8 }}>
+            <div>已改为「{expDisplay(f, restartPending[f.key])}」，需重启推理服务后生效，不会在下一次合成自动生效。</div>
+            <div className="synth-seed" style={{ marginTop: 8 }}>
+              <button
+                className="cs-primary sm"
+                disabled={busy}
+                onClick={() => void applyEngineOption(f)}
+              >
+                {busy ? (<><Loader2 size={16} className="spin" />正在应用并重启…</>) : '应用并重启推理服务'}
+              </button>
+            </div>
+          </div>
+        )}
+        {notice && (
+          <div
+            className="set-note"
+            style={{
+              padding: 0, marginTop: 8,
+              color: notice.kind === 'error' ? 'var(--md-error)' : 'var(--md-success)',
+            }}
+          >
+            {notice.text}
+          </div>
+        )}
+      </>
+    );
+
+    if (f.type === 'switch') {
+      return (
+        <div key={f.key}>
+          <div className="synth-adv-switch">
+            <Switch on={!!value} onChange={set} disabled={busy} label={f.label} />
+            <span>
+              <b>{f.label}</b>
+              {hint && <em>{hint}</em>}
+              {restart && <em style={{ color: 'var(--md-warning)' }}>需重启推理服务</em>}
+            </span>
+          </div>
+          {footer}
+        </div>
+      );
+    }
+
+    return (
+      <div className="synth-param" key={f.key}>
+        <div className="synth-param-head">
+          <span>{f.label}</span>
+          {restart && <em style={{ color: 'var(--md-warning)' }}>需重启推理服务</em>}
+          <b>{expDisplay(f, value)}</b>
+        </div>
+        {control}
+        {hint && <div className="set-note" style={{ padding: 0, marginTop: 6 }}>{hint}</div>}
+        {footer}
+      </div>
+    );
+  };
+
+  const expEnabled = providerExperimentalEnabled(engine, q) || expFields.some((f) => {
+    if (!syntheticKeys.has(f.key) && !fieldRestart(f)) return false;
+    const v = expValue(f);
+    return f.type === 'switch' ? v === true : (v !== undefined && v !== f.default);
+  });
+  const pendingLabels = expFields.filter((f) => fieldRestart(f) && hasOwn(restartPending, f.key)).map((f) => f.label);
+  const expSummary = `${expEnabled ? '已启用' : '默认关闭'}${pendingLabels.length ? ` · ${pendingLabels.join('、')}待应用` : ''}`;
 
   const renderField = (f: ParamField) => {
     if (f.source === 'synth') {
@@ -441,6 +837,16 @@ export function SchemaPanel({ engine, keys, hideFooter, showLongText }: {
 
   const label = provider.name || LOCAL_ENGINE_LABELS[engine] || engine;
   const sampleRate = Number(provider.sample_rate) || 24000;
+  const hasUnapplied = Object.keys(restartPending).length > 0 || Object.keys(syntheticVals).length > 0;
+  const anyRestartBusy = Object.values(restartBusy).some(Boolean);
+  const resetAll = () => {
+    if (anyRestartBusy) return;
+    setRestartPending({});
+    setRestartBusy({});
+    setRestartNotice({});
+    setSyntheticVals({});
+    resetLocalParams(engine);
+  };
   return (
     <>
       <div className="synth-params">
@@ -466,11 +872,34 @@ export function SchemaPanel({ engine, keys, hideFooter, showLongText }: {
           </>
         )}
         {fields.map(renderField)}
+        {expFields.length > 0 && (
+          <>
+            <button
+              className={`synth-disclose ${expOpen ? 'open' : ''}`}
+              aria-expanded={expOpen}
+              onClick={() => setExpOpen((v) => !v)}
+            >
+              <span>实验性</span>
+              <em>{expFields.length} 项 · {expSummary}</em>
+              <ChevronDown size={18} className="synth-disclose-chevron" />
+            </button>
+            {expOpen && (
+              <div className="synth-adv">
+                {engine === 'gsv5' && (
+                  <div className="set-note" style={{ padding: 0, marginTop: 0 }}>
+                    实验性开关默认关闭；失败会自动回退，回退原因见「诊断」。
+                  </div>
+                )}
+                {expFields.map(renderExperimentalField)}
+              </div>
+            )}
+          </>
+        )}
       </div>
       {!hideFooter && (
         <div className="synth-param-foot">
           <span>{label} · {sampleRate} Hz</span>
-          <button className="cs-text sm ext-reset" disabled={!dirty} onClick={() => resetLocalParams(engine)}>
+          <button className="cs-text sm ext-reset" disabled={(!dirty && !hasUnapplied) || anyRestartBusy} onClick={resetAll}>
             <RotateCcw size={16} />恢复默认
           </button>
         </div>

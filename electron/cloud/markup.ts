@@ -169,7 +169,7 @@ const KNOWN_TOKENS = new Set<string>([
 /** The vocabulary a target engine accepts. Pair tags yield open + close tokens. */
 export function tagsFor(
   engine: TtsEngineId,
-  opts?: { volcClosedSet?: boolean; localEngine?: string },
+  opts?: { volcClosedSet?: boolean; localEngine?: string; inlineTags?: boolean },
 ): TagDef[] {
   if (engine === 'local') {
     const local = opts?.localEngine ? String(opts.localEngine).trim().toLowerCase() : 'cosyvoice';
@@ -177,6 +177,9 @@ export function tagsFor(
     // any token aloud.
     return local === 'cosyvoice' ? MARKUP.local : [];
   }
+  // enable_inline_tag:false has no usable tag vocabulary even though the
+  // catalog still knows every token (so sanitizing strips them all).
+  if (opts?.inlineTags === false) return [];
   if (engine === 'ali') return MARKUP.ali;
   // MiniMax has no inline control-tag vocabulary; known tags are stripped.
   if (engine === 'minimax') return [];
@@ -185,7 +188,7 @@ export function tagsFor(
 
 function supportedTokens(
   engine: TtsEngineId,
-  opts?: { volcClosedSet?: boolean; localEngine?: string },
+  opts?: { volcClosedSet?: boolean; localEngine?: string; inlineTags?: boolean },
 ): Set<string> {
   const set = new Set<string>();
   for (const def of tagsFor(engine, opts)) {
@@ -204,13 +207,15 @@ function supportedTokens(
 export function sanitizeForEngine(
   text: string,
   engine: TtsEngineId,
-  opts?: { volcClosedSet?: boolean; ssml?: boolean; localEngine?: string },
+  opts?: { volcClosedSet?: boolean; ssml?: boolean; localEngine?: string; inlineTags?: boolean },
 ): { text: string; ignored: string[] } {
   const supported = supportedTokens(engine, opts);
   const ignored: string[] = [];
   const seen = new Set<string>();
   let out = '';
   let last = 0;
+  // SSML and enable_inline_tag:false both disable every cloud inline token.
+  const stripAllKnown = opts?.ssml === true || (opts?.inlineTags === false && engine !== 'local');
 
   for (const found of findTags(text)) {
     const isBracket = found.token.startsWith('[');
@@ -221,7 +226,7 @@ export function sanitizeForEngine(
     // bracket-only ssml behaviour. Inline mode strips only unsupported tags.
     const remove =
       known &&
-      (opts?.ssml === true ? engine !== 'local' || isBracket : !supported.has(found.token));
+      (stripAllKnown ? engine !== 'local' || isBracket : !supported.has(found.token));
     if (!remove) continue;
     out += text.slice(last, found.index);
     last = found.index + found.token.length;

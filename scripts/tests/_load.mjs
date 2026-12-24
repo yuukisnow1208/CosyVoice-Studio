@@ -29,3 +29,19 @@ export function load(rel) {
   });
   return require(outfile);
 }
+
+/** Bundle a virtual entry so a test can share one instance of several modules. */
+export function loadEntry(source) {
+  const outfile = join(OUT, `entry-${process.pid}-${Math.random().toString(36).slice(2)}.cjs`);
+  buildSync({
+    stdin: { contents: source, resolveDir: ROOT, loader: 'ts' },
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    outfile,
+    external: ['electron', 'ws'],
+    logLevel: 'error',
+  });
+  return require(outfile);
+}

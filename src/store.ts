@@ -1,12 +1,12 @@
 import { create } from 'zustand';
-import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, SecretId, CloudTestRequest, CloudTestResult, AsrRequest, AsrResult, VolcParams, AliParams, MinimaxParams, CloudTtsRequest, CloudCloneRequest, CloudCloneResult, AliModel, CloudEngineId, PolishOk, SynthMode, VcParams, VcSource, VcSegment, CloudCatalogRequest, CloudAuditionRequest, CloudAuditionResult, CloudVoiceStatus, LocalEngineId, LocalEngineInfo, LocalEngineParams, SentenceStamp } from './types';
+import type { Voice, HistoryItem, GenStatus, ModelEntry, InstallKind, InstallProgress, ServerPhase, ServerState, SynthParams, TonePreset, TtsEngineId, CloudConfig, CloudPrefs, SecretId, CloudTestRequest, CloudTestResult, AsrRequest, AsrResult, VolcParams, AliParams, MinimaxParams, CloudTtsRequest, CloudCloneRequest, CloudCloneResult, AliModel, CloudEngineId, PolishOk, SynthMode, VcParams, VcSource, VcSegment, CloudCatalogRequest, CloudAuditionRequest, CloudAuditionResult, CloudVoiceStatus, LocalEngineId, LocalEngineInfo, LocalEngineParams, SentenceStamp, GenerationSnapshot, SnapshotVc, SnapshotWeights } from './types';
 import type { KeepMode, DevicePref, DeviceEntry, SystemInfo, GenParams, GenMetrics, ServiceConfig, HealthPayload, EngineId, EngineEntry, StreamHandlers } from './api';
 import { INSTRUCT_CHIPS, SYNTH_DEFAULTS, VC_DEFAULTS, LOCAL_ENGINE_PARAMS_DEFAULT } from './types';
 import {
-  LOCAL_PROVIDER_IDS, DEFAULT_LOCAL_PROVIDER_ID, buildProviderRequest, isNativeLongText,
+  LOCAL_PROVIDER_IDS, DEFAULT_LOCAL_PROVIDER_ID, buildProviderRequest, isBuiltinProvider, isNativeLongText,
   isProviderNoRef, isProviderUsable,
   providerById, providerName, providerNoRefLabel, providerParamDefaults,
-  sanitizeProviderParams, supportsCapability,
+  providerDefaultVariant, sanitizeProviderParams, supportsCapability,
 } from './providers';
 import {
   buildExpressionInstruct, capturePresetValues, externalSynthPatch, normalizePresetEngine,
@@ -30,13 +30,25 @@ import type { CloudCatalogState, CloudVoiceProbe } from './cloud/service';
 import { voiceStatusKey } from './cloud/service';
 import { acceptPatch, buildPolishRequest } from './cloud/polish';
 import type { PolishOpts } from './cloud/polish';
+import { parseDictionaryStorage, sanitizeDictionaryEntries, serializeDictionaryStorage } from './dictionary';
+import type { DictionaryEntry } from './dictionary';
+import {
+  applyCloudDictionaryParams, dictionaryProtectionTerms, resolveDictionaryForRun,
+} from './dictionaryRun';
+import type { DictionaryTermRef } from './dictionaryRun';
 import { normalizeLocalPolishEngine, normalizeVoxcpmMode } from '../electron/cloud/profiles';
 import { applyDocumentLang, loadLang, LANG_KEY, type Lang } from './i18n';
 import { planCuts } from './cloud/v2v';
 import { CLOUD_MAX_CHARS, POLISH_EXTRA_MAX, POLISH_MAX_CHARS } from '../electron/cloud/contract';
+import {
+  SNAPSHOT_VERSION, buildGenerationSnapshot, diffGenerationSnapshots,
+  parseGenerationSnapshot, synthParamsFromSnapshot, vcParamsFromSnapshot,
+} from './historyFormat';
+import type { ReproduceResult, SnapshotDiff } from './historyFormat';
+import { buildPlanSnapshot, buildTtsPlan, startTtsPlan, type TtsRunInput, type TtsRunPlan } from './generation/executor';
 
-type View = 'square' | 'synth' | 'clone' | 'train' | 'history' | 'settings';
-export type SettingsTab = 'studio' | 'perf' | 'cloud' | 'downloads' | 'about';
+type View = 'square' | 'projects' | 'synth' | 'clone' | 'train' | 'history' | 'settings';
+export type SettingsTab = 'studio' | 'perf' | 'cloud' | 'dictionary' | 'diagnostics' | 'downloads' | 'about';
 
 const SAMPLE_RATE = 24000;
 const WAVE_BARS = 48;
@@ -251,6 +263,8 @@ export interface PolishState {
   localEngine: string;
   /** VoxCPM mode frozen at start ('' unless local model is voxcpm) */
   voxcpmMode: string;
+  /** dictionary terms whose hits are protected during polish */
+  dictionary: DictionaryTermRef[];
 }
 
 /** Everything 采用 changed, so 撤销 can put the composer back exactly. */
@@ -354,7 +368,7 @@ interface StudioState {
   /** local engine and draft captured when the last local run started */
   lastRunEngine: LocalEngineId | null;
   lastRunText: string;
-  /** sentence-level timeline of the last local run (empty when unavailable). */
+  /** sentence-level timeline of the last run (empty when unavailable). */
   lastTimeline: SentenceStamp[];
   status: GenStatus;
   genProgress: number; // 0..1 finished sentences
@@ -390,6 +404,7 @@ interface StudioState {
   auditionCloudVoice(req: CloudAuditionRequest): Promise<CloudAuditionResult>;
   cancelCloudAudition(reqId: string): Promise<boolean>;
   cloneCloudVoice(req: CloudCloneRequest): Promise<CloudCloneResult>;
+  rememberCloudVoice(rec: CloudVoiceRecord): void;
   removeCloudVoice(engine: CloudEngineId, id: string): void;
   /** make a saved cloud voice current (also restores Ali's bound model) */
   useCloudVoice(rec: CloudVoiceRecord): void;
@@ -441,6 +456,7 @@ interface StudioState {
   histDuration: number;
   histError: string | null;
   playHistory(id: string): Promise<void>;
+  reproduceHistory(id: string): Promise<ReproduceResult>;
   toggleHistoryPlay(id: string): Promise<void>;
   stopHistory(): void;
   downloadHistory(id: string): Promise<void>;
@@ -509,6 +525,9 @@ interface StudioState {
   setGroupChip(group: string, label: string): void;
   setCustomInstruct(v: string): void;
   // ---- AI 润色 (DeepSeek) ----
+  /** unified pronunciation dictionary (global scope) */
+  dictionary: DictionaryEntry[];
+  setDictionary(entries: DictionaryEntry[]): void;
   polishOpts: PolishOpts;
   setPolishOpts(patch: Partial<PolishOpts>): void;
   polish: PolishState;
@@ -519,7 +538,7 @@ interface StudioState {
   openPolish(): void;
   runPolish(): Promise<void>;
   cancelPolish(): void;
-  acceptPolish(applySuggestions: boolean): void;
+  acceptPolish(applySuggestions: boolean, selectedIds?: string[]): void;
   discardPolish(): void;
   undoPolish(): void;
   setSynthParams(patch: Partial<SynthParams>): void;
@@ -621,6 +640,7 @@ function loadHistory(): HistoryItem[] {
   if (!Array.isArray(raw)) return [];
 
   const out: HistoryItem[] = [];
+  let needsHeal = false;
   for (const row of raw as Array<Record<string, unknown>>) {
     if (!row || typeof row !== 'object') continue;
     const id = typeof row.id === 'string' ? row.id : '';
@@ -644,6 +664,14 @@ function loadHistory(): HistoryItem[] {
     const timeline = Array.isArray(row.timeline)
       ? loadTimeline(row.timeline)
       : [];
+    const rawSnapshot = row.snapshot;
+    const rawSnapshotVersion = rawSnapshot && typeof rawSnapshot === 'object' && !Array.isArray(rawSnapshot)
+      ? (rawSnapshot as Record<string, unknown>).version
+      : undefined;
+    const snapshot = rawSnapshot !== undefined ? parseGenerationSnapshot(rawSnapshot) : undefined;
+    if (rawSnapshot !== undefined && (!snapshot || rawSnapshotVersion !== SNAPSHOT_VERSION)) {
+      needsHeal = true;
+    }
     out.push({
       id,
       text,
@@ -660,14 +688,15 @@ function loadHistory(): HistoryItem[] {
       ...(kind === 'vc' && typeof row.sourceName === 'string' ? { sourceName: row.sourceName } : {}),
       ...(kind === 'vc' && typeof segments === 'number' ? { segments: Math.max(0, Math.floor(segments)) } : {}),
       ...(typeof sampleRate === 'number' && sampleRate >= 1000 && sampleRate <= 384000 ? { sampleRate } : {}),
+      ...(snapshot ? { snapshot } : {}),
       ...(timeline.length ? { timeline } : {}),
     });
     if (out.length >= HISTORY_CAP) break;
   }
 
   // Self-heal: rows that had to be dropped (junk, missing id/text, overflow)
-  // should not survive into the next launch.
-  if (raw.length !== out.length) {
+  // or snapshots that were malformed/migrated should not survive into the next launch.
+  if (raw.length !== out.length || needsHeal) {
     try {
       saveHistory(out);
     } catch {
@@ -680,6 +709,283 @@ function loadHistory(): HistoryItem[] {
 function saveHistory(items: HistoryItem[]): void {
   // blobs are not JSON-serializable; persist metadata only
   localStorage.setItem(HISTORY_KEY, JSON.stringify(items.map(({ audio, ...rest }) => rest)));
+}
+
+// ---------------------------------------------------------------- snapshots
+// The version is also baked in by Vite; main-process app.info() refreshes it
+// once the bridge is ready so packaged builds never trust a stale constant.
+let cachedAppVersion: string = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
+
+async function refreshAppVersion(): Promise<void> {
+  try {
+    const info = await window.studio?.app?.info?.();
+    if (info && typeof info.version === 'string' && info.version) cachedAppVersion = info.version;
+  } catch { /* browser preview */ }
+}
+
+async function sha256Blob(blob: Blob): Promise<string> {
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return '';
+    const digest = await subtle.digest('SHA-256', await blob.arrayBuffer());
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return '';
+  }
+}
+
+function baseNameOf(path: unknown): string {
+  const s = typeof path === 'string' ? path.trim() : '';
+  if (!s) return '';
+  const parts = s.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || '';
+}
+
+function weightsOf(
+  st: Pick<StudioState, 'trainingAssetActive' | 'localEngines'>,
+  localEngine: LocalEngineId,
+): SnapshotWeights | undefined {
+  const active = st.trainingAssetActive[localEngine];
+  const info = st.localEngines.find((e) => e.id === localEngine);
+  const configured = info?.weights || {};
+  const hasConfigured = !!(configured.gpt || configured.sovits || configured.lora);
+  const paths = hasConfigured ? configured : (info?.active_weights || {});
+  const gpt = baseNameOf(paths.gpt);
+  const sovits = baseNameOf(paths.sovits);
+  const lora = baseNameOf(paths.lora);
+  const kind = active?.kind;
+  if (!kind || kind === 'base') {
+    if (!gpt && !sovits && !lora) return undefined;
+    return {
+      ...(gpt ? { gpt } : {}),
+      ...(sovits ? { sovits } : {}),
+      ...(lora ? { lora } : {}),
+    };
+  }
+  return {
+    kind,
+    ...(active?.asset_id ? { assetId: active.asset_id } : {}),
+    ...(active?.name ? { name: active.name } : {}),
+    ...(gpt ? { gpt } : {}),
+    ...(sovits ? { sovits } : {}),
+    ...(lora ? { lora } : {}),
+  };
+}
+
+function localVariantOf(
+  st: Pick<StudioState, 'inferEngine' | 'localEngines' | 'localParams'>,
+  localEngine: LocalEngineId,
+): string | undefined {
+  if (localEngine === DEFAULT_LOCAL_PROVIDER_ID) return st.inferEngine || 'torch';
+  const info = st.localEngines.find((e) => e.id === localEngine);
+  const fromParams = st.localParams[localEngine]?.variant;
+  return info?.variant || fromParams || providerDefaultVariant(localEngine) || undefined;
+}
+
+function localModelOf(
+  st: Pick<StudioState, 'health'>,
+  localEngine: LocalEngineId,
+): string | undefined {
+  if (localEngine === DEFAULT_LOCAL_PROVIDER_ID) {
+    const h = st.health;
+    const parts = [h?.model_version || '', h?.model || ''].filter(Boolean);
+    return parts.length ? parts.join(' / ') : undefined;
+  }
+  return providerById(localEngine)?.verification?.version || undefined;
+}
+
+function effectiveCloudParams(
+  st: Pick<StudioState, 'volcParams' | 'aliParams' | 'minimaxParams'>,
+  engine: CloudEngineId,
+): Record<string, unknown> {
+  if (engine === 'volc') return st.volcParams as unknown as Record<string, unknown>;
+  if (engine === 'ali') return aliParamsForRun(st.aliParams) as unknown as Record<string, unknown>;
+  return st.minimaxParams as unknown as Record<string, unknown>;
+}
+
+function dictionaryContextFor(
+  st: Pick<StudioState, 'dictionary' | 'volcParams' | 'aliParams' | 'minimaxParams'>,
+  engine: TtsEngineId,
+  voice: Voice | null,
+) {
+  return {
+    global: st.dictionary,
+    voice: voice || null,
+    cloudParams: engine === 'local' ? null : effectiveCloudParams(st, engine as CloudEngineId),
+  };
+}
+
+function dictionaryVoiceFor(
+  st: Pick<StudioState, 'engine' | 'localEngine' | 'voices' | 'currentVoiceId'>,
+): Voice | null {
+  if (st.engine === 'local') {
+    return st.voices.find((v) => v.id === st.currentVoiceId && voiceMatchesEngine(v, st.localEngine))
+      || st.voices.find((v) => voiceMatchesEngine(v, st.localEngine))
+      || null;
+  }
+  return st.voices.find((v) => v.id === st.currentVoiceId) || st.voices[0] || null;
+}
+
+function cloudSeedFor(engine: CloudEngineId, params: Record<string, unknown>): number | null {
+  if (engine !== 'ali') return null;
+  const seed = params.seed;
+  return typeof seed === 'number' && Number.isFinite(seed) ? Math.max(0, Math.floor(seed)) : null;
+}
+
+function cloudRequestFor(
+  st: Pick<StudioState, 'volcParams' | 'aliParams' | 'minimaxParams'>,
+  engine: CloudEngineId,
+  text: string,
+): CloudTtsRequest {
+  if (engine === 'volc') return { jobId: newJobId(), engine: 'volc', text, params: st.volcParams };
+  if (engine === 'ali') return { jobId: newJobId(), engine: 'ali', text, params: aliParamsForRun(st.aliParams) };
+  return { jobId: newJobId(), engine: 'minimax', text, params: st.minimaxParams };
+}
+
+function pickLocalVoiceFor(
+  st: Pick<StudioState, 'voices' | 'currentVoiceId'>,
+  localEngine: LocalEngineId,
+): Voice | null {
+  return st.voices.find((v) => v.id === st.currentVoiceId && voiceMatchesEngine(v, localEngine))
+    || st.voices.find((v) => voiceMatchesEngine(v, localEngine))
+    || null;
+}
+
+function vcInfoFromSource(src: VcSource | null): SnapshotVc | undefined {
+  if (!src) return undefined;
+  return {
+    sourceName: src.name,
+    segments: src.segments.length,
+    ...(src.sourceHash ? { sourceHash: src.sourceHash } : {}),
+  };
+}
+
+/** Rebuild the snapshot a run would carry if it started with the current state. */
+function snapshotForState(st: StudioState, kind: SynthMode): GenerationSnapshot {
+  const engine = st.engine;
+  if (kind === 'vc') {
+    const vc = vcInfoFromSource(st.vcSource);
+    if (engine === 'local') {
+      const le = st.localEngine;
+      const voice = pickLocalVoiceFor(st, le);
+      const vp = st.vcParams;
+      const req: Record<string, unknown> = {
+        source_id: st.vcSource?.sourceId || '',
+        voice_id: voice?.id || '',
+        speed: vp.speed,
+        seed: vp.seed,
+        flow_steps: vp.flowSteps,
+        stream: vp.stream,
+      };
+      return buildGenerationSnapshot({
+        kind: 'vc',
+        engine: 'local',
+        localEngine: le,
+        text: '',
+        voice,
+        params: req,
+        seed: vp.seed,
+        fixedSentenceSeed: null,
+        vc,
+        variant: localVariantOf(st, le),
+        model: localModelOf(st, le),
+        weights: weightsOf(st, le),
+        appVersion: cachedAppVersion,
+      });
+    }
+    const cloudEngine = engine as CloudEngineId;
+    const params = effectiveCloudParams(st, cloudEngine);
+    return buildGenerationSnapshot({
+      kind: 'vc',
+      engine: cloudEngine,
+      text: '',
+      params,
+      seed: cloudSeedFor(cloudEngine, params),
+      fixedSentenceSeed: null,
+      vc,
+      appVersion: cachedAppVersion,
+    });
+  }
+
+  if (engine === 'local') {
+    const le = st.localEngine;
+    const localParameters = st.localParams[le] || providerParamDefaults(le);
+    const noRef = isProviderNoRef(le, localParameters);
+    const voice = noRef ? null : pickLocalVoiceFor(st, le);
+    const p = st.synthParams;
+    const builtin = isBuiltinProvider(le);
+    const nativeLongText = isNativeLongText(le);
+    const resolved = resolveDictionaryForRun(st.text, 'local', le, dictionaryContextFor(st, 'local', voice));
+    const text = resolved ? resolved.finalText : st.text;
+    const localStreamOn = nativeLongText ? true : st.localStream;
+    const wantTimestamps = !nativeLongText;
+    let req: Record<string, unknown>;
+    let expression: { chips: string[]; customInstruct: string } | undefined;
+    if (builtin) {
+      const instruct = buildExpressionInstruct(st.chips, st.customInstruct);
+      expression = { chips: [...st.chips], customInstruct: st.customInstruct };
+      req = {
+        voice_id: voice?.id || '',
+        text,
+        instruct,
+        seed: p.seed ?? 0,
+        speed: p.speed,
+        top_k: p.topK,
+        flow_steps: p.flowSteps,
+        max_ratio: p.maxRatio,
+        min_ratio: p.minRatio,
+        sent_min_len: p.sentMinLen,
+        sentence_pause: p.sentencePause,
+        text_frontend: p.textFrontend,
+        fixed_sentence_seed: p.fixedSentenceSeed,
+        lang: p.lang,
+        timestamps: wantTimestamps,
+        stream: localStreamOn,
+        engine: le,
+      };
+    } else {
+      req = buildProviderRequest(
+        le,
+        text,
+        voice || { id: '', prompt_lang: 'auto' },
+        localParameters,
+        { ...p, seed: p.seed ?? 0, stream: localStreamOn, timestamps: wantTimestamps },
+      ) as unknown as Record<string, unknown>;
+    }
+    return buildGenerationSnapshot({
+      kind: 'tts',
+      engine: 'local',
+      localEngine: le,
+      text,
+      voice: voice || null,
+      params: req,
+      providerParams: builtin ? undefined : localParameters,
+      expression,
+      seed: p.seed,
+      fixedSentenceSeed: p.fixedSentenceSeed,
+      variant: localVariantOf(st, le),
+      model: localModelOf(st, le),
+      weights: weightsOf(st, le),
+      appVersion: cachedAppVersion,
+    });
+  }
+
+  const cloudEngine = engine as CloudEngineId;
+  const voice = dictionaryVoiceFor(st);
+  const resolved = resolveDictionaryForRun(
+    st.text, cloudEngine, st.localEngine, dictionaryContextFor(st, cloudEngine, voice),
+  );
+  const text = resolved ? resolved.finalText : st.text;
+  const params = applyCloudDictionaryParams(cloudEngine, effectiveCloudParams(st, cloudEngine), resolved);
+  return buildGenerationSnapshot({
+    kind: 'tts',
+    engine: cloudEngine,
+    text,
+    params,
+    seed: cloudSeedFor(cloudEngine, params),
+    fixedSentenceSeed: null,
+    appVersion: cachedAppVersion,
+  });
 }
 
 export function loadTimeline(raw: unknown): SentenceStamp[] {
@@ -799,6 +1105,16 @@ function loadPolishOpts(): PolishOpts {
 }
 
 const initialPolishOpts = loadPolishOpts();
+
+const DICTIONARY_KEY = 'cosy-dictionary';
+function loadDictionary(): DictionaryEntry[] {
+  try {
+    return parseDictionaryStorage(localStorage.getItem(DICTIONARY_KEY));
+  } catch {
+    return [];
+  }
+}
+const initialDictionary = loadDictionary();
 
 const TONE_KEY = 'cosy-tone-presets';
 const TONE_CAP = 40;
@@ -1061,10 +1377,11 @@ export const useStudio = create<StudioState>((set, get) => ({
   lastRunEngine: null,
   lastRunText: '',
   lastTimeline: [],
+  dictionary: initialDictionary,
   polishOpts: initialPolishOpts,
   polish: {
     status: 'idle', reqId: '', target: 'local', source: '', result: null, error: '', startedAt: 0,
-    closedSet: false, preserveWords: true, localEngine: '', voxcpmMode: '',
+    closedSet: false, preserveWords: true, localEngine: '', voxcpmMode: '', dictionary: [],
   },
   polishUndo: null,
   polishOpen: false,
@@ -1163,6 +1480,91 @@ export const useStudio = create<StudioState>((set, get) => ({
       return;
     }
     await playHistoryTrack(id);
+  },
+  reproduceHistory: async (id) => {
+    const st = get();
+    if (st.status === 'generating' || startingRun !== 0) {
+      return { ok: false, reason: 'busy', exact: false, diffs: [] };
+    }
+    const item = st.history.find((x) => x.id === id);
+    const saved = item?.snapshot ? parseGenerationSnapshot(item.snapshot) : null;
+    if (!item || !saved) return { ok: false, reason: 'no-snapshot', exact: false, diffs: [] };
+
+    get().setSynthMode(saved.kind);
+    if (saved.kind === 'tts') get().setText(item.text);
+
+    if (saved.engine === 'local') {
+      get().setEngine('local');
+      const target = normalizeLocalEngine(saved.localEngine);
+      if (get().localEngine !== target) {
+        const switched = await get().setLocalEngine(target);
+        if (!switched) {
+          const nowEngine = get().localEngine;
+          const diffs: SnapshotDiff[] = [{
+            key: 'localEngine',
+            title: '本地模型',
+            from: providerName(target),
+            to: `${providerName(nowEngine)} · 无法切换`,
+          }];
+          if (!get().serverOnline) {
+            diffs.push({ key: 'runtime:server', title: '推理服务', from: '在线', to: '离线' });
+          }
+          return { ok: true, exact: false, diffs };
+        }
+      }
+      if (saved.voiceId) {
+        const voice = get().voices.find((v) => v.id === saved.voiceId);
+        if (voice) get().selectVoice(voice.id);
+      }
+      if (saved.kind === 'tts') {
+        const le = get().localEngine;
+        if (isBuiltinProvider(le)) {
+          const chips = saved.expression
+            ? saved.expression.chips.filter((label) => INSTRUCT_CHIPS.some((c) => c.label === label))
+            : [];
+          const custom = saved.expression
+            ? saved.expression.customInstruct
+            : (typeof saved.params.instruct === 'string' ? saved.params.instruct : '');
+          set({ chips, customInstruct: custom });
+        } else if (saved.providerParams) {
+          const patch = { ...saved.providerParams };
+          delete patch.variant;
+          if (Object.keys(patch).length) get().setLocalParams(le, patch);
+        }
+        const synth = synthParamsFromSnapshot(saved);
+        if (Object.keys(synth).length) get().setSynthParams(synth);
+      } else {
+        const vcPatch = vcParamsFromSnapshot(saved);
+        if (Object.keys(vcPatch).length) get().setVcParams(vcPatch);
+      }
+    } else {
+      get().setEngine(saved.engine);
+      if (saved.engine === 'volc') get().setVolcParams(saved.params as Partial<VolcParams>);
+      else if (saved.engine === 'ali') get().setAliParams(saved.params as Partial<AliParams>);
+      else get().setMinimaxParams(saved.params as Partial<MinimaxParams>);
+    }
+
+    const current = snapshotForState(get(), saved.kind);
+    const diffs: SnapshotDiff[] = diffGenerationSnapshots(saved, current);
+    const now = get();
+    if (saved.engine === 'local') {
+      if (!now.serverOnline) {
+        diffs.push({ key: 'runtime:server', title: '推理服务', from: '在线', to: '离线' });
+      }
+    } else {
+      if (!now.cloud?.secrets?.[saved.engine]?.set) {
+        diffs.push({ key: 'runtime:cloud', title: '云端 API', from: '已配置', to: '未配置' });
+      }
+      if (saved.kind === 'vc') {
+        const asrKey = now.cloud?.prefs?.asrKeyMode === 'custom'
+          ? now.cloud?.secrets?.asr?.set
+          : now.cloud?.secrets?.ali?.set;
+        if (!asrKey) {
+          diffs.push({ key: 'runtime:asr', title: '语音识别 API', from: '已配置', to: '未配置' });
+        }
+      }
+    }
+    return { ok: true, exact: diffs.length === 0, diffs };
   },
   toggleHistoryPlay: async (id) => {
     if (get().histId === id && histAudio.src) {
@@ -1697,6 +2099,11 @@ export const useStudio = create<StudioState>((set, get) => ({
     }
     return res;
   },
+  rememberCloudVoice: (rec) => {
+    const list = addCloudVoiceRecord(get().cloudVoices, rec);
+    saveCloudVoices(list);
+    set({ cloudVoices: list });
+  },
   removeCloudVoice: (engine, id) => {
     const list = removeCloudVoiceRecord(get().cloudVoices, engine, id);
     saveCloudVoices(list);
@@ -1799,6 +2206,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   loadVcSource: async (file) => {
     const prev = get().vcSource;
     set({ vcUploading: true, vcError: '', vcNotice: '' });
+    const sourceHashPromise = sha256Blob(file);
     try {
       // The browser covers wav/mp3/m4a/ogg/webm; normalise those locally so a
       // clean install without ffmpeg still works. Exotic containers go raw and
@@ -1844,6 +2252,7 @@ export const useStudio = create<StudioState>((set, get) => ({
           timeLabel: '00:00 / 00:00', waveBars: Array.from({ length: WAVE_BARS }, () => 0.16),
         });
       }
+      const sourceHash = await sourceHashPromise;
       set({
         vcSource: {
           sourceId,
@@ -1852,6 +2261,7 @@ export const useStudio = create<StudioState>((set, get) => ({
           duration,
           segments,
           warnings,
+          ...(sourceHash ? { sourceHash } : {}),
         },
         vcUploading: false,
         vcError: '',
@@ -1959,6 +2369,8 @@ export const useStudio = create<StudioState>((set, get) => ({
       let cursor = 0;
       const totalSegments = src.segments.length;
       const live = st.vcParams.stream;
+      const cloudParams = effectiveCloudParams(st, engine as CloudEngineId);
+      const cloudSeed = cloudSeedFor(engine as CloudEngineId, cloudParams);
 
       histAudio.pause();
       player.clear();
@@ -2053,11 +2465,7 @@ export const useStudio = create<StudioState>((set, get) => ({
           }
 
           set({ timeLabel: `合成第 ${i + 1}/${totalSegments} 段…` });
-          const ttsReq: CloudTtsRequest = engine === 'volc'
-            ? { jobId: newJobId(), engine: 'volc', text, params: st.volcParams }
-            : engine === 'ali'
-              ? { jobId: newJobId(), engine: 'ali', text, params: aliParamsForRun(st.aliParams) }
-              : { jobId: newJobId(), engine: 'minimax', text, params: st.minimaxParams };
+          const ttsReq = cloudRequestFor(st, engine as CloudEngineId, text);
           const segRun = cloudSegmentTts(ttsReq);
           activeTts = segRun;
           const audio = await segRun.promise;
@@ -2082,6 +2490,17 @@ export const useStudio = create<StudioState>((set, get) => ({
         const duration = totalSamples / runRate;
         const historyId = `h_${Date.now()}`;
         void idbPut(historyId, lastBlob);
+        const snapshot = buildGenerationSnapshot({
+          kind: 'vc',
+          engine: engine as CloudEngineId,
+          text: '',
+          params: cloudParams,
+          seed: cloudSeed,
+          fixedSentenceSeed: null,
+          cloud: { sampleRate: runRate },
+          vc: vcInfoFromSource(src),
+          appVersion: cachedAppVersion,
+        });
         get().addHistory({
           id: historyId,
           kind: 'vc',
@@ -2097,6 +2516,7 @@ export const useStudio = create<StudioState>((set, get) => ({
           chips: [],
           duration,
           createdAt: Date.now(),
+          snapshot,
           audio: lastBlob,
         });
         if (!live) pcmChunks.forEach((c) => player.push(c));
@@ -2133,6 +2553,14 @@ export const useStudio = create<StudioState>((set, get) => ({
     if (!voice) return;
     const p = st.vcParams;
     const seed = p.seed ?? Math.floor(Math.random() * 1e8);
+    const localVcReq = {
+      source_id: src.sourceId,
+      voice_id: voice.id,
+      speed: p.speed,
+      seed,
+      flow_steps: p.flowSteps,
+      stream: p.stream,
+    };
     histAudio.pause();
     player.clear();
     pcmChunks = [];
@@ -2189,6 +2617,21 @@ export const useStudio = create<StudioState>((set, get) => ({
         }
         const historyId = `h_${Date.now()}`;
         void idbPut(historyId, lastBlob);
+        const snapshot = buildGenerationSnapshot({
+          kind: 'vc',
+          engine: 'local',
+          localEngine: st.localEngine,
+          text: '',
+          voice,
+          params: localVcReq,
+          seed,
+          fixedSentenceSeed: null,
+          vc: vcInfoFromSource(src),
+          variant: localVariantOf(st, st.localEngine),
+          model: localModelOf(st, st.localEngine),
+          weights: weightsOf(st, st.localEngine),
+          appVersion: cachedAppVersion,
+        });
         get().addHistory({
           id: historyId,
           kind: 'vc',
@@ -2200,7 +2643,7 @@ export const useStudio = create<StudioState>((set, get) => ({
           voiceId: voice.id, voiceName: voice.name, hue: voice.hue, art: voice.art,
           text: `语音转换 · ${src.name}`,
           chips: [], duration: metrics.duration,
-          createdAt: Date.now(), audio: lastBlob,
+          createdAt: Date.now(), snapshot, audio: lastBlob,
         });
         set({
           status: 'playing', lastMetrics: metrics,
@@ -2221,14 +2664,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       },
     };
 
-    const handle = api.streamVc({
-      source_id: src.sourceId,
-      voice_id: voice.id,
-      speed: p.speed,
-      seed,
-      flow_steps: p.flowSteps,
-      stream: p.stream,
-    }, handlers);
+    const handle = api.streamVc(localVcReq, handlers);
     cancelHandle = handle;
     void handle.promise.then(() => {
       if (genTick) { clearInterval(genTick); genTick = null; }
@@ -2316,7 +2752,15 @@ export const useStudio = create<StudioState>((set, get) => ({
         return;
       }
     }
-    if (engine !== 'local' && st.text.length > CLOUD_MAX_CHARS) {
+    const cloudParamsEffective = engine === 'local' ? {} : effectiveCloudParams(st, engine as CloudEngineId);
+    const resolvedDictionary = resolveDictionaryForRun(
+      st.text, engine, localEngine, dictionaryContextFor(st, engine, voice || null),
+    );
+    const finalText = resolvedDictionary ? resolvedDictionary.finalText : st.text;
+    const cloudParamsForRun = applyCloudDictionaryParams(
+      engine, cloudParamsEffective, resolvedDictionary,
+    ) as Record<string, unknown>;
+    if (engine !== 'local' && finalText.length > CLOUD_MAX_CHARS) {
       set({ timeLabel: `云端单次最多 ${CLOUD_MAX_CHARS} 字` });
       return;
     }
@@ -2380,9 +2824,12 @@ export const useStudio = create<StudioState>((set, get) => ({
 
     // ---------- one handler set for both transports ----------
     let runTimeline: SentenceStamp[] = [];
+    let plan: TtsRunPlan | null = null;
+    let runIgnoredTags: string[] | undefined;
     const handlers: StreamHandlers = {
       onStart: (sampleRate, sentences, ignoredTags) => {
         if (sampleRate > 0) runRate = sampleRate;
+        if (Array.isArray(ignoredTags)) runIgnoredTags = ignoredTags;
         set({ genTotal: sentences, lastSampleRate: runRate, ignoredTags: ignoredTags ?? [] });
       },
       onTimestamp: (stamp) => {
@@ -2421,8 +2868,10 @@ export const useStudio = create<StudioState>((set, get) => ({
         // two Date.now() calls can differ and replay after restart breaks
         const historyId = `h_${Date.now()}`;
         void idbPut(historyId, lastBlob);
+        if (!plan) return;
         if (engine === 'local') {
           if (voice) {
+            const snapshot = buildPlanSnapshot(plan, runIgnoredTags);
             get().addHistory({
               id: historyId,
               engine: 'local',
@@ -2430,11 +2879,12 @@ export const useStudio = create<StudioState>((set, get) => ({
               sampleRate: runRate,
               voiceId: voice.id, voiceName: voice.name, hue: voice.hue, art: voice.art,
               text: st.text, chips: st.chips, duration: metrics.duration,
-              createdAt: Date.now(), audio: lastBlob,
+              createdAt: Date.now(), snapshot, audio: lastBlob,
               ...(runTimeline.length ? { timeline: runTimeline } : {}),
             });
           }
         } else {
+          const snapshot = buildPlanSnapshot(plan, runIgnoredTags);
           get().addHistory({
             id: historyId,
             engine,
@@ -2446,8 +2896,9 @@ export const useStudio = create<StudioState>((set, get) => ({
             text: st.text,
             chips: [],
             duration: metrics.duration,
-            createdAt: Date.now(),
+            createdAt: Date.now(), snapshot,
             audio: lastBlob,
+            ...(runTimeline.length ? { timeline: runTimeline } : {}),
           });
         }
         set({
@@ -2469,56 +2920,31 @@ export const useStudio = create<StudioState>((set, get) => ({
       },
     };
 
-    // ---------- choose the transport ----------
-    let handle: { promise: Promise<void>; cancel(): void };
-    if (engine === 'local' && voice) {
-      const p = st.synthParams;
-      const seed = p.seed ?? Math.floor(Math.random() * 1e8);
-      // Native long-text models always return model-internal chunks as they
-      // are generated; there is no app-level sentence split to toggle.
-      const nativeLongText = isNativeLongText(localEngine);
-      const localStreamOn = nativeLongText ? true : st.localStream;
-      const wantTimestamps = !nativeLongText;
-      let req: GenParams;
-      if (providerById(localEngine)?.builtin) {
-        const instruct = buildExpressionInstruct(st.chips, st.customInstruct);
-        req = {
-          voice_id: voice.id, text: st.text, instruct, seed,
-          speed: p.speed, top_k: p.topK, flow_steps: p.flowSteps,
-          max_ratio: p.maxRatio, min_ratio: p.minRatio,
-          sent_min_len: p.sentMinLen, sentence_pause: p.sentencePause, text_frontend: p.textFrontend,
-          fixed_sentence_seed: p.fixedSentenceSeed,
-          lang: p.lang, timestamps: wantTimestamps,
-          stream: localStreamOn,
-          engine: localEngine,
-        };
-      } else {
-        req = buildProviderRequest(
-          localEngine,
-          st.text,
-          voice,
-          localParameters,
-          { ...p, seed, stream: localStreamOn, timestamps: wantTimestamps },
-        ) as GenParams;
-      }
-      set({ lastRunSeed: seed });
-      handle = api.streamTts(req, handlers);
-    } else if (engine === 'volc') {
-      const req: CloudTtsRequest = {
-        jobId: newJobId(), engine: 'volc', text: st.text, params: st.volcParams,
-      };
-      handle = cloudStreamTts(req, handlers);
-    } else if (engine === 'minimax') {
-      const req: CloudTtsRequest = {
-        jobId: newJobId(), engine: 'minimax', text: st.text, params: st.minimaxParams,
-      };
-      handle = cloudStreamTts(req, handlers);
-    } else {
-      const req: CloudTtsRequest = {
-        jobId: newJobId(), engine: 'ali', text: st.text, params: aliParamsForRun(st.aliParams),
-      };
-      handle = cloudStreamTts(req, handlers);
-    }
+    // ---------- shared executor: request, stream transport, snapshot ----------
+    const input: TtsRunInput = {
+      engine,
+      localEngine,
+      text: finalText,
+      voice: voice || null,
+      synthParams: st.synthParams,
+      localParams: engine === 'local' ? (localParameters as unknown as Record<string, unknown>) : {},
+      chips: st.chips,
+      customInstruct: st.customInstruct,
+      localStream: st.localStream,
+      cloudParams: cloudParamsForRun as Record<string, unknown>,
+      sampleRateHint: rate,
+      context: engine === 'local'
+        ? {
+          variant: localVariantOf(st, localEngine),
+          model: localModelOf(st, localEngine),
+          weights: weightsOf(st, localEngine),
+          appVersion: cachedAppVersion,
+        }
+        : { appVersion: cachedAppVersion },
+    };
+    plan = buildTtsPlan(input);
+    if (plan.kind === 'local') set({ lastRunSeed: plan.actualSeed });
+    const handle = startTtsPlan(plan, handlers);
     cancelHandle = handle;
     void handle.promise.then(() => {
       if (genTick) { clearInterval(genTick); genTick = null; }
@@ -2606,6 +3032,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     // cloud config is independent of the local backend, so fetch it even when
     // the Python server is down (a cloud-only user still gets their keys)
     void get().refreshCloud();
+    void refreshAppVersion();
     try {
       await api.initBase();
       // install the persisted key BEFORE any fetch: with auth enabled the
@@ -2860,6 +3287,11 @@ export const useStudio = create<StudioState>((set, get) => ({
     set({ chips: label ? [...rest, label] : rest });
   },
   setCustomInstruct: (customInstruct) => set({ customInstruct }),
+  setDictionary: (entries) => {
+    const next = sanitizeDictionaryEntries(entries);
+    try { localStorage.setItem(DICTIONARY_KEY, serializeDictionaryStorage(next)); } catch { /* storage full */ }
+    set({ dictionary: next });
+  },
   setPolishOpts: (patch) => {
     const next = sanitizePolishOpts({ ...get().polishOpts, ...patch });
     try { localStorage.setItem(POLISH_OPTS_KEY, JSON.stringify(next)); } catch { /* storage full */ }
@@ -2877,6 +3309,11 @@ export const useStudio = create<StudioState>((set, get) => ({
     const voxcpmMode = localEngine === 'voxcpm'
       ? normalizeVoxcpmMode(st.localParams.voxcpm?.mode)
       : '';
+    const dictionary = dictionaryProtectionTerms(
+      target,
+      normalizeLocalPolishEngine(localEngine),
+      dictionaryContextFor(st, target, dictionaryVoiceFor(st)),
+    );
 
     if (!source.trim()) {
       set({
@@ -2884,7 +3321,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         polish: {
           status: 'error', reqId: '', target, source, result: null,
           error: '先输入要润色的文字', startedAt: 0, closedSet, preserveWords,
-          localEngine, voxcpmMode,
+          localEngine, voxcpmMode, dictionary,
         },
       });
       return;
@@ -2897,7 +3334,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         polish: {
           status: 'error', reqId: '', target, source, result: null,
           error: '需要在桌面版中使用', startedAt: 0, closedSet, preserveWords,
-          localEngine, voxcpmMode,
+          localEngine, voxcpmMode, dictionary,
         },
       });
       return;
@@ -2908,7 +3345,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         polish: {
           status: 'error', reqId: '', target, source, result: null,
           error: `一次最多润色 ${POLISH_MAX_CHARS} 字，请分段处理`, startedAt: Date.now(),
-          closedSet, preserveWords, localEngine, voxcpmMode,
+          closedSet, preserveWords, localEngine, voxcpmMode, dictionary,
         },
       });
       return;
@@ -2923,7 +3360,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       polishOpen: true,
       polish: {
         status: 'running', reqId, target, source, result: null, error: '',
-        startedAt: Date.now(), closedSet, preserveWords, localEngine, voxcpmMode,
+        startedAt: Date.now(), closedSet, preserveWords, localEngine, voxcpmMode, dictionary,
       },
     });
 
@@ -2935,6 +3372,7 @@ export const useStudio = create<StudioState>((set, get) => ({
         opts: st.polishOpts,
         localEngine,
         voxcpmMode,
+        dictionary,
       }, reqId));
       // a cancel or a newer run wins over anything still in flight
       if (get().polish.reqId !== reqId || get().polish.status !== 'running') return;
@@ -2961,7 +3399,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       polish: { ...s.polish, status: 'idle', reqId: '', result: null, error: '' },
     }));
   },
-  acceptPolish: (applySuggestions) => {
+  acceptPolish: (applySuggestions, selectedIds) => {
     const st = get();
     const p = st.polish;
     if (p.status !== 'done' || !p.result) return;
@@ -2978,8 +3416,11 @@ export const useStudio = create<StudioState>((set, get) => ({
         currentLocalEngine: st.engine === 'local' ? st.localEngine : undefined,
         voxcpmMode: p.voxcpmMode,
         currentVoxcpmMode,
+        closedSet: p.closedSet,
+        dictionary: p.dictionary,
       },
       applySuggestions,
+      selectedIds,
     );
     if (!patch.ok) {
       set((s) => ({ polish: { ...s.polish, status: 'error', result: null, error: patch.message } }));

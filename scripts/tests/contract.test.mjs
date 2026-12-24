@@ -73,6 +73,9 @@ function makeSink() {
     },
     progress(done, total) {
       events.push({ type: 'progress', done, total });
+    },
+    timeline(stamps) {
+      events.push({ type: 'timeline', timeline: stamps });
     }
   };
   return sink;
@@ -399,6 +402,11 @@ test('volc stream round trip', { timeout: 30000 }, async () => {
   assert.ok(progress.length >= 1, 'sink.progress was not called');
   assert.deepEqual(progress[progress.length - 1], { type: 'progress', done: 1, total: 1 });
 
+  const timeline = sink.events.filter((e) => e.type === 'timeline').at(-1)?.timeline;
+  assert.ok(timeline && timeline.length === 1, 'volc alignment must produce a sentence timeline');
+  assert.equal(timeline[0].text, text);
+  assert.ok(timeline[0].start >= 0 && timeline[0].end >= timeline[0].start);
+
   const recs = recordsSince(start);
   const rec = recs.find((r) => r.provider === 'volc');
   assert.ok(rec, 'no volc request was recorded');
@@ -466,6 +474,11 @@ test('ali stream round trip', { timeout: 30000 }, async () => {
   // messages arrive. A client that treats every result-generated as audio fails.
   assert.equal(chunkEvents(sink).length, 1, 'one continue-task must yield exactly one binary audio frame');
   assert.ok(progressEvents(sink).length >= 1, 'sink.progress must be emitted for a sentence-end result');
+
+  const timeline = sink.events.filter((e) => e.type === 'timeline').at(-1)?.timeline;
+  assert.ok(timeline && timeline.length === 1, 'ali sentence-end timestamps must produce a sentence timeline');
+  assert.equal(timeline[0].text, text);
+  assert.ok(timeline[0].start >= 0 && timeline[0].end >= timeline[0].start);
 
   const recs = recordsSince(start);
   const run = findAction(recs, 'run-task');

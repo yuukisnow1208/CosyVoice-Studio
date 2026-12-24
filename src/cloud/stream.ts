@@ -58,6 +58,9 @@ export function cloudStreamTts(req: CloudTtsRequest, h: StreamHandlers): CloudRu
       case 'progress':
         h.onSentence?.(event.done, event.total);
         break;
+      case 'timeline':
+        if (event.timeline.length > 0) h.onTimeline?.(event.timeline);
+        break;
       case 'done': {
         const { totalMs, durationSec } = event.metrics;
         h.onDone({

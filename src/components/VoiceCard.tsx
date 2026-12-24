@@ -1,15 +1,19 @@
-import { Play, Square, Heart, Check, Trash2, Share2 } from 'lucide-react';
+import { useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Play, Square, Heart, Check, Trash2, Share2, Info } from 'lucide-react';
 import { LOCAL_ENGINE_LABELS, LOCAL_ENGINE_SHORT } from '../types';
 import type { Voice } from '../types';
 import { CoverArt, coverTint } from '../art';
 import { useStudio, voiceEngine } from '../store';
 import { favoriteVoice } from '../api';
 import { useAudition } from '../audition';
+import { VoiceDetailModal } from './VoiceDetailModal';
 import { useShallow } from 'zustand/react/shallow';
 
 export function VoiceCard({ voice, onExport }: { voice: Voice; onExport?: (v: Voice) => void }) {
   const { currentVoiceId, selectVoice, refreshVoices, deleteVoice, showDialog } = useStudio(useShallow((s) => ({ currentVoiceId: s.currentVoiceId, selectVoice: s.selectVoice, refreshVoices: s.refreshVoices, deleteVoice: s.deleteVoice, showDialog: s.showDialog })));
   const [auditioning, toggleAudition] = useAudition(voice.id);
+  const [detailOpen, setDetailOpen] = useState(false);
   const selected = voice.id === currentVoiceId;
 
   const toggleFav = async (e: React.MouseEvent) => {
@@ -39,6 +43,7 @@ export function VoiceCard({ voice, onExport }: { voice: Voice; onExport?: (v: Vo
   };
 
   return (
+    <>
     <div
       role="button"
       tabIndex={0}
@@ -102,11 +107,28 @@ export function VoiceCard({ voice, onExport }: { voice: Voice; onExport?: (v: Vo
         </span>
       </span>
       <span className="cs-card-meta">
-        <b>{voice.name}</b>
+        <span className="vs-card-name">
+          <b>{voice.name}</b>
+          <button
+            type="button"
+            className="vs-info"
+            aria-label={`查看音色详情 ${voice.name}`}
+            title="音色详情"
+            onClick={(e) => { e.stopPropagation(); setDetailOpen(true); }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <Info size={16} />
+          </button>
+        </span>
         <span className="cs-tags">
           {voice.tags.map((t, i) => <span key={t} className={`cs-tag ${i === 0 ? 'hl' : ''}`}>{t}</span>)}
         </span>
       </span>
     </div>
+    {detailOpen && createPortal(
+      <VoiceDetailModal voice={voice} onClose={() => setDetailOpen(false)} />,
+      document.body,
+    )}
+    </>
   );
 }

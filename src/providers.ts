@@ -5,6 +5,50 @@ export interface LanguageOption {
   label: string;
 }
 
+export interface VerificationMetadata {
+  version: string;
+  checked_at: string;
+  method: string;
+}
+
+export interface ProviderCapabilities {
+  clone?: boolean;
+  vc?: boolean;
+  instruct?: boolean;
+  tone?: boolean;
+  inserts?: boolean;
+  seed?: boolean;
+  ssml?: boolean;
+  emotion_vector?: boolean;
+  emotion_text?: boolean;
+  emotion_audio?: boolean;
+  duration_factor?: boolean;
+  cross_lingual?: boolean;
+  pronunciation_control?: boolean;
+  pronunciation_scripts?: string[];
+  voice_design?: boolean;
+  style_text?: boolean;
+  control?: boolean;
+  normalize?: boolean;
+  retry_badcase?: boolean;
+  denoise?: boolean;
+  streaming?: boolean;
+  long_text?: boolean;
+  subtitle?: boolean;
+  dual_stream?: boolean;
+  experimental_perf?: boolean;
+  load_denoiser?: boolean;
+  vllm?: boolean;
+  vllm_external?: boolean;
+  vllm_mode?: boolean;
+  lora_weights?: boolean;
+  custom_weights?: boolean;
+  fine_tune?: boolean;
+  params?: string[];
+}
+
+export type ProviderCapabilityKey = Exclude<keyof ProviderCapabilities, 'params'>;
+
 export interface LocalVariant {
   id: string;
   label?: string;
@@ -39,6 +83,10 @@ export interface ParamField {
   disabledByField?: string;
   disabledByValues?: string[];
   summary_label?: string;
+  experimental?: boolean;
+  restartRequired?: boolean;
+  costHint?: string;
+  vramHint?: string;
 }
 
 export interface LocalProvider {
@@ -64,7 +112,10 @@ export interface LocalProvider {
   prompt_min_seconds?: number;
   prompt_max_seconds: number;
   prompt_auto_trim?: boolean;
-  capabilities: Record<string, any>;
+  capabilities: ProviderCapabilities;
+  experimental?: string[];
+  dialects?: LanguageOption[];
+  verification?: VerificationMetadata;
   param_schema: ParamField[];
   summary_fields?: string[];
   assets: {
@@ -80,7 +131,9 @@ export interface CloudProvider {
   short: string;
   vendor?: string;
   description?: string;
-  capabilities?: Record<string, any>;
+  capabilities?: ProviderCapabilities;
+  experimental?: string[];
+  verification?: VerificationMetadata;
 }
 
 interface ProvidersManifest {
@@ -112,12 +165,64 @@ export function isBuiltinProvider(id: string): boolean {
   return !!providerById(id)?.builtin;
 }
 
-export function providerCapabilities(id: string): Record<string, any> {
+export function providerCapabilities(id: string): ProviderCapabilities {
   return providerById(id)?.capabilities || {};
 }
 
-export function supportsCapability(id: string, cap: string): boolean {
+export function supportsCapability(id: string, cap: ProviderCapabilityKey): boolean {
   return !!providerCapabilities(id)[cap];
+}
+
+export function cloudProviderCapabilities(id: string): ProviderCapabilities {
+  return CLOUD_PROVIDERS.find((p) => p.id === id)?.capabilities || {};
+}
+
+export function supportsCloudCapability(id: string, cap: ProviderCapabilityKey): boolean {
+  return !!cloudProviderCapabilities(id)[cap];
+}
+
+export function providerParamField(id: string, key: string): ParamField | undefined {
+  return providerById(id)?.param_schema?.find((f) => f.key === key);
+}
+
+export function providerExperimentalFields(id: string): ParamField[] {
+  return (providerById(id)?.param_schema || []).filter((f) => f.experimental === true);
+}
+
+export function providerFieldRestartRequired(id: string, key: string): boolean {
+  return providerParamField(id, key)?.restartRequired === true;
+}
+
+export function providerFieldCostHint(id: string, key: string): string {
+  const f = providerParamField(id, key);
+  return [f?.costHint, f?.vramHint].filter(Boolean).join(' · ');
+}
+
+export function providerExperimentalEnabled(id: string, values: Record<string, any>): boolean {
+  return providerExperimentalFields(id).some((f) => {
+    const v = values[f.key];
+    return f.type === 'switch' ? v === true : (v !== undefined && v !== f.default);
+  });
+}
+
+export type PronunciationScript = 'pinyin' | 'cmu' | 'kana';
+
+export function providerPronunciationScripts(id: string): PronunciationScript[] {
+  const raw = providerCapabilities(id).pronunciation_scripts;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((s): s is PronunciationScript => s === 'pinyin' || s === 'cmu' || s === 'kana');
+}
+
+export function providerUsesPromptLang(id: string): boolean {
+  return Array.isArray(providerCapabilities(id).params)
+    && (providerCapabilities(id).params || []).includes('prompt_lang');
+}
+
+export function providerNormalizePromptLang(id: string, value: string | undefined): string {
+  const lang = String(value || '').trim().toLowerCase();
+  if (!providerUsesPromptLang(id)) return 'auto';
+  if (!lang) return '';
+  return providerLanguageOptions(id).some((o) => o.value === lang) ? lang : 'auto';
 }
 
 /** Local models that take the whole text in one worker request and split/pause
@@ -145,6 +250,10 @@ export function providerLanguageOptions(id: string): LanguageOption[] {
   if (!p) return [{ value: 'auto', label: '自动识别' }];
   if (p.language_options?.length) return p.language_options;
   return (p.languages || ['auto']).map((v) => ({ value: v, label: v }));
+}
+
+export function providerDialects(id: string): LanguageOption[] {
+  return providerById(id)?.dialects || [];
 }
 
 export function providerLanguageLabel(id: string, value: string): string {
@@ -366,7 +475,7 @@ export function buildProviderRequest(
     text,
     seed,
     fixed_sentence_seed: synth.fixedSentenceSeed ?? true,
-    prompt_lang: voice.prompt_lang || '',
+    prompt_lang: providerNormalizePromptLang(id, voice.prompt_lang || ''),
     sent_min_len: synth.sentMinLen,
     sentence_pause: synth.sentencePause ?? 0,
     text_frontend: synth.textFrontend,

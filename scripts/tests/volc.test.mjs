@@ -62,6 +62,9 @@ function makeSink() {
     progress(done, total) {
       calls.push(['progress', done, total]);
     },
+    timeline(stamps) {
+      calls.push(['timeline', stamps]);
+    },
   };
 }
 
@@ -143,6 +146,7 @@ test('body maps params', () => {
     },
     text_normalization: true,
     enable_markdown_filter: true,
+    enable_subtitle: true,
     enable_inline_tag: false,
     silence_duration: 1200,
     pronunciation_dictionary: {
@@ -289,6 +293,67 @@ test('audio events reach sink in order', async (t) => {
   assert.deepEqual([...pcm], [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(sink.calls.at(-1), ['progress', 1, 1]);
   assert.deepEqual(outcome, {});
+});
+
+test('alignment maps to sentence timeline with per-segment audio offset', async (t) => {
+  let call = 0;
+  const stub = await startStub((req, res) => {
+    call += 1;
+    const pcm = call === 1 ? new Uint8Array(4800).fill(1) : new Uint8Array(2400).fill(2);
+    jsonl(
+      res,
+      READY,
+      { event: 'audio', audio: AUDIO(pcm) },
+      {
+        event: 'alignment',
+        text: '你好。世界！',
+        words: [
+          { word: '你好', startTime: 0, endTime: 0.2 },
+          { word: '世界', startTime: 0.3, endTime: 0.5 },
+        ],
+        phonemes: [],
+      },
+      FINAL,
+    );
+    res.end();
+  });
+  t.after(() => stub.close());
+
+  const text = '你好。世界！' + '甲'.repeat(3000);
+  const sink = makeSink();
+  await synth(stub.base, text, fullParams({ sampleRate: 24000 }), sink);
+  assert.equal(stub.requests.length, 2);
+  assert.equal(stub.requests[0].body.enable_subtitle, true);
+
+  const timelines = sink.calls.filter((c) => c[0] === 'timeline');
+  assert.ok(timelines.length >= 2);
+  assert.deepEqual(timelines[0][1], [
+    { index: 0, text: '你好。', start: 0, end: 0.2 },
+    { index: 1, text: '世界！', start: 0.3, end: 0.5 },
+  ]);
+  const last = timelines.at(-1)[1];
+  assert.deepEqual(last.slice(0, 2), timelines[0][1]);
+  assert.ok(last.length >= 4);
+  assert.ok(last[2].start >= 0.1, 'second segment must be offset by the first segment audio');
+  assert.deepEqual(last.map((s) => s.index), last.map((_, i) => i));
+});
+
+test('alignment without words emits no timeline', async (t) => {
+  const stub = await startStub((req, res) => {
+    jsonl(
+      res,
+      READY,
+      { event: 'alignment', text: '你好。', words: [], phonemes: [] },
+      { event: 'alignment', text: '你好。', words: [{ word: '你', startTime: 0, endTime: 0 }], phonemes: [] },
+      FINAL,
+    );
+    res.end();
+  });
+  t.after(() => stub.close());
+
+  const sink = makeSink();
+  await synth(stub.base, '你好。', fullParams(), sink);
+  assert.equal(sink.calls.some((c) => c[0] === 'timeline'), false);
 });
 
 // ---------------------------------------------------------------- segmentation

@@ -27,7 +27,23 @@ function asVoices(rows: unknown): CloudVoice[] {
 }
 
 export const VOLC_VOICES: CloudVoice[] = asVoices(volcVoicesJson);
-export const ALI_VOICES: CloudVoice[] = asVoices(aliVoicesJson);
+/** Qwen3-TTS-Flash official preset voices (offline catalog; not online-verified). */
+export const QWEN3_VOICES: CloudVoice[] = [
+  { id: 'Cherry', name: 'Cherry', gender: 'female', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '清亮自然的女声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Serena', name: 'Serena', gender: 'female', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '温和亲切的女声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Ethan', name: 'Ethan', gender: 'male', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '沉稳清晰的男声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Chelsie', name: 'Chelsie', gender: 'female', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '活泼明亮的女声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Momo', name: 'Momo', gender: 'female', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '甜美可爱的女声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Vivian', name: 'Vivian', gender: 'female', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '知性从容的女声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Moon', name: 'Moon', gender: 'female', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '柔和安静的女声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Maia', name: 'Maia', gender: 'female', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '轻快自然的女声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Kai', name: 'Kai', gender: 'male', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '年轻阳光的男声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+  { id: 'Nofish', name: 'Nofish', gender: 'male', langs: ['zh', 'en'], category: 'Qwen3 预置音色', desc: '随性自然的男声', models: ['qwen3-tts-flash'], instruct: false, ssml: false, langHints: true },
+];
+
+/** All Ali voices: bundled Qwen-Audio catalog plus Qwen3 presets. */
+export const ALI_VOICES: CloudVoice[] = [...asVoices(aliVoicesJson), ...QWEN3_VOICES];
+export const ALL_ALI_VOICES: CloudVoice[] = ALI_VOICES;
 
 /** MiniMax preset T2A voices; ids are the public voice_id values. */
 export const MINIMAX_VOICES: CloudVoice[] = [
@@ -90,6 +106,7 @@ export const MINIMAX_EMOTIONS: { value: string; label: string }[] = [
   { value: 'fearful', label: '恐惧' },
   { value: 'disgusted', label: '厌恶' },
   { value: 'surprised', label: '惊讶' },
+  { value: 'calm', label: '平静' },
 ];
 
 export const MINIMAX_LANGUAGE_BOOSTS: { value: string; label: string }[] = [
@@ -120,6 +137,7 @@ export const ALI_DEFAULT_VOICE: Record<AliModel, string> = {
   'qwen-audio-3.1-tts-flash': 'longanfengyue_v3.1',
   'qwen-audio-3.0-tts-plus': 'longanlingxin',
   'qwen-audio-3.0-tts-flash': 'longanfengyue',
+  'qwen3-tts-flash': 'Cherry',
 };
 
 export const ALI_MODELS: { id: AliModel; label: string; hint: string }[] = [
@@ -142,6 +160,11 @@ export const ALI_MODELS: { id: AliModel; label: string; hint: string }[] = [
     id: 'qwen-audio-3.0-tts-flash',
     label: '3.0 Flash · 上一代低延迟',
     hint: '上一代低延迟模型，计费更低，适合批量试听。',
+  },
+  {
+    id: 'qwen3-tts-flash',
+    label: 'Qwen3-TTS Flash · 新一代',
+    hint: 'Qwen3-TTS 新一代语音合成模型，支持预置音色。',
   },
 ];
 
@@ -323,7 +346,7 @@ export const ALI_LANGUAGE_HINTS: { code: string; label: string }[] = [
 
 /** Voices listed for one Qwen-Audio-TTS model. */
 export function voicesForAli(model: AliModel): CloudVoice[] {
-  return ALI_VOICES.filter((voice) => voice.models?.includes(model));
+  return ALL_ALI_VOICES.filter((voice) => voice.models?.includes(model));
 }
 
 const LABELS = new Map<string, string>();

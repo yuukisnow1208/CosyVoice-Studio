@@ -21,6 +21,7 @@ import {
   uninstallEngineEnv,
 } from './engines';
 import { registerCloudIpc } from './cloud/ipc';
+import { registerProjectIpc } from './projectIpc';
 import { localProviders, providerById, readManifest } from './manifest';
 import {
   PACKAGE_EXT,
@@ -646,6 +647,7 @@ ipcMain.handle('win:answerCloseAsk', (_e, action: unknown) => {
 // Cloud/AI channels (cloud:*, ai:*, tts:cloud*); the secret store is created
 // lazily on the first call, which is always after app 'ready'.
 registerCloudIpc(() => win);
+const getProjectStore = registerProjectIpc({ getWin: () => win, sevenZip: sevenZipTool });
 ipcMain.handle('window:show', () => {
   if (!win) createWindow();
   win?.show();
@@ -2236,6 +2238,11 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    try {
+      getProjectStore().markRunningInterrupted();
+    } catch (err) {
+      console.error('[main] project interrupt recovery failed', err);
+    }
     cleanStaleInstallers();
     loadClosePrefs();
     clientToken = loadClientToken();
@@ -2259,6 +2266,11 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('before-quit', () => {
+    try {
+      getProjectStore().markRunningInterrupted();
+    } catch (err) {
+      console.error('[main] project interrupt recovery failed', err);
+    }
     quitting = true;
     tray?.destroy();
     tray = null;

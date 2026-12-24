@@ -47,8 +47,8 @@ test('volc desc has no duplicated accent parenthetical', () => {
   assert.ok(arabic.desc.startsWith('阿拉伯语（标准）'), arabic.desc);
 });
 
-test('167 ali voices, unique ids, each has ≥1 model', () => {
-  assert.equal(ALI_VOICES.length, 167);
+test('177 ali voices, unique ids, each has ≥1 model', () => {
+  assert.equal(ALI_VOICES.length, 177);
   const ids = ALI_VOICES.map((v) => v.id);
   assert.equal(new Set(ids).size, ids.length, 'ali voice ids must be unique');
   const modelIds = ALI_MODELS.map((m) => m.id);
@@ -61,16 +61,26 @@ test('167 ali voices, unique ids, each has ≥1 model', () => {
     assert.equal(typeof v.ssml, 'boolean', `${v.id} ssml is not boolean`);
     assert.equal(typeof v.langHints, 'boolean', `${v.id} langHints is not boolean`);
   }
-  // the only voices without instruction/SSML are the three English system voices
+  // the three English system voices and the ten Qwen3 presets lack instruction/SSML
   assert.deepEqual(
     ALI_VOICES.filter((v) => !v.instruct).map((v) => v.id).sort(),
-    ['loongeva_v3.6', 'loongjohn', 'loongmary'],
+    [
+      'Chelsie', 'Cherry', 'Ethan', 'Kai', 'Maia', 'Momo', 'Moon', 'Nofish', 'Serena', 'Vivian',
+      'loongeva_v3.6', 'loongjohn', 'loongmary',
+    ],
   );
   assert.ok(ALI_VOICES.every((v) => v.ssml === v.instruct));
   assert.deepEqual(
     ALI_VOICES.filter((v) => v.langHints).map((v) => v.id).sort(),
-    ['longanfengyue_v3.1', 'longanhuan_v3.1', 'longanlingxin_v3.1', 'xunanchuan_v3.1'],
+    [
+      'Chelsie', 'Cherry', 'Ethan', 'Kai', 'Maia', 'Momo', 'Moon', 'Nofish', 'Serena', 'Vivian',
+      'longanfengyue_v3.1', 'longanhuan_v3.1', 'longanlingxin_v3.1', 'xunanchuan_v3.1',
+    ],
   );
+  const qwen3 = voicesForAli('qwen3-tts-flash');
+  assert.equal(qwen3.length, 10);
+  assert.ok(qwen3.every((v) => v.instruct === false && v.ssml === false && v.langHints === true));
+  assert.ok(qwen3.some((v) => v.id === 'Cherry'));
 });
 
 test('defaults exist and match models', () => {
@@ -88,7 +98,7 @@ test('defaults exist and match models', () => {
     const id = ALI_DEFAULT_VOICE[m.id];
     const hit = voicesForAli(m.id).find((v) => v.id === id);
     assert.ok(hit, `${m.id} default ${id} must be in that model's list`);
-    assert.equal(hit.instruct, true, `${m.id} default ${id} must support instruction`);
+    assert.equal(hit.instruct, m.id !== 'qwen3-tts-flash', `${m.id} default ${id} instruction flag`);
     assert.ok(hit.langs.includes('zh'), `${m.id} default ${id} should be Chinese`);
   }
 });
@@ -99,6 +109,7 @@ test('voicesForAli filters', () => {
     'qwen-audio-3.1-tts-flash': 153,
     'qwen-audio-3.0-tts-plus': 2,
     'qwen-audio-3.0-tts-flash': 12,
+    'qwen3-tts-flash': 10,
   };
   for (const m of ALI_MODELS) {
     const list = voicesForAli(m.id);
@@ -156,7 +167,7 @@ test('categories and models metadata', () => {
     '趣味口音',
     '多语种预置音色',
   ]);
-  assert.equal(ALI_MODELS.length, 4);
+  assert.equal(ALI_MODELS.length, 5);
   for (const m of ALI_MODELS) {
     assert.ok(m.label.length > 0);
     assert.ok(m.hint.length > 0);

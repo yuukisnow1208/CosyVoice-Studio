@@ -146,7 +146,7 @@ const anatomy = await evaluate(`(() => {
 })()`);
 
 if (anatomy.railWidth > 120) problems.push('rail is not compact: ' + anatomy.railWidth);
-if (anatomy.navCount !== 6) problems.push('expected five work destinations + settings on the rail, got ' + anatomy.navCount);
+if (anatomy.navCount !== 7) problems.push('expected six work destinations + settings on the rail, got ' + anatomy.navCount);
 if (!anatomy.navLabels.includes('合成')) problems.push('composer destination missing from the rail: ' + anatomy.navLabels);
 // the rail tile sits on --shape-squircle (38%): proportional, so the 64px
 // fullscreen tile and the 58px short-window tile share one silhouette.
@@ -538,14 +538,15 @@ await evaluate(`(() => { document.querySelector('.params-modal .synth-disclose')
 await sleep(450);
 const tparams = await evaluate(`(() => ({
   sliders: [...document.querySelectorAll('.params-modal input[type=range]')].map((s) => s.getAttribute('aria-label')),
-  switchLabel: document.querySelector('.params-modal .synth-adv-switch b')?.textContent || '',
+  switchLabels: [...document.querySelectorAll('.params-modal .synth-adv-switch b')].map((b) => b.textContent || ''),
   disclose: document.querySelector('.params-modal .synth-disclose')?.getAttribute('aria-expanded') || '',
 }))()`);
 if (tparams.disclose !== 'true') problems.push('advanced parameter disclosure did not expand');
 for (const want of ['语速', '推理步数', '采样 Top-K', '长度上限', '长度下限', '切分长度']) {
   if (!tparams.sliders.includes(want)) problems.push(`composer slider missing: ${want} (${tparams.sliders})`);
 }
-if (tparams.switchLabel !== '文本正则化') problems.push('text frontend switch missing from the composer: ' + tparams.switchLabel);
+if (!tparams.switchLabels.includes('文本正则化')) problems.push('text frontend switch missing from the composer: ' + tparams.switchLabels);
+if (!tparams.switchLabels.includes('固定分句种子')) problems.push('sentence seed switch missing from the composer: ' + tparams.switchLabels);
 shots.push(await shot('31b-m3-composer-params.png'));
 
 // moving a knob flips the panel from "mirrors the server" to "overridden"
@@ -762,7 +763,8 @@ const settings = await evaluate(`(() => ({
   })(),
   knobCheckW: (() => { const s = document.querySelector('.cs-switch.on .cs-switch-knob svg'); return s ? Math.round(s.getBoundingClientRect().width) : 0; })(),
 }))()`);
-if (settings.tabs[0] !== 'Studio设置' || settings.tabs.length !== 4) problems.push('settings sub-page tabs wrong: ' + settings.tabs);
+const expectedSettingsTabs = ['Studio设置', '推理性能', '云端服务', '朗读词典', '诊断', '下载管理', '详情'];
+if (JSON.stringify(settings.tabs) !== JSON.stringify(expectedSettingsTabs)) problems.push('settings sub-page tabs wrong: ' + settings.tabs);
 if (settings.knobMargin !== '-8px') problems.push('off-state switch knob margin-top was overridden (a container span rule is leaking): ' + settings.knobMargin);
 if (settings.knobDy < 6 || settings.knobDy > 10) problems.push('off-state switch knob is not vertically centered in its track: ' + settings.knobDy);
 if (settings.knobCheckW !== 0 && settings.knobCheckW !== 14) problems.push('switch check mark should be 14px, #app svg.lucide must not win: ' + settings.knobCheckW);
@@ -1090,7 +1092,7 @@ const railFit = await evaluate(`(() => {
     labels: getComputedStyle(document.querySelector('.cs-nav-label')).display !== 'none',
   };
 })()`);
-if (railFit.items !== 6) problems.push('rail lost a destination: ' + railFit.items);
+if (railFit.items !== 7) problems.push('rail lost a destination: ' + railFit.items);
 if (railFit.overlap > 0) problems.push('rail items overlap by ' + railFit.overlap + 'px at 660px tall');
 if (railFit.overflow > 1) problems.push('rail overflows by ' + railFit.overflow + 'px at 660px tall');
 // 58px is the icon-only tier tile (28px would clamp to a circle below 56)
