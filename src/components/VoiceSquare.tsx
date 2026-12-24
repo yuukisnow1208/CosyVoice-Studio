@@ -5,6 +5,7 @@ import { CAT_LABELS, type Voice } from '../types';
 import { VoiceCard } from './VoiceCard';
 import { VoiceImportDialog } from './VoiceImportDialog';
 import { HelpTip } from './HelpTip';
+import { useShallow } from 'zustand/react/shallow';
 
 /**
  * 声音广场 — the browse surface.
@@ -15,7 +16,7 @@ import { HelpTip } from './HelpTip';
  *    the rest of the voices, not in a 248px rail nobody scrolls.
  */
 export function VoiceSquare() {
-  const { voices, hiddenVoices, restorePresets, search, setSearch, setView, showDialog } = useStudio();
+  const { voices, hiddenVoices, restorePresets, search, setSearch, setView, showDialog } = useStudio(useShallow((s) => ({ voices: s.voices, hiddenVoices: s.hiddenVoices, restorePresets: s.restorePresets, search: s.search, setSearch: s.setSearch, setView: s.setView, showDialog: s.showDialog })));
   const [importOpen, setImportOpen] = useState(false);
   const [exportingId, setExportingId] = useState<string | null>(null);
   const q = search.trim().toLowerCase();

@@ -1,6 +1,7 @@
 import { Compass, AudioWaveform, Mic, History, Settings, GraduationCap } from 'lucide-react';
 import { useStudio } from '../store';
 import { useSlidingMark } from '../useSlidingMark';
+import { useShallow } from 'zustand/react/shallow';
 
 const NAV = [
   { id: 'square', label: '声音广场', icon: Compass },
@@ -15,7 +16,7 @@ const NAV = [
  * indicator plus its label. Downloads and details live inside 设置 as sub-pages.
  */
 export function Sidebar() {
-  const { view, setView } = useStudio();
+  const { view, setView } = useStudio(useShallow((s) => ({ view: s.view, setView: s.setView })));
   const { rootRef, box, ready } = useSlidingMark<HTMLElement>(
     '.cs-nav-item.active .cs-nav-ind',
     view,

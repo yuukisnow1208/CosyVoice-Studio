@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { Server, X } from 'lucide-react';
 import { useStudio } from '../store';
+import { ModalMask } from './ModalMask';
 import { HelpTip } from './HelpTip';
 import { PillTabs } from './PillTabs';
 import type { PillTabItem } from './PillTabs';
 import { Switch } from './Switch';
 import { ALL_IDS, SECTION_META, StreamSectionBody } from './StreamSections';
 import type { SecId } from './StreamSections';
+import { useShallow } from 'zustand/react/shallow';
 
 const SERVICE_TABS: PillTabItem<SecId>[] = ALL_IDS.map((id) => ({
   id,
@@ -21,7 +23,7 @@ export function ServiceModal({ tab, onTab, onClose }: {
   onTab: (id: SecId) => void;
   onClose: () => void;
 }) {
-  const { serviceConfig, setServiceConfig } = useStudio();
+  const { serviceConfig, setServiceConfig } = useStudio(useShallow((s) => ({ serviceConfig: s.serviceConfig, setServiceConfig: s.setServiceConfig })));
   const [saving, setSaving] = useState(false);
 
   const enabled = serviceConfig?.tts_enabled ?? true;
@@ -35,7 +37,7 @@ export function ServiceModal({ tab, onTab, onClose }: {
   };
 
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={onClose}>
+    <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={onClose} onClick={onClose}>
       <div
         className="service-modal"
         role="dialog"
@@ -86,6 +88,6 @@ export function ServiceModal({ tab, onTab, onClose }: {
           </section>
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

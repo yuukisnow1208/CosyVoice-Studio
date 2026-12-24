@@ -16,6 +16,8 @@ import { Collapse } from './Collapse';
 import { Dropdown } from './Dropdown';
 import { DateFilter } from './DateFilter';
 import { ClearHistoryDialog } from './ClearHistoryDialog';
+import { ModalMask } from './ModalMask';
+import { useShallow } from 'zustand/react/shallow';
 
 const CLOUD_ENGINES = new Set(['volc', 'ali', 'minimax']);
 
@@ -40,7 +42,7 @@ export function HistoryPage() {
     localEngine, setLocalEngine,
     histId, histPlaying, histProgress, histElapsed, histDuration, histError,
     toggleHistoryPlay, stopHistory, downloadHistory, exportHistory, exportFile,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ history: s.history, removeHistory: s.removeHistory, setView: s.setView, voices: s.voices, selectVoice: s.selectVoice, setText: s.setText, setEngine: s.setEngine, setVolcParams: s.setVolcParams, setAliParams: s.setAliParams, setMinimaxParams: s.setMinimaxParams, setSynthMode: s.setSynthMode, showDialog: s.showDialog, localEngine: s.localEngine, setLocalEngine: s.setLocalEngine, histId: s.histId, histPlaying: s.histPlaying, histProgress: s.histProgress, histElapsed: s.histElapsed, histDuration: s.histDuration, histError: s.histError, toggleHistoryPlay: s.toggleHistoryPlay, stopHistory: s.stopHistory, downloadHistory: s.downloadHistory, exportHistory: s.exportHistory, exportFile: s.exportFile })));
   const [q, setQ] = useState('');
   const [clearOpen, setClearOpen] = useState(false);
   const [modelFilter, setModelFilter] = useState('all');
@@ -630,11 +632,12 @@ export function HistoryPage() {
       {clearOpen && <ClearHistoryDialog onClose={() => setClearOpen(false)} />}
 
       {exportOpen && (
-        <div
+        <ModalMask
           className="ovl-mask dialog-ovl"
           role="dialog"
           aria-modal="true"
           aria-label="导出合成历史"
+          onClose={() => { if (!exporting) setExportOpen(false); }}
           onClick={() => { if (!exporting) setExportOpen(false); }}
         >
           <div className="ovl-card dialog-card hist-export-dialog" onClick={(e) => e.stopPropagation()}>
@@ -683,7 +686,7 @@ export function HistoryPage() {
               <button type="button" className="cs-text" disabled={exporting} onClick={() => setExportOpen(false)}>取消</button>
             </div>
           </div>
-        </div>
+        </ModalMask>
       )}
     </div>
   );

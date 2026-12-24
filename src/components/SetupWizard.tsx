@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, Gauge, HardDrive, Pause, Play, TriangleAlert, X, Cpu } from 'lucide-react';
 import type { DlProgress, DlJob, ModelVariant } from '../types';
 import { confirmDownload } from '../downloadSession';
+import { ModalMask } from './ModalMask';
 
 const GB = 1024 ** 3;
 
@@ -238,7 +239,13 @@ export function SetupWizard() {
   const pct = Math.max(0, Math.min(100, prog?.percent || 0));
 
   return (
-    <div className="ovl-mask setup-ovl" role="dialog" aria-modal="true" aria-label="首次启动准备">
+    <ModalMask
+      className="ovl-mask setup-ovl"
+      role="dialog"
+      aria-modal="true"
+      aria-label="首次启动准备"
+      onClose={() => setOpen(false)}
+    >
       <div className="setup-card">
         <button className="setup-close" onClick={() => setOpen(false)} aria-label="稍后再说" title="稍后再说">
           <X size={18} />
@@ -476,6 +483,6 @@ export function SetupWizard() {
           </>
         )}
       </div>
-    </div>
+    </ModalMask>
   );
 }

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { ChevronDown, Dices, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { Dropdown } from './Dropdown';
+import { ModalMask } from './ModalMask';
 import { Switch } from './Switch';
 import { ALI_DEFAULTS, MINIMAX_DEFAULTS, VOLC_DEFAULTS } from '../cloud/engines';
 import {
@@ -13,6 +14,7 @@ import {
   ALI_SAMPLE_RATES, MINIMAX_SAMPLE_RATES, VOLC_SAMPLE_RATES,
 } from '../../electron/cloud/contract';
 import type { ReplaceRule } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 function Row({ label, value, children }: {
   label: string; value: string; children: ReactNode;
@@ -112,7 +114,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
     engine, volcParams, aliParams, minimaxParams,
     setVolcParams, resetVolcParams, setAliParams, resetAliParams,
     setMinimaxParams, resetMinimaxParams,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ engine: s.engine, volcParams: s.volcParams, aliParams: s.aliParams, minimaxParams: s.minimaxParams, setVolcParams: s.setVolcParams, resetVolcParams: s.resetVolcParams, setAliParams: s.setAliParams, resetAliParams: s.resetAliParams, setMinimaxParams: s.setMinimaxParams, resetMinimaxParams: s.resetMinimaxParams })));
   const isVolc = engine === 'volc';
   const isAli = engine === 'ali';
   const isMinimax = engine === 'minimax';
@@ -141,7 +143,7 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
       : `情绪 ${MINIMAX_EMOTIONS.find((e) => e.value === minimaxParams.emotion)?.label ?? '自动'} · 语种增强 ${MINIMAX_LANGUAGE_BOOSTS.find((l) => l.value === minimaxParams.languageBoost)?.label ?? '自动'}`;
 
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={onClose}>
+    <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={onClose} onClick={onClose}>
       <div
         className="params-modal"
         role="dialog"
@@ -459,6 +461,6 @@ export function CloudParamsModal({ onClose }: { onClose(): void }) {
           </div>
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

@@ -12,6 +12,7 @@ import { hashHue } from '../cloud/voiceMeta';
 import { CloudVoicePicker } from './CloudVoicePicker';
 import { expressionChips } from '../expression';
 import { voiceFit, voiceFitTitle } from '../voiceFit';
+import { useShallow } from 'zustand/react/shallow';
 
 const BARS = 48;
 
@@ -35,7 +36,7 @@ export function BottomBar() {
     generate, togglePlay, replay, downloadWav,
     synthMode, vcSource, vcUploading, runVc,
     localEngine, localEngines, localParams,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ setView: s.setView, voices: s.voices, currentVoiceId: s.currentVoiceId, selectVoice: s.selectVoice, text: s.text, setText: s.setText, chips: s.chips, status: s.status, genProgress: s.genProgress, genTotal: s.genTotal, setHistoryOpen: s.setHistoryOpen, serverOnline: s.serverOnline, engine: s.engine, cloud: s.cloud, volcParams: s.volcParams, aliParams: s.aliParams, minimaxParams: s.minimaxParams, cloudCatalogs: s.cloudCatalogs, loadCloudCatalog: s.loadCloudCatalog, waveBars: s.waveBars, liveBars: s.liveBars, playedRatio: s.playedRatio, timeLabel: s.timeLabel, paused: s.paused, hasAudio: s.hasAudio, generate: s.generate, togglePlay: s.togglePlay, replay: s.replay, downloadWav: s.downloadWav, synthMode: s.synthMode, vcSource: s.vcSource, vcUploading: s.vcUploading, runVc: s.runVc, localEngine: s.localEngine, localEngines: s.localEngines, localParams: s.localParams })));
 
   const activeVoices = engine === 'local' ? voicesForEngine(voices, localEngine) : voices;
   const localEngineInfo = localEngines.find((e) => e.id === localEngine);

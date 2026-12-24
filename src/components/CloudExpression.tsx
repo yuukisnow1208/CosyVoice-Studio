@@ -4,6 +4,7 @@ import { HelpTip } from './HelpTip';
 import { tagsFor } from '../../electron/cloud/markup';
 import type { TagDef } from '../../electron/cloud/contract';
 import { ALI_VOICES } from '../cloud/catalog';
+import { useShallow } from 'zustand/react/shallow';
 
 /** Rows longer than this fold behind 更多. */
 const TAG_PREVIEW = 16;
@@ -57,7 +58,7 @@ function TagRow({ label, defs, onInsert }: {
  * the local tag row uses, so the textarea keeps its caret and focus.
  */
 export function CloudExpression({ onInsert }: { onInsert(tag: string): void }) {
-  const { engine, volcParams, aliParams, setVolcParams, setAliParams } = useStudio();
+  const { engine, volcParams, aliParams, setVolcParams, setAliParams } = useStudio(useShallow((s) => ({ engine: s.engine, volcParams: s.volcParams, aliParams: s.aliParams, setVolcParams: s.setVolcParams, setAliParams: s.setAliParams })));
   const isVolc = engine === 'volc';
   const isAli = engine === 'ali';
   const isMinimax = engine === 'minimax';

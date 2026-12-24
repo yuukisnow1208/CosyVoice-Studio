@@ -9,6 +9,7 @@ import { baseUrl } from '../api';
 import { confirmDownload, runResumable } from '../downloadSession';
 import { HelpTip } from './HelpTip';
 import type { AppInfo } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 const GITHUB = 'https://github.com/yuukisnow1208';
 const LICENSE = 'https://www.apache.org/licenses/LICENSE-2.0';
@@ -88,7 +89,7 @@ export function AboutPage() {
   const {
     health, serverOnline, serviceConfig,
     beginInstall, clearInstall, showDialog, installJob,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ health: s.health, serverOnline: s.serverOnline, serviceConfig: s.serviceConfig, beginInstall: s.beginInstall, clearInstall: s.clearInstall, showDialog: s.showDialog, installJob: s.installJob })));
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [logPath, setLogPath] = useState('');
   const [note, setNote] = useState('');

@@ -1,8 +1,8 @@
-import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { Dices, FolderOpen, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { Dropdown } from './Dropdown';
+import { ModalMask } from './ModalMask';
 import { ExpressionPresetRow } from './ExpressionPresetRow';
 import { Switch } from './Switch';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../providers';
 import type { ParamField } from '../providers';
 import { LOCAL_ENGINE_LABELS } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 function Row({ label, value, children }: {
   label: string; value: string; children: ReactNode;
@@ -27,7 +28,7 @@ function Row({ label, value, children }: {
 }
 
 function SeedRow() {
-  const { synthParams, setSynthParams } = useStudio();
+  const { synthParams, setSynthParams } = useStudio(useShallow((s) => ({ synthParams: s.synthParams, setSynthParams: s.setSynthParams })));
   const seed = synthParams.seed;
   return (
     <>
@@ -105,7 +106,7 @@ export function SchemaPanel({ engine, keys, hideFooter, showLongText }: {
   const {
     localParams, setLocalParams, resetLocalParams, localEngines,
     synthParams, setSynthParams,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ localParams: s.localParams, setLocalParams: s.setLocalParams, resetLocalParams: s.resetLocalParams, localEngines: s.localEngines, synthParams: s.synthParams, setSynthParams: s.setSynthParams })));
   const defaults = providerParamDefaults(engine);
   const q = localParams[engine] || defaults;
   const info = localEngines.find((e) => e.id === engine);
@@ -483,15 +484,9 @@ export function LocalEngineParamsModal({ engine, onClose }: {
   engine: string;
   onClose(): void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const label = providerById(engine)?.name || LOCAL_ENGINE_LABELS[engine] || engine;
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={onClose}>
+    <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={onClose} onClick={onClose}>
       <div
         className="params-modal"
         role="dialog"
@@ -511,6 +506,6 @@ export function LocalEngineParamsModal({ engine, onClose }: {
           <SchemaPanel engine={engine} showLongText />
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
 import { Check, TriangleAlert, CircleX, AppWindow, Minimize2, Power, Pause, Play, X } from 'lucide-react';
 import { useStudio } from '../store';
+import { ModalMask } from './ModalMask';
 
 const R = 46;
 const CIRC = 2 * Math.PI * R;
@@ -20,7 +20,7 @@ export function InstallOverlay() {
   const paused = job.phase === 'paused' || !!job.paused;
 
   return (
-    <div className="ovl-mask install-ovl" role="dialog" aria-modal="true" aria-label={job.title}>
+    <ModalMask className="ovl-mask install-ovl" role="dialog" aria-modal="true" aria-label={job.title}>
       <div className="ovl-card install-card">
         {job.phase !== 'error' && (
           <button
@@ -111,26 +111,21 @@ export function InstallOverlay() {
           </div>
         )}
       </div>
-    </div>
+    </ModalMask>
   );
 }
 
 /** One-time prompt shown by the main process the first time the main window
  *  is closed: ask whether closing should hide to tray or quit the app. */
 export function ClosePrompt({ onChoose }: { onChoose: (action: 'minimize' | 'quit' | 'cancel') => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onChoose('cancel');
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onChoose]);
-
   return (
-    <div className="ovl-mask dialog-ovl" role="dialog" aria-modal="true" aria-labelledby="close-prompt-title">
+    <ModalMask
+      className="ovl-mask dialog-ovl"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="close-prompt-title"
+      onClose={() => onChoose('cancel')}
+    >
       <div className="ovl-card dialog-card close-prompt">
         <div className="dialog-mark info" aria-hidden="true">
           <AppWindow size={24} />
@@ -159,7 +154,7 @@ export function ClosePrompt({ onChoose }: { onChoose: (action: 'minimize' | 'qui
           <button type="button" className="cs-text" onClick={() => onChoose('cancel')}>取消</button>
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }
 
@@ -181,7 +176,7 @@ export function AppDialogHost() {
   };
 
   return (
-    <div className="ovl-mask dialog-ovl" role="dialog" aria-modal="true" aria-label={title}>
+    <ModalMask className="ovl-mask dialog-ovl" role="dialog" aria-modal="true" aria-label={title} onClose={dismiss}>
       <div className={`ovl-card dialog-card ${tone}`}>
         <div className={`dialog-mark ${tone}`} aria-hidden="true">
           {tone === 'ok' ? <Check size={24} strokeWidth={2.6} /> : tone === 'warn' ? <TriangleAlert size={24} /> : <CircleX size={24} />}
@@ -208,6 +203,6 @@ export function AppDialogHost() {
           )}
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

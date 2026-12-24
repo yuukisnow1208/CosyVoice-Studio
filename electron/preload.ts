@@ -100,6 +100,7 @@ contextBridge.exposeInMainWorld('studio', {
       ipcRenderer.invoke('app:openFolder', which) as Promise<{ ok: boolean; message?: string }>,
     openExternal: (url: string) =>
       ipcRenderer.invoke('app:openExternal', url) as Promise<{ ok: boolean; message?: string }>,
+    clientToken: () => ipcRenderer.invoke('app:clientToken') as Promise<string>,
   },
   win: {
     minimize: () => ipcRenderer.invoke('win:minimize'),

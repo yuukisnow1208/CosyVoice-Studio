@@ -6,6 +6,7 @@ import { CLOUD_PREFS_DEFAULT } from '../../electron/cloud/contract';
 import type {
   AliRegion, AsrKeyMode, CloudProvider, CloudTestRequest, DeepseekModel, MinimaxRegion,
 } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 interface TestState {
   busy: boolean;
@@ -93,7 +94,7 @@ export function CloudSettings() {
   const {
     cloud, refreshCloud, setCloudSecret, setCloudPrefs, testCloud,
     testAsr: runAsrTest, volcParams, aliParams, minimaxParams,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ cloud: s.cloud, refreshCloud: s.refreshCloud, setCloudSecret: s.setCloudSecret, setCloudPrefs: s.setCloudPrefs, testCloud: s.testCloud, testAsr: s.testAsr, volcParams: s.volcParams, aliParams: s.aliParams, minimaxParams: s.minimaxParams })));
   const [drafts, setDrafts] = useState<Record<CloudProvider, string>>({
     deepseek: '', volc: '', ali: '', minimax: '',
   });

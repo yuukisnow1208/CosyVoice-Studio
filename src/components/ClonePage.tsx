@@ -19,6 +19,7 @@ import { HelpTip } from './HelpTip';
 import { Dropdown } from './Dropdown';
 import { CloudUnavailable } from './CloudUnavailable';
 import { cloudProviderName } from '../cloud/service';
+import { useShallow } from 'zustand/react/shallow';
 
 /** Clone endpoint reads at most 30 s; ASR matches that window exactly. */
 const ASR_SECONDS = 30;
@@ -72,7 +73,7 @@ export function ClonePage() {
     cloud, refreshCloud, transcribeAudio, cancelTranscribe,
     cloudVoices, cloneCloudVoice, removeCloudVoice, useCloudVoice,
     aliParams, localEngine, localEngines, serverOnline,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ refreshVoices: s.refreshVoices, setView: s.setView, openSettings: s.openSettings, selectVoice: s.selectVoice, engine: s.engine, cloud: s.cloud, refreshCloud: s.refreshCloud, transcribeAudio: s.transcribeAudio, cancelTranscribe: s.cancelTranscribe, cloudVoices: s.cloudVoices, cloneCloudVoice: s.cloneCloudVoice, removeCloudVoice: s.removeCloudVoice, useCloudVoice: s.useCloudVoice, aliParams: s.aliParams, localEngine: s.localEngine, localEngines: s.localEngines, serverOnline: s.serverOnline })));
   const [mode, setMode] = useState<'local' | 'cloud'>(
     engine === 'local' ? 'local' : 'cloud',
   );

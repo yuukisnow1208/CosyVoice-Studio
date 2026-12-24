@@ -4,6 +4,8 @@ import {
 } from 'lucide-react';
 import type { CheckItem, SharePreview } from '../../electron/voiceShareTypes';
 import { useStudio } from '../store';
+import { ModalMask } from './ModalMask';
+import { useShallow } from 'zustand/react/shallow';
 
 type Phase = 'pick' | 'inspecting' | 'report' | 'importing' | 'done';
 
@@ -19,7 +21,7 @@ interface Inspected {
  * inspection report first and only writes the voice after the user confirms.
  */
 export function VoiceImportDialog({ onClose }: { onClose: () => void }) {
-  const { refreshVoices, selectVoice } = useStudio();
+  const { refreshVoices, selectVoice } = useStudio(useShallow((s) => ({ refreshVoices: s.refreshVoices, selectVoice: s.selectVoice })));
   const [phase, setPhase] = useState<Phase>('pick');
   const [inspected, setInspected] = useState<Inspected | null>(null);
   const [error, setError] = useState('');
@@ -103,7 +105,7 @@ export function VoiceImportDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={close}>
+    <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={close} onClick={close}>
       <div
         className="tone-modal voice-share-modal"
         role="dialog"
@@ -239,6 +241,6 @@ export function VoiceImportDialog({ onClose }: { onClose: () => void }) {
           )}
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

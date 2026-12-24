@@ -5,9 +5,10 @@ import { CoverArt, coverTint } from '../art';
 import { useStudio, voiceEngine } from '../store';
 import { favoriteVoice } from '../api';
 import { useAudition } from '../audition';
+import { useShallow } from 'zustand/react/shallow';
 
 export function VoiceCard({ voice, onExport }: { voice: Voice; onExport?: (v: Voice) => void }) {
-  const { currentVoiceId, selectVoice, refreshVoices, deleteVoice, showDialog } = useStudio();
+  const { currentVoiceId, selectVoice, refreshVoices, deleteVoice, showDialog } = useStudio(useShallow((s) => ({ currentVoiceId: s.currentVoiceId, selectVoice: s.selectVoice, refreshVoices: s.refreshVoices, deleteVoice: s.deleteVoice, showDialog: s.showDialog })));
   const [auditioning, toggleAudition] = useAudition(voice.id);
   const selected = voice.id === currentVoiceId;
 

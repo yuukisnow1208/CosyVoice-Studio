@@ -11,11 +11,17 @@ import type { ChipRef, MarkupSpec, TagDef, TtsEngineId } from './contract';
 /** local engine: matches TAG_INSERTS in src/types.ts. */
 const local: TagDef[] = [
   { tag: '[breath]', zh: '换气', kind: 'sound' },
+  { tag: '[quick_breath]', zh: '急促换气', kind: 'sound' },
   { tag: '[laughter]', zh: '笑声', kind: 'sound' },
   { tag: '[sigh]', zh: '叹气', kind: 'sound' },
   { tag: '[cough]', zh: '咳嗽', kind: 'sound' },
   { tag: '[noise]', zh: '杂音', kind: 'sound' },
   { tag: '[lipsmack]', zh: '咂嘴', kind: 'sound' },
+  { tag: '[clucking]', zh: '咂舌', kind: 'sound' },
+  { tag: '[accent]', zh: '口音', kind: 'sound' },
+  { tag: '[hissing]', zh: '嘶声', kind: 'sound' },
+  { tag: '[vocalized-noise]', zh: '人声杂音', kind: 'sound' },
+  { tag: '[mn]', zh: '嗯声', kind: 'sound' },
   { tag: '<strong></strong>', zh: '重读', kind: 'pair' },
   { tag: '<laughter></laughter>', zh: '笑着说', kind: 'pair' },
 ];

@@ -1,7 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, Tray, Menu, nativeImage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell, Tray, Menu, nativeImage } from 'electron';
 import { spawn, ChildProcess } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import { RepoDownloader, listRepo, variantBytes, cleanPartials, fetchRepoJson, DlProgress, JobHandle, RepoKind, ModelVariant } from './downloader';
@@ -232,6 +233,42 @@ function readConfiguredPort(): number {
 let serverPort = 51701;
 const serverUrlNow = () => `http://127.0.0.1:${serverPort}`;
 
+// Persistent per-install nonce that marks renderer requests to the embedded
+// backend as same-install (the page origin is file:// in production). Stored
+// next to settings so a backend process orphaned by a crash or a manual dev
+// launch still recognizes the next app run.
+let clientToken = '';
+function loadClientToken(): string {
+  const file = path.join(userDir(), 'client-token');
+  try {
+    const saved = fs.readFileSync(file, 'utf-8').trim();
+    if (/^[a-f0-9]{32,}$/.test(saved)) return saved;
+  } catch { /* first run */ }
+  const next = crypto.randomBytes(24).toString('hex');
+  try {
+    fs.mkdirSync(userDir(), { recursive: true });
+    fs.writeFileSync(file, next, { mode: 0o600 });
+  } catch { /* in-memory token still works for this session */ }
+  return next;
+}
+
+function installClientTokenHeader(): void {
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['http://127.0.0.1/*', 'http://localhost/*'] },
+    (details, callback) => {
+      const headers = details.requestHeaders;
+      try {
+        const target = new URL(details.url);
+        const local = target.hostname === '127.0.0.1' || target.hostname === 'localhost';
+        if (local && Number(target.port || 80) === serverPort && clientToken) {
+          headers['X-Voice-Desktop'] = clientToken;
+        }
+      } catch { /* unparsable URL: pass through untouched */ }
+      callback({ requestHeaders: headers });
+    },
+  );
+}
+
 function healthCheck(timeoutMs: number): Promise<boolean> {
   const started = Date.now();
   return new Promise((resolve) => {
@@ -359,6 +396,7 @@ async function bootServer(): Promise<boolean> {
       COSYVOICE_LAZY: readAutoLoad() ? '0' : '1',
       // explicit so the server never has to guess where the IR drop landed
       COSYVOICE_OV_DIR: ovDest(),
+      COSYVOICE_CLIENT_TOKEN: clientToken,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -541,6 +579,14 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
+  });
+  const entryDir = pathToFileURL(path.join(__dirname, '..', 'dist') + path.sep).href;
+  const devOrigin = 'http://localhost:5173';
+  win.webContents.on('will-navigate', (event, url) => {
+    const allowed = IS_DEV ? url === devOrigin || url.startsWith(devOrigin + '/') : url.startsWith(entryDir);
+    if (allowed) return;
+    event.preventDefault();
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
   win.on('maximize', () => win?.webContents.send('window:maximized', true));
   win.on('unmaximize', () => win?.webContents.send('window:maximized', false));
@@ -736,6 +782,8 @@ ipcMain.handle('app:info', () => ({
   logs: app.getPath('logs'),
   exec: app.getPath('exe'),
 }));
+
+ipcMain.handle('app:clientToken', () => clientToken);
 
 ipcMain.handle('app:openFolder', async (_e, which: unknown) => {
   const key = typeof which === 'string' ? which : '';
@@ -2190,6 +2238,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     cleanStaleInstallers();
     loadClosePrefs();
+    clientToken = loadClientToken();
+    installClientTokenHeader();
     createWindow();
     createTray();
     // Start immediately — the renderer reads the phase from server:state, so it

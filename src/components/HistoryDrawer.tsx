@@ -4,13 +4,14 @@ import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { fmtDur, fmtDateTime } from '../historyFormat';
 import { ClearHistoryDialog } from './ClearHistoryDialog';
+import { useShallow } from 'zustand/react/shallow';
 
 export function HistoryDrawer() {
   const {
     historyOpen, setHistoryOpen, history, removeHistory,
     histId, histPlaying, histProgress, histError,
     toggleHistoryPlay, downloadHistory, stopHistory,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ historyOpen: s.historyOpen, setHistoryOpen: s.setHistoryOpen, history: s.history, removeHistory: s.removeHistory, histId: s.histId, histPlaying: s.histPlaying, histProgress: s.histProgress, histError: s.histError, toggleHistoryPlay: s.toggleHistoryPlay, downloadHistory: s.downloadHistory, stopHistory: s.stopHistory })));
   const [clearOpen, setClearOpen] = useState(false);
 
   // leaving the drawer keeps playback going, but drop the error banner state

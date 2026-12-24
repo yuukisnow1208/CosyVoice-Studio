@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { useStudio } from '../store';
 import { HelpTip } from './HelpTip';
+import { useShallow } from 'zustand/react/shallow';
 
 const fmtDur = (sec: number) => {
   const m = Math.floor(sec / 60);
@@ -17,7 +18,7 @@ const fmtDur = (sec: number) => {
  * recording, previews it and shows what the plan will do.
  */
 export function VcSourceCard() {
-  const { vcSource, vcUploading, vcError, loadVcSource, clearVcSource, status, engine } = useStudio();
+  const { vcSource, vcUploading, vcError, loadVcSource, clearVcSource, status, engine } = useStudio(useShallow((s) => ({ vcSource: s.vcSource, vcUploading: s.vcUploading, vcError: s.vcError, loadVcSource: s.loadVcSource, clearVcSource: s.clearVcSource, status: s.status, engine: s.engine })));
   const generating = status === 'generating';
   const cloudVc = engine !== 'local';
   const [over, setOver] = useState(false);

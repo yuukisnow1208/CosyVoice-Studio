@@ -6,6 +6,7 @@ import { Dropdown } from './Dropdown';
 import { ExpressionPresetRow } from './ExpressionPresetRow';
 import { HelpTip } from './HelpTip';
 import { SchemaPanel } from './LocalEngineParams';
+import { useShallow } from 'zustand/react/shallow';
 
 export { toneSig } from '../expression';
 
@@ -18,7 +19,7 @@ export function ToneEditor() {
   const {
     chips, toggleChip, setGroupChip, customInstruct, setCustomInstruct,
     localEngine,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ chips: s.chips, toggleChip: s.toggleChip, setGroupChip: s.setGroupChip, customInstruct: s.customInstruct, setCustomInstruct: s.setCustomInstruct, localEngine: s.localEngine })));
 
   const meta = expressionMeta(localEngine);
   const isBuiltin = localEngine === DEFAULT_LOCAL_PROVIDER_ID;

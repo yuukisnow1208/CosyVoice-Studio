@@ -2,7 +2,9 @@ import { useEffect } from 'react';
 import { AlertTriangle, Check, Layers, Loader2, RotateCcw, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { providerById, providerVariantLabel } from '../providers';
+import { ModalMask } from './ModalMask';
 import type { TrainingAsset, ActiveAssetInfo } from '../api';
+import { useShallow } from 'zustand/react/shallow';
 
 type ModalEngine = 'cosyvoice' | 'gsv5' | 'voxcpm';
 
@@ -65,13 +67,6 @@ function assetSubtitle(asset: TrainingAsset, engine: ModalEngine): string {
   return bits.join(' · ');
 }
 
-function assetModelKey(asset: TrainingAsset, engine: ModalEngine): string {
-  if (asset.model_key) return asset.model_key;
-  if (engine === 'cosyvoice') return asset.base_llm || 'llm.pt';
-  if (engine === 'gsv5') return asset.variant || '';
-  return 'voxcpm2';
-}
-
 function modelTitle(engine: ModalEngine, key: string): string {
   if (engine === 'cosyvoice') {
     if (key === 'llm.rl.pt') return 'RL（推荐）';
@@ -87,15 +82,9 @@ export function TrainedAssetModal() {
     weightModalEngine, closeWeightModal, trainingAssets, trainingAssetActive,
     trainingAssetModelKey, weightSwitching, weightError, localEngineSaving,
     localEngine, serverOnline, inferEngine, activateTrainingAsset, refreshTrainingAssets,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ weightModalEngine: s.weightModalEngine, closeWeightModal: s.closeWeightModal, trainingAssets: s.trainingAssets, trainingAssetActive: s.trainingAssetActive, trainingAssetModelKey: s.trainingAssetModelKey, weightSwitching: s.weightSwitching, weightError: s.weightError, localEngineSaving: s.localEngineSaving, localEngine: s.localEngine, serverOnline: s.serverOnline, inferEngine: s.inferEngine, activateTrainingAsset: s.activateTrainingAsset, refreshTrainingAssets: s.refreshTrainingAssets })));
   const engine = weightModalEngine as ModalEngine;
   const validEngine = engine === 'cosyvoice' || engine === 'gsv5' || engine === 'voxcpm';
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeWeightModal(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [closeWeightModal]);
 
   useEffect(() => {
     if (weightModalEngine && validEngine) void refreshTrainingAssets(engine);
@@ -106,7 +95,7 @@ export function TrainedAssetModal() {
   const currentKey = trainingAssetModelKey[engine] || '';
   const assets = (trainingAssets[engine] || []).filter((asset) => {
     if (asset.compatible === false) return false;
-    const key = assetModelKey(asset, engine);
+    const key = asset.model_key || '';
     return !currentKey || !key || key === currentKey;
   });
   const active = trainingAssetActive[engine];
@@ -130,7 +119,7 @@ export function TrainedAssetModal() {
     (active?.kind === 'trained' || active?.kind === 'partial') && active.asset_id === asset.id;
 
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={closeWeightModal}>
+    <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={closeWeightModal} onClick={closeWeightModal}>
       <div
         className="params-modal weight-modal"
         role="dialog"
@@ -239,6 +228,6 @@ export function TrainedAssetModal() {
           )}
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

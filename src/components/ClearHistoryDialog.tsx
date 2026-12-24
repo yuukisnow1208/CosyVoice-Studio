@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { History, Trash2, TriangleAlert } from 'lucide-react';
 import { useStudio } from '../store';
+import { ModalMask } from './ModalMask';
 
 /**
  * Clear-history flow: choose whether to keep the cached audio files; deleting
@@ -11,17 +12,6 @@ export function ClearHistoryDialog({ onClose }: { onClose: () => void }) {
   const clearHistory = useStudio((s) => s.clearHistory);
   const [confirmFiles, setConfirmFiles] = useState(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const finish = (clearFiles: boolean) => {
     clearHistory(clearFiles);
     onClose();
@@ -29,7 +19,7 @@ export function ClearHistoryDialog({ onClose }: { onClose: () => void }) {
 
   if (!confirmFiles) {
     return (
-      <div className="ovl-mask dialog-ovl" role="dialog" aria-modal="true" aria-labelledby="clear-history-title" onClick={onClose}>
+      <ModalMask className="ovl-mask dialog-ovl" role="dialog" aria-modal="true" aria-labelledby="clear-history-title" onClose={onClose} onClick={onClose}>
         <div className="ovl-card dialog-card clear-history-dialog" onClick={(e) => e.stopPropagation()}>
           <div className="dialog-mark warn" aria-hidden="true"><Trash2 size={24} /></div>
           <b className="dialog-title" id="clear-history-title">清空合成历史</b>
@@ -54,12 +44,12 @@ export function ClearHistoryDialog({ onClose }: { onClose: () => void }) {
             <button type="button" className="cs-text" onClick={onClose}>取消</button>
           </div>
         </div>
-      </div>
+      </ModalMask>
     );
   }
 
   return (
-    <div className="ovl-mask dialog-ovl" role="dialog" aria-modal="true" aria-labelledby="clear-history-title" onClick={onClose}>
+    <ModalMask className="ovl-mask dialog-ovl" role="dialog" aria-modal="true" aria-labelledby="clear-history-title" onClose={onClose} onClick={onClose}>
       <div className="ovl-card dialog-card clear-history-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="dialog-mark error" aria-hidden="true"><TriangleAlert size={24} /></div>
         <b className="dialog-title" id="clear-history-title">确认同时清除文件？</b>
@@ -69,6 +59,6 @@ export function ClearHistoryDialog({ onClose }: { onClose: () => void }) {
           <button type="button" className="cs-primary danger" onClick={() => finish(true)}>确认清除</button>
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

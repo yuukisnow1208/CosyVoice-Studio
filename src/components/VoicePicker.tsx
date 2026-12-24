@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check, Search, X } from 'lucide-react';
 import { useStudio, voicesForEngine } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { CAT_LABELS, LOCAL_ENGINE_LABELS } from '../types';
 import type { Voice } from '../types';
 import { voiceFit, voiceFitTitle } from '../voiceFit';
+import { ModalMask } from './ModalMask';
+import { useShallow } from 'zustand/react/shallow';
 
 const CAT_ORDER = ['user', 'hot', 'dialect', 'lang', 'emo'];
 
@@ -29,7 +31,7 @@ function groupVoices(voices: Voice[], q: string): { cat: string; items: Voice[] 
  * grid can afford covers, tags and a search box.
  */
 export function VoicePicker({ onClose }: { onClose(): void }) {
-  const { voices, currentVoiceId, selectVoice, engine, localEngine, localParams } = useStudio();
+  const { voices, currentVoiceId, selectVoice, engine, localEngine, localParams } = useStudio(useShallow((s) => ({ voices: s.voices, currentVoiceId: s.currentVoiceId, selectVoice: s.selectVoice, engine: s.engine, localEngine: s.localEngine, localParams: s.localParams })));
   const voxMode = String(localParams.voxcpm?.mode || '');
   const [q, setQ] = useState('');
   const activeVoices = useMemo(
@@ -39,16 +41,10 @@ export function VoicePicker({ onClose }: { onClose(): void }) {
 
   const groups = useMemo(() => groupVoices(activeVoices, q), [activeVoices, q]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const pick = (id: string) => { selectVoice(id); onClose(); };
 
   return (
-    <div className="ovl-mask voice-ovl no-chain" onClick={onClose}>
+    <ModalMask className="ovl-mask voice-ovl no-chain" onClose={onClose} onClick={onClose}>
       <div
         className="voice-picker"
         role="dialog"
@@ -136,6 +132,6 @@ export function VoicePicker({ onClose }: { onClose(): void }) {
           ))}
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

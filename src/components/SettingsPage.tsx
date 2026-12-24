@@ -19,6 +19,7 @@ import { providerById, providerName, providerVariantLabel } from '../providers';
 import { cloudEngineName } from '../cloud/engines';
 import { EngineExtras } from './EngineExtras';
 import type { UnifiedProviderStatus } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 const MODES: { id: KeepMode; title: string; desc: string; icon: typeof Zap }[] = [
   { id: 'always', title: '常驻显存', desc: '模型始终加载在显存中，响应最快（约 9 GB 显存）', icon: Zap },
@@ -75,7 +76,7 @@ export function SettingsPage() {
     sysInfo, loadSystemInfo,
     engine, localEngine, localEngines, localEngineSaving, localEngineError, setLocalEngineConfig,
     reconnectBackend, settingsTab: tab, openSettings: setTab,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ health: s.health, serverOnline: s.serverOnline, serverPhase: s.serverPhase, serverSince: s.serverSince, keepMode: s.keepMode, setKeepMode: s.setKeepMode, keepSaving: s.keepSaving, resident: s.resident, refreshResidency: s.refreshResidency, devicePref: s.devicePref, setDevicePref: s.setDevicePref, activeDevice: s.activeDevice, devices: s.devices, deviceSaving: s.deviceSaving, inferEngine: s.inferEngine, engines: s.engines, engineSaving: s.engineSaving, setInferEngine: s.setInferEngine, torchFp16: s.torchFp16, setTorchFp16: s.setTorchFp16, ovModelDir: s.ovModelDir, sysInfo: s.sysInfo, loadSystemInfo: s.loadSystemInfo, engine: s.engine, localEngine: s.localEngine, localEngines: s.localEngines, localEngineSaving: s.localEngineSaving, localEngineError: s.localEngineError, setLocalEngineConfig: s.setLocalEngineConfig, reconnectBackend: s.reconnectBackend, settingsTab: s.settingsTab, openSettings: s.openSettings })));
   const [backendStatus, setBackendStatus] = useState<{ autoLoad: boolean } | null>(null);
   const [backendMsg, setBackendMsg] = useState('');
   const [diag, setDiag] = useState<BackendDiag | null>(null);

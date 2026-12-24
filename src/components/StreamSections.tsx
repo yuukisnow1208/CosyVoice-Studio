@@ -5,6 +5,7 @@ import {
 import { useStudio } from '../store';
 import type { ServiceConfig } from '../api';
 import { Switch } from './Switch';
+import { useShallow } from 'zustand/react/shallow';
 
 export type SecId = 'api' | 'auth' | 'examples' | 'metrics';
 
@@ -36,7 +37,7 @@ export function StreamSectionBody({ id }: { id: SecId }) {
     lastMetrics,
     serviceConfig, setServiceConfig, localApiKey, setLocalApiKey,
     currentVoiceId,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ lastMetrics: s.lastMetrics, serviceConfig: s.serviceConfig, setServiceConfig: s.setServiceConfig, localApiKey: s.localApiKey, setLocalApiKey: s.setLocalApiKey, currentVoiceId: s.currentVoiceId })));
 
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -140,6 +141,27 @@ export function StreamSectionBody({ id }: { id: SecId }) {
     );
   }
 
+  const toggleAuth = (v: boolean) => {
+    if (!v) {
+      void patch({ auth_enabled: false });
+      return;
+    }
+    if (localApiKey) {
+      void patch({ auth_enabled: true });
+      return;
+    }
+    genKey();
+  };
+
+  const commitKey = () => {
+    const key = localApiKey.trim();
+    if (!key && cfg?.auth_enabled) {
+      void patch({ auth_enabled: false, api_key: '' });
+      return;
+    }
+    void patch({ api_key: key });
+  };
+
   if (id === 'auth') {
     return (
       <>
@@ -148,7 +170,7 @@ export function StreamSectionBody({ id }: { id: SecId }) {
             on={!!cfg?.auth_enabled}
             disabled={saving}
             label="启用 API Key"
-            onChange={(v) => void patch({ auth_enabled: v })}
+            onChange={toggleAuth}
           />
           <span className="st-switch-label">
             启用 API Key · {cfg?.auth_enabled ? '所有接口须携带 Bearer Key' : '接口当前对所有人开放'}
@@ -160,7 +182,7 @@ export function StreamSectionBody({ id }: { id: SecId }) {
               type={showKey ? 'text' : 'password'}
               value={localApiKey}
               onChange={(e) => setLocalApiKey(e.target.value)}
-              onBlur={() => void patch({ api_key: localApiKey })}
+              onBlur={commitKey}
               placeholder="未设置（启用鉴权前请先填写或生成）"
               aria-label="API Key"
             />

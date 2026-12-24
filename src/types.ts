@@ -322,6 +322,7 @@ export interface WindowStudio {
     info(): Promise<AppInfo>;
     openFolder(which: 'userData' | 'logs' | 'install' | 'audio'): Promise<{ ok: boolean; message?: string }>;
     openExternal(url: string): Promise<{ ok: boolean; message?: string }>;
+    clientToken(): Promise<string>;
   };
   win: {
     minimize(): void;

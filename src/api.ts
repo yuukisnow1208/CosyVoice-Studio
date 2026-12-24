@@ -2,6 +2,7 @@ import type { LocalEngineId, LocalEngineInfo, SentenceStamp, Voice } from './typ
 
 let base = 'http://127.0.0.1:51701';
 let apiKey = '';
+let clientToken = '';
 
 export function setApiKey(key: string): void { apiKey = key; }
 
@@ -10,7 +11,12 @@ function authHeaders(): Record<string, string> {
 }
 
 export async function initBase(): Promise<string> {
-  if (window.studio) base = await window.studio.serverUrl();
+  if (window.studio) {
+    base = await window.studio.serverUrl();
+    try {
+      clientToken = (await window.studio.app.clientToken()) || '';
+    } catch { clientToken = ''; }
+  }
   return base;
 }
 
@@ -726,7 +732,8 @@ function streamWs(
   h: StreamHandlers,
 ): { promise: Promise<void>; cancel(): void } {
   const tokenQ = apiKey ? `?token=${encodeURIComponent(apiKey)}` : '';
-  const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/api/ws${tokenQ}`);
+  const protocols = clientToken ? ['voice-desktop', clientToken] : undefined;
+  const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/api/ws${tokenQ}`, protocols);
   // PCM frames must not go through an async Blob→ArrayBuffer hop: the server
   // sends 'done' right after the last frame, and a promise that has not settled
   // yet means the caller builds its WAV from "no chunks" — that is how history

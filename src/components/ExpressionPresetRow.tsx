@@ -7,13 +7,14 @@ import {
 } from '../expression';
 import { providerParamDefaults } from '../providers';
 import { Dropdown } from './Dropdown';
+import { useShallow } from 'zustand/react/shallow';
 
 export function ExpressionPresetRow() {
   const {
     chips, customInstruct, synthParams, tonePresets,
     saveTonePreset, applyTonePreset, deleteTonePreset,
     localEngine, localParams,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ chips: s.chips, customInstruct: s.customInstruct, synthParams: s.synthParams, tonePresets: s.tonePresets, saveTonePreset: s.saveTonePreset, applyTonePreset: s.applyTonePreset, deleteTonePreset: s.deleteTonePreset, localEngine: s.localEngine, localParams: s.localParams })));
 
   const [naming, setNaming] = useState(false);
   const [presetName, setPresetName] = useState('');

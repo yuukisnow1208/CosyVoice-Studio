@@ -11,6 +11,7 @@ import {
   LOCAL_PROVIDERS, providerArchiveName, providerById, providerDefaultVariant,
   providerEnvSizeLabel, providerModelSizeLabel, providerVariantLabel,
 } from '../providers';
+import { useShallow } from 'zustand/react/shallow';
 
 function ComponentsMenu({ label, ariaLabel, children }: {
   label: string;
@@ -126,7 +127,7 @@ export function DownloadsPage() {
   const {
     beginInstall, clearInstall, showDialog, reconnectBackend, setRestartHint, installJob,
     localEngine, localEngines, localEngineSaving, setLocalEngineConfig, refreshLocalEngines,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ beginInstall: s.beginInstall, clearInstall: s.clearInstall, showDialog: s.showDialog, reconnectBackend: s.reconnectBackend, setRestartHint: s.setRestartHint, installJob: s.installJob, localEngine: s.localEngine, localEngines: s.localEngines, localEngineSaving: s.localEngineSaving, setLocalEngineConfig: s.setLocalEngineConfig, refreshLocalEngines: s.refreshLocalEngines })));
   const jobActive = !!installJob && installJob.phase !== 'done' && installJob.phase !== 'error';
 
   return (

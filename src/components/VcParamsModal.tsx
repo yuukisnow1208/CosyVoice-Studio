@@ -1,6 +1,8 @@
 import { Dices, Minus, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useStudio } from '../store';
 import { VC_DEFAULTS } from '../types';
+import { ModalMask } from './ModalMask';
+import { useShallow } from 'zustand/react/shallow';
 
 function Row({ label, value, children }: {
   label: string; value: string; children: React.ReactNode;
@@ -17,7 +19,7 @@ function Row({ label, value, children }: {
 }
 
 export function VcParamsModal({ onClose }: { onClose: () => void }) {
-  const { vcParams: p, setVcParams, resetVcParams } = useStudio();
+  const { vcParams: p, setVcParams, resetVcParams } = useStudio(useShallow((s) => ({ vcParams: s.vcParams, setVcParams: s.setVcParams, resetVcParams: s.resetVcParams })));
   const dirty = p.speed !== VC_DEFAULTS.speed
     || p.flowSteps !== VC_DEFAULTS.flowSteps
     || p.seed !== VC_DEFAULTS.seed;
@@ -28,7 +30,7 @@ export function VcParamsModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={onClose}>
+    <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={onClose} onClick={onClose}>
       <div
         className="params-modal"
         role="dialog"
@@ -118,6 +120,6 @@ export function VcParamsModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

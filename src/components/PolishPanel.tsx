@@ -14,7 +14,9 @@ import type { PolishDensity } from '../types';
 import { POLISH_EXTRA_MAX } from '../../electron/cloud/contract';
 import { Dropdown } from './Dropdown';
 import { HelpTip } from './HelpTip';
+import { ModalMask } from './ModalMask';
 import { Switch } from './Switch';
+import { useShallow } from 'zustand/react/shallow';
 
 const DENSITY_OPTIONS: { value: PolishDensity; label: string }[] = [
   { value: 'light', label: '克制' },
@@ -29,7 +31,7 @@ function cloudBridge() {
 export function PolishButton() {
   const {
     text, polish, cloud, polishOpen, openPolish, runPolish, cancelPolish, discardPolish,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ text: s.text, polish: s.polish, cloud: s.cloud, polishOpen: s.polishOpen, openPolish: s.openPolish, runPolish: s.runPolish, cancelPolish: s.cancelPolish, discardPolish: s.discardPolish })));
   const [armed, setArmed] = useState(false);
   const running = polish.status === 'running';
   const bridge = cloudBridge();
@@ -88,7 +90,7 @@ export function PolishPanel() {
     text, polish, polishOpen, polishUndo, polishOpts, setPolishOpts,
     engine, localEngine, cloud, setCloudSecret, setView,
     runPolish, cancelPolish, acceptPolish, discardPolish, undoPolish,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ text: s.text, polish: s.polish, polishOpen: s.polishOpen, polishUndo: s.polishUndo, polishOpts: s.polishOpts, setPolishOpts: s.setPolishOpts, engine: s.engine, localEngine: s.localEngine, cloud: s.cloud, setCloudSecret: s.setCloudSecret, setView: s.setView, runPolish: s.runPolish, cancelPolish: s.cancelPolish, acceptPolish: s.acceptPolish, discardPolish: s.discardPolish, undoPolish: s.undoPolish })));
 
   const [secret, setSecret] = useState('');
   const [secretError, setSecretError] = useState('');
@@ -122,18 +124,10 @@ export function PolishPanel() {
 
   // Esc closes the dialog (stopping a run); an open dropdown/help popup keeps
   // Esc for itself first
-  useEffect(() => {
-    if (!polishOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (document.querySelector('.cs-dd-pop, .cs-help-pop')) return;
-      e.preventDefault();
-      if (running) cancelPolish();
-      else discardPolish();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [polishOpen, running, cancelPolish, discardPolish]);
+  const escClose = () => {
+    if (document.querySelector('.cs-dd-pop, .cs-help-pop')) return;
+    closeModal();
+  };
 
   if (!visible) return null;
 
@@ -178,7 +172,7 @@ export function PolishPanel() {
   }
 
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={closeModal}>
+    <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={escClose} onClick={closeModal}>
       <div
         className="polish-modal"
         role="dialog"
@@ -397,6 +391,6 @@ export function PolishPanel() {
           )}
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

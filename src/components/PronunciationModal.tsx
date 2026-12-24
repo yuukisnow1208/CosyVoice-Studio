@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Type, X } from 'lucide-react';
 import {
   cmuToCosyVoice, normalizePronunciationText, pinyinToCosyVoice,
 } from '../pronunciation';
+import { ModalMask } from './ModalMask';
 
 type PronKind = 'cosyvoice' | 'index25';
 type Tab = 'pinyin' | 'cmu';
@@ -20,12 +21,6 @@ export function PronunciationModal({
   const [word, setWord] = useState(initialWord);
   const [raw, setRaw] = useState('');
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const preview = kind === 'cosyvoice'
     ? (tab === 'pinyin' ? pinyinToCosyVoice(raw) : cmuToCosyVoice(raw))
     : (() => {
@@ -41,7 +36,7 @@ export function PronunciationModal({
   };
 
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={onClose}>
+    <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={onClose} onClick={onClose}>
       <div
         className="params-modal pron-modal"
         role="dialog"
@@ -124,6 +119,6 @@ export function PronunciationModal({
           </div>
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

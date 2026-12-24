@@ -5,6 +5,7 @@ import { LOCAL_PROVIDERS, isProviderUsable, providerById, providerDefaultVariant
 import { ALI_MODELS, MINIMAX_MODELS } from '../cloud/catalog';
 import { cosyModelChoiceView, variantFamilyChoiceView, type CosyChoiceId, type VariantFamilyChoiceView } from '../modelChoices';
 import type { AliModel, MinimaxModel } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 /**
  * M3 top app bar. Only app-level concerns live here: identity, the model
@@ -24,7 +25,7 @@ export function TitleBar() {
     trainingAssetActive, weightSwitching, openWeightModal, openDownloads,
     cloud, aliParams, minimaxParams, setAliParams, setMinimaxParams,
     installJob, patchInstall,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ theme: s.theme, toggleTheme: s.toggleTheme, lang: s.lang, setLang: s.setLang, health: s.health, serverOnline: s.serverOnline, serverPhase: s.serverPhase, models: s.models, modelSwitching: s.modelSwitching, modelError: s.modelError, devices: s.devices, activeDevice: s.activeDevice, inferEngine: s.inferEngine, ovModelDir: s.ovModelDir, engine: s.engine, localEngine: s.localEngine, localEngines: s.localEngines, setEngine: s.setEngine, setLocalEngine: s.setLocalEngine, localEngineSaving: s.localEngineSaving, localEngineError: s.localEngineError, setLocalEngineConfig: s.setLocalEngineConfig, trainingAssetActive: s.trainingAssetActive, weightSwitching: s.weightSwitching, openWeightModal: s.openWeightModal, openDownloads: s.openDownloads, cloud: s.cloud, aliParams: s.aliParams, minimaxParams: s.minimaxParams, setAliParams: s.setAliParams, setMinimaxParams: s.setMinimaxParams, installJob: s.installJob, patchInstall: s.patchInstall })));
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [flyout, setFlyout] = useState<{ group: string; top: number; left: number } | null>(null);

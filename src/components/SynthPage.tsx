@@ -9,6 +9,7 @@ import { CoverArt, coverTint } from '../art';
 import { LOCAL_ENGINE_LABELS, TAG_INSERTS, VC_DEFAULTS } from '../types';
 import { Dropdown } from './Dropdown';
 import { HelpTip } from './HelpTip';
+import { ModalMask } from './ModalMask';
 import {
   LOCAL_PROVIDER_IDS, isNativeLongText, isProviderNoRef, isProviderUsable, providerById,
   providerLanguageLabel, providerLanguageOptions, providerName, providerNoRefLabel,
@@ -38,6 +39,7 @@ import {
 import { cloudVoiceMeta } from '../cloud/voiceMeta';
 import { cloudServiceGate } from '../cloud/service';
 import type { TonePreset, TtsEngineId } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 const BARS = 48;
 
@@ -89,7 +91,7 @@ export function SynthPage() {
     localEngine, localEngines, localEngineSaving, localEngineError,
     localParams, setLocalEngine, inferEngine,
     trainingAssetActive, weightSwitching, openWeightModal, refreshTrainingAssets,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ voices: s.voices, currentVoiceId: s.currentVoiceId, text: s.text, setText: s.setText, chips: s.chips, customInstruct: s.customInstruct, synthParams: s.synthParams, synthDirty: s.synthDirty, setSynthParams: s.setSynthParams, resetSynthParams: s.resetSynthParams, localStream: s.localStream, setLocalStream: s.setLocalStream, status: s.status, genProgress: s.genProgress, genTotal: s.genTotal, genDone: s.genDone, generate: s.generate, serverOnline: s.serverOnline, lastRunSeed: s.lastRunSeed, engine: s.engine, cloud: s.cloud, setEngine: s.setEngine, volcParams: s.volcParams, aliParams: s.aliParams, minimaxParams: s.minimaxParams, ignoredTags: s.ignoredTags, runLabel: s.runLabel, cloudCatalogs: s.cloudCatalogs, loadCloudCatalog: s.loadCloudCatalog, waveBars: s.waveBars, playedRatio: s.playedRatio, timeLabel: s.timeLabel, paused: s.paused, hasAudio: s.hasAudio, togglePlay: s.togglePlay, replay: s.replay, downloadWav: s.downloadWav, lastMetrics: s.lastMetrics, setView: s.setView, openSettings: s.openSettings, lastRunEngine: s.lastRunEngine, saveGeneratedVoice: s.saveGeneratedVoice, tonePresets: s.tonePresets, theme: s.theme, synthMode: s.synthMode, setSynthMode: s.setSynthMode, vcSource: s.vcSource, vcUploading: s.vcUploading, vcParams: s.vcParams, setVcParams: s.setVcParams, runVc: s.runVc, lastRunKind: s.lastRunKind, lastTimeline: s.lastTimeline, localEngine: s.localEngine, localEngines: s.localEngines, localEngineSaving: s.localEngineSaving, localEngineError: s.localEngineError, localParams: s.localParams, setLocalEngine: s.setLocalEngine, inferEngine: s.inferEngine, trainingAssetActive: s.trainingAssetActive, weightSwitching: s.weightSwitching, openWeightModal: s.openWeightModal, refreshTrainingAssets: s.refreshTrainingAssets })));
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   // caret 位置必须自己记：点按钮会先把焦点抢走，textarea 一失去焦点
@@ -276,24 +278,6 @@ export function SynthPage() {
     setVoiceOpen(false);
     setCloudParamsOpen(false);
   }, [cloudProvider, cloudReady]);
-
-  useEffect(() => {
-    if (!voiceOpen && !toneOpen && !paramsOpen && !cloudParamsOpen && !vcParamsOpen && !serviceOpen && !extParamsOpen && !timelineOpen && !compareOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      setVoiceOpen(false);
-      setToneOpen(false);
-      setParamsOpen(false);
-      setCloudParamsOpen(false);
-      setVcParamsOpen(false);
-      setExtParamsOpen(false);
-      setServiceOpen(false);
-      setTimelineOpen(false);
-      setCompareOpen(false);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [voiceOpen, toneOpen, paramsOpen, cloudParamsOpen, vcParamsOpen, serviceOpen, extParamsOpen, timelineOpen, compareOpen]);
 
   useEffect(() => {
     if (engine === 'local' && !localVcCapable && synthMode === 'vc') setSynthMode('tts');
@@ -1040,7 +1024,7 @@ export function SynthPage() {
       )}
 
       {toneOpen && (
-        <div className="ovl-mask dialog-ovl no-chain" onClick={() => setToneOpen(false)}>
+        <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={() => setToneOpen(false)} onClick={() => setToneOpen(false)}>
           <div
             className="tone-modal"
             role="dialog"
@@ -1059,11 +1043,11 @@ export function SynthPage() {
               <ToneEditor />
             </div>
           </div>
-        </div>
+        </ModalMask>
       )}
 
       {paramsOpen && (
-        <div className="ovl-mask dialog-ovl no-chain" onClick={() => setParamsOpen(false)}>
+        <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={() => setParamsOpen(false)} onClick={() => setParamsOpen(false)}>
           <div
             className="params-modal"
             role="dialog"
@@ -1235,7 +1219,7 @@ export function SynthPage() {
               </div>
             </div>
           </div>
-        </div>
+        </ModalMask>
       )}
 
       {cloudParamsOpen && cloudReady && !isVc && cloudProvider !== null && (
@@ -1264,7 +1248,7 @@ export function SynthPage() {
       {compareOpen && <CompareModal onClose={() => setCompareOpen(false)} />}
 
       {timelineOpen && (
-        <div className="ovl-mask dialog-ovl no-chain" onClick={() => setTimelineOpen(false)}>
+        <ModalMask className="ovl-mask dialog-ovl no-chain" onClose={() => setTimelineOpen(false)} onClick={() => setTimelineOpen(false)}>
           <div
             className="params-modal timeline-modal"
             role="dialog"
@@ -1302,7 +1286,7 @@ export function SynthPage() {
               </div>
             </div>
           </div>
-        </div>
+        </ModalMask>
       )}
 
       {serviceOpen && (

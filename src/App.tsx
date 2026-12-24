@@ -17,6 +17,7 @@ import { AppDialogHost, InstallOverlay, ClosePrompt } from './components/Install
 import { SetupWizard } from './components/SetupWizard';
 import { BootCard } from './components/BootCard';
 import { TrainedAssetModal } from './components/TrainedAssetModal';
+import { useShallow } from 'zustand/react/shallow';
 
 /** These pages fit 1280×800 and scroll only inside their own panes.
  *  Everything else (including 设置 when downloads or details add content) scrolls. */
@@ -30,7 +31,7 @@ export default function App() {
 }
 
 function MainApp() {
-  const { view, theme, lang, bootstrap, serverOnline, serverPhase, serverAttempt, restartHint, clearRestartHint, weightModalEngine } = useStudio();
+  const { view, theme, lang, bootstrap, serverOnline, serverPhase, serverAttempt, restartHint, clearRestartHint, weightModalEngine } = useStudio(useShallow((s) => ({ view: s.view, theme: s.theme, lang: s.lang, bootstrap: s.bootstrap, serverOnline: s.serverOnline, serverPhase: s.serverPhase, serverAttempt: s.serverAttempt, restartHint: s.restartHint, clearRestartHint: s.clearRestartHint, weightModalEngine: s.weightModalEngine })));
   useDomI18n(lang);
   const [closeAsk, setCloseAsk] = useState(false);
   const prevView = useRef(view);

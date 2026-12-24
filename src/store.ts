@@ -180,7 +180,7 @@ function fmt(sec: number): string {
 }
 
 function loadLocalApiKey(): string {
-  return localStorage.getItem('cosy-api-key') || '';
+  return (localStorage.getItem('cosy-api-key') || '').trim();
 }
 
 // module-scoped audio session (not part of reactive state)
@@ -1252,9 +1252,10 @@ export const useStudio = create<StudioState>((set, get) => ({
     } catch { /* keep previous */ }
   },
   setLocalApiKey: (key) => {
-    localStorage.setItem('cosy-api-key', key);
-    api.setApiKey(key);
-    set({ localApiKey: key });
+    const clean = key.trim();
+    localStorage.setItem('cosy-api-key', clean);
+    api.setApiKey(clean);
+    set({ localApiKey: clean });
   },
   setEngine: (engine) => {
     try { localStorage.setItem(ENGINE_KEY, engine); } catch { /* storage blocked */ }

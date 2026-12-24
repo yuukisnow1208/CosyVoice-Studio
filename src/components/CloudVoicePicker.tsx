@@ -3,6 +3,7 @@ import { Check, Loader2, Pause, Play, RefreshCw, Search, X } from 'lucide-react'
 import { useStudio } from '../store';
 import { CoverArt, coverTint } from '../art';
 import { Dropdown } from './Dropdown';
+import { ModalMask } from './ModalMask';
 import {
   ALI_MODELS, MINIMAX_MODELS, MINIMAX_VOICES, VOLC_CATEGORIES, VOLC_VOICES,
   langLabel, voicesForAli,
@@ -16,6 +17,7 @@ import type {
   AliModel, AliParams, CloudAuditionRequest, CloudCatalogVoice, CloudVoiceStatus,
   MinimaxModel, MinimaxParams, Voice, VolcParams,
 } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 type PickerVoice = CloudVoice & {
   source: 'official' | 'account' | 'local';
@@ -98,7 +100,7 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
     loadCloudCatalog, auditionCloudVoice, cancelCloudAudition,
     setVolcParams, setAliParams, setMinimaxParams,
     voices, bindVoiceToCloud, showDialog,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ engine: s.engine, volcParams: s.volcParams, aliParams: s.aliParams, minimaxParams: s.minimaxParams, cloudVoices: s.cloudVoices, cloudCatalogs: s.cloudCatalogs, cloudVoiceStatus: s.cloudVoiceStatus, loadCloudCatalog: s.loadCloudCatalog, auditionCloudVoice: s.auditionCloudVoice, cancelCloudAudition: s.cancelCloudAudition, setVolcParams: s.setVolcParams, setAliParams: s.setAliParams, setMinimaxParams: s.setMinimaxParams, voices: s.voices, bindVoiceToCloud: s.bindVoiceToCloud, showDialog: s.showDialog })));
   const isVolc = engine === 'volc';
   const isAli = engine === 'ali';
   const isMinimax = engine === 'minimax';
@@ -321,10 +323,7 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
   }, [stopAudition, onClose]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
-    document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('keydown', onKey);
       audioRef.current?.pause();
       audioRef.current = null;
       const busy = busyRef.current;
@@ -332,7 +331,7 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
       for (const url of cacheRef.current.values()) URL.revokeObjectURL(url);
       cacheRef.current.clear();
     };
-  }, [close, cancelCloudAudition]);
+  }, [cancelCloudAudition]);
 
   const startPlayback = (url: string, id: string) => {
     audioRef.current?.pause();
@@ -495,7 +494,7 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
   const checking = catalog?.status === 'checking';
 
   return (
-    <div className="ovl-mask voice-ovl no-chain" onClick={close}>
+    <ModalMask className="ovl-mask voice-ovl no-chain" onClose={close} onClick={close}>
       <div
         className="voice-picker cloud-voice-picker"
         role="dialog"
@@ -728,6 +727,6 @@ export function CloudVoicePicker({ onClose }: { onClose(): void }) {
           </p>
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }

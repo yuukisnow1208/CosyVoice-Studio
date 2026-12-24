@@ -18,7 +18,9 @@
     "about-smoke": "node scripts/about-smoke.mjs",
     "progress-live": "node scripts/progress-live-smoke.mjs",
     "setup-smoke": "node scripts/setup-smoke.mjs",
-    "test:cloud": "node --test \"scripts/tests/*.test.mjs\""
+    "test:cloud": "node --test \"scripts/tests/*.test.mjs\"",
+    "verify:ipc": "node scripts/verify-ipc.cjs",
+    "verify:providers": "node scripts/verify-providers.cjs"
   },
   "devDependencies": {
     "@material/material-color-utilities": "^0.4.0",
@@ -26,10 +28,12 @@
     "@types/react-dom": "^18.3.1",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^4.3.4",
+    "7zip-bin": "^5.2.0",
+    "ajv": "^8.20.0",
     "concurrently": "^9.1.0",
     "cross-env": "^7.0.3",
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
     "wait-on": "^8.0.1"

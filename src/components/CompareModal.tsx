@@ -9,11 +9,13 @@ import {
 import { buildExpressionInstruct } from '../expression';
 import { voiceFit } from '../voiceFit';
 import { buildWavBlob } from '../cloud/engines';
+import { ModalMask } from './ModalMask';
 import { decodeMono } from '../wav';
 import {
   measureAudio, qualityGrade, qualityGradeLabel, qualityIssueLabel, qualityIssues,
 } from '../audioQuality';
 import type { LocalEngineId, Voice } from '../types';
+import { useShallow } from 'zustand/react/shallow';
 
 type SideState = {
   status: 'idle' | 'running' | 'done' | 'error';
@@ -38,7 +40,7 @@ export function CompareModal({ onClose }: { onClose: () => void }) {
   const {
     text, voices, localEngines, localEngine, currentVoiceId, localParams, synthParams,
     chips, customInstruct, serverOnline,
-  } = useStudio();
+  } = useStudio(useShallow((s) => ({ text: s.text, voices: s.voices, localEngines: s.localEngines, localEngine: s.localEngine, currentVoiceId: s.currentVoiceId, localParams: s.localParams, synthParams: s.synthParams, chips: s.chips, customInstruct: s.customInstruct, serverOnline: s.serverOnline })));
 
   const usable = useMemo(
     () => LOCAL_PROVIDER_IDS.filter((id) => isProviderUsable(id, localEngines.find((e) => e.id === id))),
@@ -320,7 +322,11 @@ export function CompareModal({ onClose }: { onClose: () => void }) {
   const canRun = !!text.trim() && !!aEngine && !!bEngine && aEngine !== bEngine && !!aVoices.length && !!bVoices.length;
 
   return (
-    <div className="ovl-mask dialog-ovl no-chain" onClick={() => { if (!running) onClose(); }}>
+    <ModalMask
+      className="ovl-mask dialog-ovl no-chain"
+      onClose={() => { if (!running) onClose(); }}
+      onClick={() => { if (!running) onClose(); }}
+    >
       <div
         className="params-modal compare-modal"
         role="dialog"
@@ -355,6 +361,6 @@ export function CompareModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
-    </div>
+    </ModalMask>
   );
 }
